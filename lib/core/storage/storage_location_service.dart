@@ -936,17 +936,30 @@ class StorageLocationService {
   /// folder handle. This intentionally does not use PDF-only storage APIs.
   /// Publishes a private staged file into a user-selected shared folder.
   /// Android streams and SHA-256 verifies the copy before the final name appears.
+  /// Read authoritative source mtime before archiving a Phone PDF.
+  /// A provider that does not expose this metadata returns null.
+  Future<int?> phonePdfLastModifiedMillis(String uri) async {
+    if (!Platform.isAndroid) return null;
+    final value = await _channel.invokeMethod<int>('phonePdfLastModifiedMillis', {
+      'uri': uri,
+    });
+    return value != null && value > 0 ? value : null;
+  }
+
   Future<String> copyFileToStorage({
     required String sourcePath,
     required String parentUri,
     required String name,
     String mimeType = 'application/octet-stream',
+    int? originalLastModifiedMillis,
   }) async {
     final result = await _channel.invokeMethod<String>('copyFileToStorage', {
       'sourcePath': sourcePath,
       'parentUri': parentUri,
       'name': name,
       'mimeType': mimeType,
+      if (originalLastModifiedMillis != null && originalLastModifiedMillis > 0)
+        'originalLastModifiedMillis': originalLastModifiedMillis,
     });
     if (result == null) {
       throw StateError('The platform did not return the published file location.');
