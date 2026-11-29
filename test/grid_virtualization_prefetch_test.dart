@@ -63,6 +63,11 @@ class _Documents extends DocumentRepository {
   }
 
   @override
+  Future<List<DocumentRecord>> list({String query = '',
+      bool favoritesOnly = false, bool recentOnly = false}) async =>
+      all.where((item) => item.name.toLowerCase().contains(query.toLowerCase())).toList();
+
+  @override
   Future<int> countInFolder(String? folderId) async =>
       all.where((item) => item.folderId == folderId).length;
 
@@ -273,6 +278,61 @@ void main() {
     await tester.pumpAndSettle();
     expect(documents.pageCalls, pageReads + 1);
     expect(find.text('Policy_001.pdf'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Grid Back restores the exact parent folder scroll offset',
+      (tester) async {
+    viewport(tester);
+    final folders = _Folders(List.generate(45, _folder));
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: FoldersScreen(
+        folderRepository: folders,
+        documentRepository: _Documents(const []),
+      )),
+    ));
+    await tester.pumpAndSettle();
+    final target = find.byKey(const ValueKey('folder-folder-32'));
+    await tester.scrollUntilVisible(target, 450,
+      scrollable: find.byType(Scrollable).last, maxScrolls: 25);
+    await tester.pumpAndSettle();
+    final offset = tester.state<ScrollableState>(
+        find.byType(Scrollable).last).position.pixels;
+    expect(offset, greaterThan(0));
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(target, findsOneWidget);
+    expect(tester.state<ScrollableState>(
+        find.byType(Scrollable).last).position.pixels, closeTo(offset, 1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Grid Back clears search before returning Home',
+      (tester) async {
+    viewport(tester);
+    var rootBacks = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: FoldersScreen(
+        folderRepository: _Folders([_folder(0)]),
+        documentRepository: _Documents(const []),
+        onBackAtRoot: () => rootBacks++,
+      )),
+    ));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'unmatched');
+    await tester.pumpAndSettle();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    expect(find.byKey(const ValueKey('folder-folder-0')), findsOneWidget);
+    expect(rootBacks, 0);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(rootBacks, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
