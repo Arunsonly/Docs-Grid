@@ -2087,8 +2087,21 @@ class _FoldersScreenState extends State<FoldersScreen>
         ],
       );
 
+  String _gridPdfDateLabel(DocumentRecord document) {
+    final date = (document.updatedAt ?? document.createdAt).toLocal();
+    const months = <String>[
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final day = date.day.toString().padLeft(2, '0');
+    final hour = date.hour.toString().padLeft(2, '0');
+    final minute = date.minute.toString().padLeft(2, '0');
+    return '$day-${months[date.month - 1]}-${date.year} $hour:$minute';
+  }
+
   Widget _buildGridPdfCard(DocumentRecord document) {
     final selected = _selectedDocumentIds.contains(document.id);
+    final dateLabel = _gridPdfDateLabel(document);
     Widget checkbox() => Checkbox(
           value: selected,
           onChanged: (_) => _toggleDocumentSelection(document),
@@ -2123,14 +2136,15 @@ class _FoldersScreenState extends State<FoldersScreen>
                     Expanded(child: Center(child: thumbnail())),
                     Text(
                       '${document.name}.pdf',
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      _size(document.sizeBytes),
-                      maxLines: 1,
+                      '$dateLabel · ${_size(document.sizeBytes)}',
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                     ),
@@ -2141,8 +2155,9 @@ class _FoldersScreenState extends State<FoldersScreen>
           : ListTile(
               leading: _isSelectingDocuments ? checkbox() : thumbnail(),
               title: Text('${document.name}.pdf',
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: Text(_size(document.sizeBytes)),
+                  maxLines: 2, overflow: TextOverflow.ellipsis),
+              subtitle: Text('$dateLabel · ${_size(document.sizeBytes)}',
+                  maxLines: 2, overflow: TextOverflow.ellipsis),
               onLongPress: () => _onDocumentLongPress(document),
               onTap: () => unawaited(_onDocumentTap(document)),
               trailing: _isSelectingDocuments ? null : _pdfActions(document),
@@ -2569,7 +2584,7 @@ class _FoldersScreenState extends State<FoldersScreen>
                                       itemCount: displayedDocuments.length,
                                       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                                         maxCrossAxisExtent: 220,
-                                        mainAxisExtent: 192,
+                                        mainAxisExtent: 224,
                                         mainAxisSpacing: 8,
                                         crossAxisSpacing: 8,
                                       ),
