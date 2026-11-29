@@ -358,6 +358,86 @@ void main() {
     expect(find.text('Policies'), findsOneWidget);
   });
 
+  testWidgets('Phone returns to the same folder-list scroll position',
+      (tester) async {
+    setTestViewport(tester);
+    final entries = List<Map<String, Object?>>.generate(80, (i) {
+      final name = 'Folder_${i.toString().padLeft(3, '0')}';
+      return {
+        'name': 'Policy.pdf', 'uri': 'content://phone/$i',
+        'folderPath': 'Internal/$name', 'path': 'Internal/$name',
+        'isDirectory': false,
+      };
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: PhoneStorageBrowserScreen(
+        rootName: 'Internal Storage',
+        entries: entries,
+        embedded: true,
+        onOpenPdf: (_, _) async {},
+      )),
+    ));
+    await tester.pumpAndSettle();
+    final target = find.byKey(const ValueKey('phone-folder-Folder_065'));
+    await tester.scrollUntilVisible(target, 480,
+        scrollable: find.byType(Scrollable).last, maxScrolls: 40);
+    await tester.pumpAndSettle();
+    final offset = tester.state<ScrollableState>(
+        find.byType(Scrollable).last).position.pixels;
+    expect(offset, greaterThan(0));
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    expect(find.text('Policy.pdf'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(target, findsOneWidget);
+    expect(tester.state<ScrollableState>(
+        find.byType(Scrollable).last).position.pixels, closeTo(offset, 1));
+  });
+
+  testWidgets('Phone Back clears search before folder navigation or Home',
+      (tester) async {
+    setTestViewport(tester);
+    var rootBacks = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: PhoneStorageBrowserScreen(
+        rootName: 'Internal Storage',
+        embedded: true,
+        entries: const [{
+          'name': 'Policy.pdf', 'uri': 'content://policy',
+          'folderPath': 'Internal/Policies', 'path': 'Internal/Policies',
+          'isDirectory': false,
+        }],
+        onOpenPdf: (_, _) async {},
+        onBackAtRoot: () => rootBacks++,
+      )),
+    ));
+    await tester.pumpAndSettle();
+    Future<void> searchAndBack() async {
+      await tester.enterText(find.byType(TextField), 'fh');
+      await tester.pumpAndSettle();
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+      expect(rootBacks, 0);
+    }
+    await searchAndBack();
+    expect(find.byKey(const ValueKey('phone-folder-Policies')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('phone-folder-Policies')));
+    await tester.pumpAndSettle();
+    await searchAndBack();
+    expect(find.text('Policy.pdf'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('phone-folder-Policies')), findsOneWidget);
+    expect(rootBacks, 0);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(rootBacks, 1);
+  });
+
   testWidgets('system back returns to Phone folder list before leaving tab',
       (tester) async {
     setTestViewport(tester);
