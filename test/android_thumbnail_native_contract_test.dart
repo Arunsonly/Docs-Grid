@@ -20,7 +20,9 @@ void main() {
 
     expect(native, contains('FileProvider.getUriForFile('));
     expect(native, contains('ClipData.newUri(contentResolver, "PDF", viewUri)'));
-    expect(native, contains('Intent.createChooser(intent, "Open PDF")'));
+    expect(native, contains('startActivity(intent)'));
+    expect(native, isNot(contains('Intent.createChooser(intent, "Open PDF")')));
+    expect(native, contains('Intent.ACTION_VIEW'));
     expect(native, contains('Intent.FLAG_GRANT_READ_URI_PERMISSION'));
     expect(native, contains('staged.parentFile != sharedCache'));
     expect(workflow, contains('docsgrid_grid_pdf_paths.xml'));
