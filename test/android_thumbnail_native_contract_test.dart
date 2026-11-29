@@ -48,6 +48,25 @@ void main() {
     expect(documents, contains('StorageLocationService.instance.openPdf(uri);'));
   });
 
+  test('Phone restore preserves mtime before publishing and indexing verified bytes', () {
+    final native = File('platform/android/MainActivity.kt').readAsStringSync();
+    final repository = File('lib/features/documents/data/document_repository.dart').readAsStringSync();
+    final start = native.indexOf('private fun copyPrivateFileToStorage(');
+    final end = native.indexOf('private fun copyStorageFileToPrivatePath(', start);
+    expect(start, greaterThan(-1));
+    expect(end, greaterThan(start));
+    final code = native.substring(start, end);
+    final verification = code.indexOf('fileSha256(source).contentEquals(fileSha256(temporary))');
+    final timestamp = code.indexOf('temporary.setLastModified(originalLastModifiedMillis)');
+    final publish = code.indexOf('temporary.renameTo(destination)');
+    final index = code.indexOf('MediaScannerConnection.scanFile(');
+    expect(verification, greaterThan(-1));
+    expect(timestamp, greaterThan(verification));
+    expect(publish, greaterThan(timestamp));
+    expect(index, greaterThan(publish));
+    expect(repository, contains('originalLastModifiedMillis: origin.originalLastModifiedMillis'));
+  });
+
   test('Android PDF preview copy can verify its private staging file', () {
     final source = File('platform/android/MainActivity.kt').readAsStringSync();
     final start = source.indexOf('"copyPdfToPath" -> {');
