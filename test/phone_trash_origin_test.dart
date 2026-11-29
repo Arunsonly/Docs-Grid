@@ -2,6 +2,29 @@ import 'package:docs_grid/features/documents/data/phone_trash_origin.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('original modification time survives archive metadata and legacy records', () {
+    const original = PhoneTrashOrigin(
+      sourceUri: 'file:///storage/emulated/0/Download/Policy.pdf',
+      folderPath: 'Internal/Download',
+      rootUri: 'file:///storage/emulated/0',
+      displayName: 'Policy.pdf',
+      originalLastModifiedMillis: 1700000000123,
+    );
+    final json = original.toJson();
+    expect(PhoneTrashOrigin.fromMetadata({
+      PhoneTrashOrigin.metadataKey: json,
+    })?.originalLastModifiedMillis, 1700000000123);
+    json.remove('originalLastModifiedMillis');
+    expect(PhoneTrashOrigin.fromMetadata({
+      PhoneTrashOrigin.metadataKey: json,
+    })?.originalLastModifiedMillis, isNull);
+    expect(PhoneTrashOrigin.parseModifiedMillis('1700000000123'), 1700000000123);
+    expect(PhoneTrashOrigin.parseModifiedMillis('2026-11-11T19:26:00Z'),
+        DateTime.utc(2026, 11, 11, 19, 26).millisecondsSinceEpoch);
+    expect(PhoneTrashOrigin.parseModifiedMillis(0), isNull);
+    expect(PhoneTrashOrigin.parseModifiedMillis('unknown'), isNull);
+  });
+
   test('Primary MediaStore stores the granted root, not an expired PDF URI', () {
     final roots = [
       {'uri': 'file:///storage/emulated/0', 'name': 'Internal storage'},
