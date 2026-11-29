@@ -162,10 +162,18 @@ class _FoldersScreenState extends State<FoldersScreen>
     _gridScreenForeground = state == AppLifecycleState.resumed;
     if (!_gridScreenForeground) {
       _idleFolderPrefetchTimer?.cancel();
+      // Android's notification shade, Quick Settings and transient focus
+      // loss can emit inactive without actually backgrounding the app.
+      // Only a real background transition requires a provider recheck.
+      if (state == AppLifecycleState.hidden ||
+          state == AppLifecycleState.paused ||
+          state == AppLifecycleState.detached) {
+        _gridContentRefreshPending = true;
+      }
     } else {
-      // The permission/settings screen may have been opened while Grid was
-      // loading. Recheck on return even when SQLite emitted no mutation.
-      _gridContentRefreshPending = true;
+      // Do not mark a clean Grid dirty just because focus was restored.
+      // A real background transition or committed mutation still queues
+      // validation, including permission changes made outside the app.
       _scheduleGridContentRefresh();
       _queueIdleFolderPrefetch();
     }
