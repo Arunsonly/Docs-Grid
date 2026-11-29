@@ -883,10 +883,10 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
             ),
       title: Text(
         entry['name'] as String,
-        maxLines: 1,
+        maxLines: 2,
         overflow: TextOverflow.ellipsis,
       ),
-      subtitle: Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(details, maxLines: 2, overflow: TextOverflow.ellipsis),
       trailing: _isSelectingPdfs ? null : PopupMenuButton<String>(
         onSelected: (action) => _runPdfAction(action, entry),
         itemBuilder: (_) => [
