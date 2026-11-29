@@ -1359,12 +1359,32 @@ class MainActivity : FlutterActivity() {
                                 val name = call.argument<String>("name")!!
                                 result.success((if (parent.scheme == "file") copyFilePdf(source, parent, name) else copyPdf(source, parent, name)).toString())
                             }
+                            "phonePdfLastModifiedMillis" -> {
+                                val uri = Uri.parse(call.argument<String>("uri")!!)
+                                val modified = if (uri.scheme == "file") {
+                                    val file = fileForUri(uri)
+                                    if (file.isFile) file.lastModified() else 0L
+                                } else {
+                                    val media = uri.authority == "media"
+                                    val column = if (media) MediaStore.MediaColumns.DATE_MODIFIED
+                                        else DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                                    contentResolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
+                                        if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                                            val value = cursor.getLong(0)
+                                            if (media) value * 1000L else value
+                                        } else 0L
+                                    } ?: 0L
+                                }
+                                result.success(modified.takeIf { it > 0L })
+                            }
                             "copyFileToStorage" -> {
                                 val sourcePath = call.argument<String>("sourcePath")!!
                                 val parent = Uri.parse(call.argument<String>("parentUri")!!)
                                 val name = call.argument<String>("name")!!
                                 val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
-                                result.success(copyPrivateFileToStorage(sourcePath, parent, name, mimeType).toString())
+                                val originalModified = call.argument<Number>("originalLastModifiedMillis")
+                                    ?.toLong()?.takeIf { it > 0L }
+                                result.success(copyPrivateFileToStorage(sourcePath, parent, name, mimeType, originalModified).toString())
                             }
                             "copyStorageFileToPath" -> {
                                 val source = Uri.parse(call.argument<String>("sourceUri")!!)
@@ -1619,7 +1639,10 @@ class MainActivity : FlutterActivity() {
                                         clipData = ClipData.newUri(contentResolver, "PDF", viewUri)
                                     }
                                 }
-                                startActivity(Intent.createChooser(intent, "Open PDF"))
+                                // Use Android's normal resolver instead of a forced
+                                // chooser: the system can offer Just once / Always
+                                // or launch an already selected default PDF reader.
+                                startActivity(intent)
                                 result.success(true)
                             }
                             else -> result.notImplemented()
@@ -2243,7 +2266,8 @@ class MainActivity : FlutterActivity() {
         sourcePath: String,
         parentUri: Uri,
         name: String,
-        mimeType: String
+        mimeType: String,
+        originalLastModifiedMillis: Long? = null
     ): Uri {
         validateLeafName(name)
         val source = java.io.File(sourcePath).canonicalFile
@@ -2265,6 +2289,13 @@ class MainActivity : FlutterActivity() {
                 }
                 if (!fileSha256(source).contentEquals(fileSha256(temporary))) {
                     throw IllegalStateException("Backup copy failed SHA-256 verification.")
+                }
+                // Preserve the original modification time on the new file
+                // before atomic publication and MediaStore indexing. A failed
+                // timestamp update leaves the verified Recycle Bin copy intact.
+                if (originalLastModifiedMillis != null &&
+                    !temporary.setLastModified(originalLastModifiedMillis)) {
+                    throw IllegalStateException("Could not preserve original PDF modification time.")
                 }
                 if (destination.exists() || !temporary.renameTo(destination)) {
                     throw IllegalStateException("Could not safely publish the copied file.")
