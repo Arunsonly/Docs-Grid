@@ -86,6 +86,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
   // first visible rows; reveal later rows progressively on demand.
   static const int _renderPageSize = 60;
   int _visibleFolderLimit = _renderPageSize;
+  int? _folderLimitBeforeSearch;
   int _visiblePdfLimit = _renderPageSize;
   bool _hasMoreFolderRows = false;
   bool _hasMorePdfRows = false;
@@ -148,6 +149,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     super.didUpdateWidget(oldWidget);
     final selected = _selectedFolderPath;
     if (oldWidget.cacheScope != widget.cacheScope) {
+      _folderLimitBeforeSearch = null;
       _resetVisiblePages();
       _selectedPdfUris.clear();
       _isSelectingPdfs = false;
@@ -172,7 +174,9 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
       _selectedPdfUris.clear();
       _isSelectingPdfs = false;
       _savedSelectedPreview = null;
-      _resetVisiblePages();
+      // The parent folder list must retain its revealed rows and offset.
+      _visiblePdfLimit = _renderPageSize;
+      _hasMorePdfRows = false;
     });
     // Let Flutter paint the newly selected folder before any cache work.
     _scheduleSelectedPreviewWrite(path);
@@ -752,6 +756,41 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
   }
 
 
+  void _clearPhoneSearch() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _searchController.clear();
+      final previousFolderLimit = _folderLimitBeforeSearch;
+      _folderLimitBeforeSearch = null;
+      _resetVisiblePages();
+      if (previousFolderLimit != null) _visibleFolderLimit = previousFolderLimit;
+    });
+  }
+
+  void _returnToPhoneFolders() {
+    setState(() {
+      _selectedFolderPath = null;
+      _isSelectingPdfs = false;
+      _selectedPdfUris.clear();
+      _savedSelectedPreview = null;
+      _visiblePdfLimit = _renderPageSize;
+    });
+  }
+
+  void _handleBrowserBack() {
+    if (MediaQuery.viewInsetsOf(context).bottom > 0) {
+      FocusManager.instance.primaryFocus?.unfocus();
+    } else if (_isSelectingPdfs) {
+      _clearPdfSelection();
+    } else if (_searchController.text.isNotEmpty) {
+      _clearPhoneSearch();
+    } else if (_selectedFolderPath != null) {
+      _returnToPhoneFolders();
+    } else {
+      widget.onBackAtRoot?.call();
+    }
+  }
+
   Widget _buildSearchField() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
@@ -760,8 +799,18 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
           Expanded(
             child: TextField(
               controller: _searchController,
-              onChanged: (_) {
-                setState(_resetVisiblePages);
+              onChanged: (value) {
+                if (value.isEmpty) {
+                  final previous = _folderLimitBeforeSearch;
+                  _folderLimitBeforeSearch = null;
+                  setState(() {
+                    _resetVisiblePages();
+                    if (previous != null) _visibleFolderLimit = previous;
+                  });
+                } else {
+                  _folderLimitBeforeSearch ??= _visibleFolderLimit;
+                  setState(_resetVisiblePages);
+                }
               },
               decoration: InputDecoration(
                 hintText: 'Search phone folders or PDF names',
@@ -774,10 +823,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
                     if (_searchController.text.isNotEmpty)
                       IconButton(
                         tooltip: 'Clear search',
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(_resetVisiblePages);
-                        },
+                        onPressed: _clearPhoneSearch,
                         icon: const Icon(Icons.close),
                       ),
                   ],
@@ -1078,11 +1124,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
               children: [
                 IconButton(
                   tooltip: 'Back to folders',
-                  onPressed: () => setState(() {
-                    _selectedFolderPath = null;
-                    _isSelectingPdfs = false;
-                    _selectedPdfUris.clear();
-                  }),
+                  onPressed: _handleBrowserBack,
                   icon: const Icon(Icons.arrow_back),
                 ),
                 Expanded(
@@ -1107,7 +1149,9 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
             child: RefreshIndicator(
               onRefresh: widget.onRefresh ?? () async {},
               child: ListView.builder(
-                key: ValueKey('phone-browser-${selectedPath ?? '__root__'}-${_sortField.name}-$_sortAscending-$query'),
+                key: query.isEmpty
+                    ? PageStorageKey<String>('phone-browser-${selectedPath ?? '__root__'}-${_sortField.name}-$_sortAscending')
+                    : ValueKey<String>('phone-search-${selectedPath ?? '__root__'}-$query'),
                 physics: const AlwaysScrollableScrollPhysics(),
                 itemCount: children.length,
                 itemBuilder: (context, index) => children[index](context),
@@ -1152,17 +1196,11 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     if (widget.embedded) {
       return PopScope<void>(
         canPop: !widget.active ||
-            (!_isSelectingPdfs && selectedPath == null &&
-                widget.onBackAtRoot == null),
+            (!_isSelectingPdfs && _searchController.text.isEmpty &&
+                selectedPath == null && widget.onBackAtRoot == null),
         onPopInvokedWithResult: (didPop, result) {
           if (didPop || !mounted || !widget.active) return;
-          if (_isSelectingPdfs) {
-            _clearPdfSelection();
-          } else if (_selectedFolderPath != null) {
-            setState(() => _selectedFolderPath = null);
-          } else {
-            widget.onBackAtRoot?.call();
-          }
+          _handleBrowserBack();
         },
         child: _buildBrowserContent(),
       );
@@ -1170,15 +1208,11 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
 
     return PopScope<void>(
       canPop: !widget.active ||
-          (!_isSelectingPdfs && selectedPath == null &&
-              widget.onBackAtRoot == null),
+          (!_isSelectingPdfs && _searchController.text.isEmpty &&
+              selectedPath == null && widget.onBackAtRoot == null),
       onPopInvokedWithResult: (didPop, result) {
         if (didPop || !mounted || !widget.active) return;
-        if (_isSelectingPdfs) {
-          _clearPdfSelection();
-        } else if (_selectedFolderPath != null) {
-          setState(() => _selectedFolderPath = null);
-        }
+        _handleBrowserBack();
       },
       child: Scaffold(
       appBar: AppBar(
@@ -1186,11 +1220,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
             ? null
             : IconButton(
                 tooltip: 'Back to folders',
-                onPressed: () => setState(() {
-                  _selectedFolderPath = null;
-                  _isSelectingPdfs = false;
-                  _selectedPdfUris.clear();
-                }),
+                onPressed: _handleBrowserBack,
                 icon: const Icon(Icons.arrow_back),
               ),
         title: Text(
