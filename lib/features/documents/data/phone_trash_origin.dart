@@ -9,6 +9,7 @@ class PhoneTrashOrigin {
     required this.rootUri,
     required this.displayName,
     this.volumeName,
+    this.originalLastModifiedMillis,
   });
 
   static const metadataKey = 'phoneTrashOrigin';
@@ -20,6 +21,8 @@ class PhoneTrashOrigin {
   final String rootUri;
   final String displayName;
   final String? volumeName;
+  /// Original file modification time, not the archive or restore time.
+  final int? originalLastModifiedMillis;
 
   Map<String, Object?> toJson() => {
     'sourceUri': sourceUri,
@@ -27,6 +30,8 @@ class PhoneTrashOrigin {
     'rootUri': rootUri,
     'displayName': displayName,
     if (volumeName != null) 'volumeName': volumeName,
+    if (originalLastModifiedMillis != null && originalLastModifiedMillis! > 0)
+      'originalLastModifiedMillis': originalLastModifiedMillis,
   };
 
   static PhoneTrashOrigin? fromMetadata(Map<String, Object?> metadata) {
@@ -42,7 +47,20 @@ class PhoneTrashOrigin {
       sourceUri: source, folderPath: folder,
       rootUri: root, displayName: name,
       volumeName: raw['volumeName'] is String ? raw['volumeName'] as String : null,
+      originalLastModifiedMillis: parseModifiedMillis(raw['originalLastModifiedMillis']),
     );
+  }
+
+  static int? parseModifiedMillis(Object? raw) {
+    if (raw is num && raw.isFinite && raw > 0) return raw.toInt();
+    if (raw is DateTime) return parseModifiedMillis(raw.millisecondsSinceEpoch);
+    if (raw is String) {
+      final numeric = int.tryParse(raw.trim());
+      return numeric != null
+          ? parseModifiedMillis(numeric)
+          : parseModifiedMillis(DateTime.tryParse(raw.trim()));
+    }
+    return null;
   }
 
   /// A permitted scope is required *before* archiving: otherwise the original
