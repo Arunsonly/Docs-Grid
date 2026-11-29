@@ -739,12 +739,23 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     if (folder == null || folder.isEmpty) {
       throw StateError('Original Phone folder is unavailable. PDF was kept.');
     }
+    // Prefer live metadata; the scanner snapshot is a fallback when a
+    // provider cannot expose its modification time directly.
+    int? originalModified;
+    try {
+      originalModified = await StorageLocationService.instance
+          .phonePdfLastModifiedMillis(uri);
+    } catch (_) {
+      // Unknown metadata does not justify inventing a timestamp.
+    }
+    originalModified ??= PhoneTrashOrigin.parseModifiedMillis(entry['lastModified']);
     final origin = PhoneTrashOrigin(
       sourceUri: uri,
       folderPath: folder,
       rootUri: root,
       displayName: name,
       volumeName: volume,
+      originalLastModifiedMillis: originalModified,
     );
     if (!origin.localSourceMatchesRoot()) {
       throw StateError('Original Phone folder does not match its granted root.');
@@ -3347,7 +3358,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           sizeBytes: bytes,
           sourceLastModifiedMillis: thumbnailModifiedMillis(entry['lastModified']),
         ),
-        title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
         subtitle: Text('${_size(bytes)} · Phone Storage · ${path.isEmpty ? 'Root' : path}',
             maxLines: 2, overflow: TextOverflow.ellipsis),
         trailing: PopupMenuButton<String>(
