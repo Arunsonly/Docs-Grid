@@ -2404,6 +2404,7 @@ class DocumentRepository {
           parentUri: parentUri,
           name: candidate,
           mimeType: 'application/pdf',
+          originalLastModifiedMillis: origin.originalLastModifiedMillis,
         );
         publishedNewFile = true;
         restoredUri = copied;
@@ -2429,6 +2430,8 @@ class DocumentRepository {
         await _recordHistory(txn, document.id, 'restored_to_phone', {
           'original_folder': origin.folderPath,
           'restored_uri': restoredUri,
+          if (origin.originalLastModifiedMillis != null)
+            'original_last_modified_ms': origin.originalLastModifiedMillis,
         });
         await txn.delete('reminders', where: 'document_id = ?',
             whereArgs: [document.id]);
