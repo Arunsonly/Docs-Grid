@@ -213,6 +213,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Policy.pdf'), findsOneWidget);
     expect(find.text('1 PDFs'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('Policy.pdf')).maxLines, 2);
     expect(find.textContaining('11-Nov-2026 19:26'), findsOneWidget);
     expect(find.textContaining('124.0 KB'), findsOneWidget);
   });
