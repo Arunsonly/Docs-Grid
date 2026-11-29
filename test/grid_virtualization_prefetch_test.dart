@@ -173,6 +173,109 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('transient focus loss keeps Grid reads, scroll and thumbnail state',
+      (tester) async {
+    viewport(tester);
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final folders = _Folders(const []);
+    final documents = _Documents(List.generate(25, _pdf));
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: FoldersScreen(
+        folderRepository: folders,
+        documentRepository: documents,
+      )),
+    ));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Policy_010.pdf'), 240,
+      scrollable: find.byType(Scrollable).last,
+      maxScrolls: 15,
+    );
+    await tester.pumpAndSettle();
+    final list = find.byType(Scrollable).last;
+    final offset = tester.state<ScrollableState>(list).position.pixels;
+    expect(offset, greaterThan(0));
+    final thumb = find.descendant(
+      of: find.byKey(const ValueKey('grid-pdf-doc-10')),
+      matching: find.byType(DocumentThumbnail),
+    );
+    final thumbnailState = tester.state(thumb);
+    final folderReads = folders.requestedPreviewLimits.length;
+    final pageReads = documents.pageCalls;
+    for (var i = 0; i < 3; i++) {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(folders.requestedPreviewLimits.length, folderReads);
+      expect(documents.pageCalls, pageReads);
+      expect(tester.state<ScrollableState>(list).position.pixels, offset);
+      expect(identical(tester.state(thumb), thumbnailState), isTrue);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Grid still revalidates once after a real background return',
+      (tester) async {
+    viewport(tester);
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final folders = _Folders(const []);
+    final rows = <DocumentRecord>[];
+    final documents = _Documents(rows);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: FoldersScreen(
+        folderRepository: folders,
+        documentRepository: documents,
+      )),
+    ));
+    await tester.pumpAndSettle();
+    final folderReads = folders.requestedPreviewLimits.length;
+    final pageReads = documents.pageCalls;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    // Model a provider change made while another app/settings is open.
+    rows.add(_pdf(1));
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(folders.requestedPreviewLimits.length, folderReads + 1);
+    expect(documents.pageCalls, pageReads + 1);
+    expect(find.text('Policy_001.pdf'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Grid retains a committed mutation during transient inactivity',
+      (tester) async {
+    viewport(tester);
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final folders = _Folders(const []);
+    final rows = <DocumentRecord>[];
+    final documents = _Documents(rows);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: FoldersScreen(
+        folderRepository: folders,
+        documentRepository: documents,
+      )),
+    ));
+    await tester.pumpAndSettle();
+    final pageReads = documents.pageCalls;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    rows.add(_pdf(1));
+    PortableSnapshotEvents.notifyDataChanged(affectedFolderIds: <String?>{null});
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(documents.pageCalls, pageReads);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(documents.pageCalls, pageReads + 1);
+    expect(find.text('Policy_001.pdf'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Grid virtualizes 220 folders, without eagerly building all Cards',
       (tester) async {
     viewport(tester);
