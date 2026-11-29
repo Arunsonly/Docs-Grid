@@ -2165,6 +2165,15 @@ class _FoldersScreenState extends State<FoldersScreen>
     );
   }
 
+  void _clearGridSearch() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _searchController.clear();
+      _searchQuery = '';
+      _reloadDocumentsOnly();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
@@ -2173,13 +2182,17 @@ class _FoldersScreenState extends State<FoldersScreen>
       child: PopScope(
       canPop: !widget.active ||
           (!_isSelectingFolders && !_isSelectingDocuments &&
-              _ancestors.isEmpty && widget.onBackAtRoot == null),
+              _searchQuery.isEmpty && _ancestors.isEmpty && widget.onBackAtRoot == null),
       onPopInvokedWithResult: (didPop, result) {
         if (didPop || !widget.active) return;
-        if (_isSelectingFolders) {
+        if (keyboardVisible) {
+          FocusManager.instance.primaryFocus?.unfocus();
+        } else if (_isSelectingFolders) {
           _clearFolderSelection();
         } else if (_isSelectingDocuments) {
           _clearDocumentSelection();
+        } else if (_searchQuery.isNotEmpty) {
+          _clearGridSearch();
         } else if (_ancestors.isNotEmpty) {
           _goToAncestor(_ancestors.length - 2);
         } else {
@@ -2294,11 +2307,7 @@ class _FoldersScreenState extends State<FoldersScreen>
                           IconButton(
                             tooltip: 'Clear search',
                             icon: const Icon(Icons.close),
-                            onPressed: () => setState(() {
-                              _searchController.clear();
-                              _searchQuery = '';
-                              _reloadDocumentsOnly();
-                            }),
+                            onPressed: _clearGridSearch,
                           ),
                       ],
                     ),
@@ -2490,7 +2499,12 @@ class _FoldersScreenState extends State<FoldersScreen>
                       onRefresh: _refresh,
                       child: CustomScrollView(
                         cacheExtent: 360,
-                        key: ValueKey('grid-folder-list-${_currentFolderId ?? '__root__'}-$_folderLoadEpoch'),
+                        // Stable folder/view identity, independent of data-load
+                        // epochs. PageStorage restores the parent's offset
+                        // after the child route or temporary loading UI.
+                        key: query.isEmpty
+                            ? PageStorageKey<String>('grid-folder-list-${_currentFolderId ?? '__root__'}-$_showGridTiles-${_sortField.name}-$_sortAscending-$_explicitSort')
+                            : ValueKey<String>('grid-search-${_currentFolderId ?? '__root__'}-$query'),
                         physics: const AlwaysScrollableScrollPhysics(),
                         slivers: [
                           SliverToBoxAdapter(
