@@ -53,6 +53,27 @@ void main() {
     );
   });
 
+  test('Phone restore forwards the original modification time to native publication', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'copyFileToStorage');
+      expect(call.arguments, {
+        'sourcePath': '/private/cache/restored.pdf',
+        'parentUri': 'file:///storage/emulated/0/Download',
+        'name': 'Policy.pdf',
+        'mimeType': 'application/pdf',
+        'originalLastModifiedMillis': 1700000000123,
+      });
+      return 'file:///storage/emulated/0/Download/Policy.pdf';
+    });
+    expect(await StorageLocationService.instance.copyFileToStorage(
+      sourcePath: '/private/cache/restored.pdf',
+      parentUri: 'file:///storage/emulated/0/Download',
+      name: 'Policy.pdf',
+      mimeType: 'application/pdf',
+      originalLastModifiedMillis: 1700000000123,
+    ), 'file:///storage/emulated/0/Download/Policy.pdf');
+  });
+
   test('copyFileToStorage rejects a missing published URI', () async {
     messenger.setMockMethodCallHandler(channel, (_) async => null);
     await expectLater(
