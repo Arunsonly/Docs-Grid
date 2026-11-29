@@ -20,7 +20,8 @@ DocumentRecord _pdf(String id, int size, {String? folderId}) => DocumentRecord(
       folderId: folderId,
       storagePath: 'content://test/$id',
       sizeBytes: size,
-      createdAt: DateTime(2026),
+      createdAt: DateTime(2026, 1, 1, 9, 5),
+      updatedAt: DateTime(2026, 11, 29, 20, 24),
       isFavorite: false,
     );
 
@@ -144,6 +145,8 @@ void main() {
     expect(find.byKey(const ValueKey('grid-folder-rows')), findsOneWidget);
     expect(find.byKey(const ValueKey('grid-pdf-rows')), findsOneWidget);
     expect(find.byTooltip('Grid view'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('Policy_A.pdf')).maxLines, 2);
+    expect(find.text('29-Nov-2026 20:24 · 1.0 KB'), findsOneWidget);
 
     final menu = find.byKey(const ValueKey('grid-folder-normal-more'));
     final toggle = find.byKey(const ValueKey('grid-view-mode-toggle'));
@@ -159,6 +162,8 @@ void main() {
     expect(find.byTooltip('List view'), findsOneWidget);
     expect(find.byKey(const ValueKey('folder-Arun')), findsOneWidget);
     expect(find.byKey(const ValueKey('grid-pdf-Policy_A')), findsOneWidget);
+    expect(tester.widget<Text>(find.text('Policy_A.pdf')).maxLines, 2);
+    expect(find.text('29-Nov-2026 20:24 · 1.0 KB'), findsOneWidget);
     expect(docs.fullListReads, 0); // Toggle must not re-query whole folder.
 
     await tester.tap(find.byTooltip('Folder actions').first);
