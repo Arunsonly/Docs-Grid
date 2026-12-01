@@ -135,7 +135,7 @@ class _GridFolderPickerState extends State<_GridFolderPicker> {
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: FractionallySizedBox(
-        heightFactor: .85,
+        heightFactor: MediaQuery.viewInsetsOf(context).bottom > 0 ? 1 : .85,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
