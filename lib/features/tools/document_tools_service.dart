@@ -25,6 +25,7 @@ import '../documents/data/phone_portable_state.dart';
 import '../folders/data/folder_repository.dart';
 import '../reminders/data/reminder_notifications.dart';
 import 'backup_archive_limits.dart';
+import 'pdf_share_staging.dart';
 import 'backup_chain.dart';
 import 'pdf_recovery_failure_report.dart';
 import 'backup_schema_compatibility.dart';
@@ -169,73 +170,56 @@ class DocumentToolsService {
     throw StateError('Use Recycle Bin to remove reviewed copies individually. No file was deleted.');
   }
 
-  Future<void> shareStoredPdf(String storageUri, String displayName) async {
-    File? stagedProviderFile;
-    try {
-      String path;
-      if (storageUri.startsWith('content://') || storageUri.startsWith('file://')) {
-        final temp = await getTemporaryDirectory();
-        final safeName = p.basename(displayName).replaceAll(RegExp(r'[^A-Za-z0-9._ -]'), '_');
-        stagedProviderFile = File(p.join(temp.path, 'share_${_uuid.v4()}_$safeName'));
-        await StorageLocationService.instance.copyPdfToPath(
-          sourceUri: storageUri,
-          destinationPath: stagedProviderFile.path,
-        );
-        path = stagedProviderFile.path;
-      } else {
-        path = storageUri.startsWith('file://') ? Uri.parse(storageUri).toFilePath() : storageUri;
-      }
-      final file = File(path);
-      if (!await file.exists()) throw StateError('PDF is no longer available to share.');
-      await SharePlus.instance.share(ShareParams(files: [XFile(path)], text: displayName));
-    } finally {
-      // Provider PDFs are copied into cache because share_plus needs a local
-      // path. Remove only that temporary copy after the native share sheet ends.
-      if (stagedProviderFile != null) {
-        try {
-          if (await stagedProviderFile.exists()) await stagedProviderFile.delete();
-        } catch (_) {
-          // Cache cleanup must not mask the share result or affect the source PDF.
-        }
-      }
-    }
-  }
+  Future<void> shareStoredPdf(String storageUri, String displayName) =>
+      _shareNamedPdfs([storageUri], [displayName], text: displayName);
 
   /// Shares several stored PDFs in one native share sheet.
-  Future<void> shareManyStoredPdfs(List<String> storageUris, List<String> displayNames) async {
+  Future<void> shareManyStoredPdfs(
+    List<String> storageUris, List<String> displayNames,
+  ) => _shareNamedPdfs(storageUris, displayNames, text: 'DocsGrid documents');
+
+  Future<void> _shareNamedPdfs(
+    List<String> storageUris, List<String> displayNames, {required String text},
+  ) async {
     if (storageUris.isEmpty || storageUris.length != displayNames.length) {
       throw ArgumentError('PDF locations and names must be non-empty and have matching lengths.');
     }
-    final temp = await getTemporaryDirectory();
+    final names = sharedPdfNames(displayNames);
+    final staging = await PdfShareStaging.create(await getTemporaryDirectory());
     final files = <XFile>[];
-    final stagedFiles = <File>[];
+    var dispatchStarted = false;
     try {
       for (var i = 0; i < storageUris.length; i++) {
         final uri = storageUris[i];
-        final safeName = p.basename(displayNames[i]).replaceAll(RegExp(r'[^A-Za-z0-9._ -]'), '_');
-        String path;
+        final target = staging.target(names[i]);
         if (uri.startsWith('content://') || uri.startsWith('file://')) {
-          final target = File(p.join(temp.path, 'share_${_uuid.v4()}_$safeName'));
-          stagedFiles.add(target);
-          await StorageLocationService.instance.copyPdfToPath(sourceUri: uri, destinationPath: target.path);
-          path = target.path;
+          // Existing verified provider copy; never expose or mutate the source.
+          await StorageLocationService.instance.copyPdfToPath(
+            sourceUri: uri, destinationPath: target.path,
+          );
         } else {
-          path = uri.startsWith('file://') ? Uri.parse(uri).toFilePath() : uri;
+          // App-private files can have internal physical names that differ
+          // from the user-facing Grid name. Copy, not rename, the original.
+          final source = File(uri);
+          if (!await source.exists()) {
+            throw StateError('PDF is unavailable: ${displayNames[i]}');
+          }
+          await source.copy(target.path);
         }
-        if (!await File(path).exists()) throw StateError('PDF is unavailable: ${displayNames[i]}');
-        files.add(XFile(path, name: safeName));
+        if (!await target.exists()) {
+          throw StateError('PDF is unavailable: ${displayNames[i]}');
+        }
+        files.add(XFile(target.path, mimeType: 'application/pdf'));
       }
-      await SharePlus.instance.share(ShareParams(files: files, text: 'DocsGrid documents'));
+      // The physical leaf is the user-facing name, on all platforms.
+      // Keep staged copies available for asynchronous receiving applications.
+      dispatchStarted = true;
+      await SharePlus.instance.share(ShareParams(files: files, text: text));
     } finally {
-      for (final file in stagedFiles) {
-        try {
-          if (await file.exists()) await file.delete();
-        } catch (_) {
-          // Temporary share copies are best-effort cleanup; originals are untouched.
-        }
-      }
+      if (!dispatchStarted) await staging.discard();
     }
   }
+
   Future<void> shareFile(String path, {String? text}) async {
     final file = File(path);
     if (!await file.exists()) throw StateError('File is no longer available.');
