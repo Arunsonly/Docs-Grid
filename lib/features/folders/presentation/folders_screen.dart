@@ -17,6 +17,7 @@ import '../../reminders/data/reminder_repository.dart';
 import '../../categories/data/category_repository.dart';
 
 import '../data/folder_repository.dart';
+import 'grid_folder_picker.dart';
 import '../domain/folder.dart';
 
 class FoldersScreen extends StatefulWidget {
@@ -975,29 +976,11 @@ class _FoldersScreenState extends State<FoldersScreen>
                                 ),
                               ),
                               const SizedBox(height: 14),
-                              DropdownButtonFormField<String?>(
-                                initialValue: destinationId,
-                                isExpanded: true,
-                                decoration: const InputDecoration(
-                                  labelText: 'Destination folder',
-                                  border: OutlineInputBorder(),
-                                ),
-                                items: [
-                                  const DropdownMenuItem<String?>(
-                                    value: null,
-                                    child: Text('My Documents (root)'),
-                                  ),
-                                  for (final option in allFolders)
-                                    DropdownMenuItem<String?>(
-                                      value: option.folder.id,
-                                      child: Text(
-                                        option.path,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                ],
-                                onChanged: (value) =>
-                                    refresh(() => destinationId = value),
+                              GridFolderPickerField(
+                                options: allFolders,
+                                selectedId: destinationId ?? '',
+                                onChanged: (id) => refresh(() =>
+                                    destinationId = id.isEmpty ? null : id),
                               ),
                               Align(
                                 alignment: Alignment.centerRight,
@@ -1018,6 +1001,7 @@ class _FoldersScreenState extends State<FoldersScreen>
                                       );
                                       final updated =
                                           await _repository.allFoldersWithPaths();
+                                      if (!dialogContext.mounted) return;
                                       refresh(() {
                                         destinationId = created.id;
                                         allFolders
@@ -1432,25 +1416,8 @@ class _FoldersScreenState extends State<FoldersScreen>
       return !selectedPaths.any((path) =>
           option.path == path || option.path.startsWith('$path / '));
     }).toList();
-    final destination = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: ListView(shrinkWrap: true, children: [
-          const ListTile(title: Text('Move selected folders to')),
-          ListTile(
-            leading: const Icon(Icons.home_outlined),
-            title: const Text('Folders (root)'),
-            onTap: () => Navigator.pop(ctx, ''),
-          ),
-          for (final option in validDestinations)
-            ListTile(
-              leading: const Icon(Icons.folder_outlined),
-              title: Text(option.path, maxLines: 1, overflow: TextOverflow.ellipsis),
-              onTap: () => Navigator.pop(ctx, option.folder.id),
-            ),
-        ]),
-      ),
+    final destination = await showGridFolderPicker(
+      context, options: validDestinations, title: 'Move selected folders to',
     );
     if (destination == null) return;
     try {
@@ -1728,14 +1695,8 @@ class _FoldersScreenState extends State<FoldersScreen>
     if (selected.isEmpty) return;
     final folders = await _repository.allFoldersWithPaths();
     if (!mounted) return;
-    final destination = await showModalBottomSheet<String>(
-      context: context, showDragHandle: true,
-      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('Move selected PDFs to')),
-        ListTile(leading: const Icon(Icons.home_outlined), title: const Text('My Documents (root)'), onTap: () => Navigator.pop(ctx, '')),
-        for (final folder in folders)
-          ListTile(leading: const Icon(Icons.folder_outlined), title: Text(folder.path), onTap: () => Navigator.pop(ctx, folder.folder.id)),
-      ])),
+    final destination = await showGridFolderPicker(
+      context, options: folders, title: 'Move selected PDFs to',
     );
     if (destination == null) return;
     final result = await _documents.moveManyToFolder(selected, destination.isEmpty ? null : destination);
@@ -1848,14 +1809,8 @@ class _FoldersScreenState extends State<FoldersScreen>
   Future<void> _moveOne(DocumentRecord document) async {
     final folders = await _repository.allFoldersWithPaths();
     if (!mounted) return;
-    final destination = await showModalBottomSheet<String>(
-      context: context, showDragHandle: true,
-      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('Move PDF to folder')),
-        ListTile(leading: const Icon(Icons.home_outlined), title: const Text('My Documents (root)'), onTap: () => Navigator.pop(ctx, '')),
-        for (final folder in folders)
-          ListTile(leading: const Icon(Icons.folder_outlined), title: Text(folder.path), onTap: () => Navigator.pop(ctx, folder.folder.id)),
-      ])),
+    final destination = await showGridFolderPicker(
+      context, options: folders, title: 'Move PDF to folder',
     );
     if (destination == null) return;
     await _documents.moveToFolder(document, destination.isEmpty ? null : destination);
