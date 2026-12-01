@@ -28,6 +28,7 @@ import 'phone_storage_browser_screen.dart';
 import 'recycle_bin_dialog.dart';
 import 'phone_move_folder_picker.dart';
 import '../../folders/presentation/folders_screen.dart';
+import '../../folders/presentation/grid_folder_picker.dart';
 import '../../reminders/data/reminder_repository.dart';
 import '../../../core/diagnostics/startup_timeline.dart';
 
@@ -1425,15 +1426,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   Future<void> _bulkMoveDocuments(List<DocumentRecord> selected) async {
     final folders = await _folderRepository.allFoldersWithPaths();
     if (!mounted) return;
-    final destination = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('Move selected PDFs to')),
-        ListTile(title: const Text('Root / No folder'), onTap: () => Navigator.pop(ctx, '')),
-        for (final option in folders)
-          ListTile(title: Text(option.path), onTap: () => Navigator.pop(ctx, option.folder.id)),
-      ]),
+    final destination = await showGridFolderPicker(
+      context, options: folders, title: 'Move selected PDFs to',
     );
     if (destination == null) return;
     final result = await _repository.moveManyToFolder(selected, destination.isEmpty ? null : destination);
@@ -1764,20 +1758,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     if (selected.isEmpty) return;
     final folders = await _folderRepository.allFoldersWithPaths();
     if (!mounted) return;
-    final destination = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const ListTile(title: Text('Move selected PDFs to')),
-            ListTile(leading: const Icon(Icons.home_outlined), title: const Text('Root / No folder'), onTap: () => Navigator.pop(sheetContext, '')),
-            for (final option in folders)
-              ListTile(leading: const Icon(Icons.folder_outlined), title: Text(option.path), onTap: () => Navigator.pop(sheetContext, option.folder.id)),
-          ],
-        ),
-      ),
+    final destination = await showGridFolderPicker(
+      context, options: folders, title: 'Move selected PDFs to',
     );
     if (destination == null) return;
     final result = await _repository.moveManyToFolder(selected, destination.isEmpty ? null : destination);
@@ -2330,91 +2312,18 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   Future<bool> _movePhonePdfToGrid(String uri, String name) =>
       _movePhonePdfsToGrid([{'uri': uri, 'name': name}]);
 
-  Future<String?> _chooseGridMoveDestination(int count) async {
-    var folders = await _folderRepository.allFoldersWithPaths();
+  Future<GridDestinationChoice?> _chooseGridMoveDestination(
+    List<Map<String, Object?>> selected,
+  ) async {
+    final folders = await _folderRepository.allFoldersWithPaths();
     if (!mounted) return null;
-    var selectedFolderId = '';
-    final destination = await showDialog<String?>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, refresh) => AlertDialog(
-          title: Text(count == 1 ? 'Move PDF to Grid' : 'Move $count PDFs to Grid'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Folder'),
-              DropdownButtonFormField<String>(
-                value: selectedFolderId,
-                isExpanded: true,
-                items: [
-                  const DropdownMenuItem(value: '', child: Text('Root')),
-                  for (final folder in folders)
-                    DropdownMenuItem(
-                      value: folder.folder.id,
-                      child: Text(folder.path, overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                onChanged: (value) => refresh(() => selectedFolderId = value ?? ''),
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  icon: const Icon(Icons.create_new_folder_outlined),
-                  label: const Text('Create folder'),
-                  onPressed: () async {
-                    final controller = TextEditingController();
-                    final folderName = await showDialog<String>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text('Create Grid folder'),
-                        content: TextField(
-                          controller: controller,
-                          autofocus: true,
-                          decoration: const InputDecoration(labelText: 'Folder name'),
-                        ),
-                        actions: [
-                          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-                          FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('Create')),
-                        ],
-                      ),
-                    );
-                    controller.dispose();
-                    if (folderName == null || folderName.isEmpty) return;
-                    try {
-                      await _folderRepository.create(
-                        name: folderName,
-                        parentId: selectedFolderId.isEmpty ? null : selectedFolderId,
-                      );
-                      folders = await _folderRepository.allFoldersWithPaths();
-                      selectedFolderId = folders
-                          .where((folder) => folder.folder.name == folderName)
-                          .map((folder) => folder.folder.id)
-                          .firstOrNull ?? '';
-                      refresh(() {});
-                    } catch (error) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Could not create folder: $error')),
-                        );
-                      }
-                    }
-                  },
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, selectedFolderId),
-              child: const Text('Move'),
-            ),
-          ],
-        ),
-      ),
+    final count = selected.length;
+    return showGridDestinationDialog(
+      context, repository: _folderRepository, options: folders,
+      title: count == 1 ? 'Move PDF to Grid' : 'Move $count PDFs to Grid',
+      actionLabel: 'Move',
+      originalName: count == 1 ? selected.single['name'] as String : null,
     );
-    return destination;
   }
 
   /// Each original is removed only by the existing verified Grid import.
@@ -2423,9 +2332,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     List<Map<String, Object?>> selected,
   ) async {
     if (selected.isEmpty) return false;
-    String? destination;
+    GridDestinationChoice? destination;
     try {
-      destination = await _chooseGridMoveDestination(selected.length);
+      destination = await _chooseGridMoveDestination(selected);
     } catch (error) {
       if (mounted) _message('Could not open Grid folders: $error');
       return false;
@@ -2441,8 +2350,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       try {
         final result = await _repository.moveExternalPdfToGrid(
           sourceUri: uri,
-          displayName: name,
-          targetFolderId: destination.isEmpty ? null : destination,
+          displayName: destination.pdfName ?? name,
+          targetFolderId: destination.folderId.isEmpty ? null : destination.folderId,
         );
         if (result.added != 1) {
           if (result.duplicates > 0) {
@@ -2632,14 +2541,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             const SizedBox(height: 12),
             const Text('Folder'),
             if (location == 'grid')
-              DropdownButtonFormField<String>(
-                value: gridFolderId,
-                isExpanded: true,
-                items: [
-                  const DropdownMenuItem(value: '', child: Text('Root')),
-                  for (final folder in gridFolders) DropdownMenuItem(value: folder.folder.id, child: Text(folder.path, overflow: TextOverflow.ellipsis)),
-                ],
-                onChanged: (value) => setDialogState(() => gridFolderId = value ?? ''),
+              GridFolderPickerField(
+                options: gridFolders, selectedId: gridFolderId,
+                onChanged: (id) => setDialogState(() => gridFolderId = id),
               )
             else
               DropdownButtonFormField<String>(
@@ -2675,11 +2579,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                       phoneFolderUri = await storage.createDirectory(parentUri: parent, name: name);
                       await refreshPhoneFolders();
                     } else {
-                      await _folderRepository.create(name: name, parentId: gridFolderId.isEmpty ? null : gridFolderId);
+                      final created = await _folderRepository.create(
+                        name: name, parentId: gridFolderId.isEmpty ? null : gridFolderId);
+                      final refreshed = await _folderRepository.allFoldersWithPaths();
+                      if (!context.mounted) return;
                       gridFolders
                         ..clear()
-                        ..addAll(await _folderRepository.allFoldersWithPaths());
-                      gridFolderId = gridFolders.where((item) => item.folder.name == name).map((item) => item.folder.id).firstOrNull ?? '';
+                        ..addAll(refreshed);
+                      gridFolderId = created.id;
                     }
                     setDialogState(() {});
                   } catch (error) {
