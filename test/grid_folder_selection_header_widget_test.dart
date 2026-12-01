@@ -145,6 +145,74 @@ void main() {
     expect(find.text('1 selected'), findsOneWidget);
   });
 
+  testWidgets('rearrange drag scrolls the outer viewport both ways and saves order',
+      (tester) async {
+    final folders = _TestFolders();
+    folders.entries
+      ..clear()
+      ..addAll(List.generate(48, (index) => Folder(
+        id: 'drag-$index',
+        name: 'Folder $index',
+        createdAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+      )));
+    await showGrid(tester, folders);
+    await tester.tap(find.byKey(const ValueKey('grid-folder-normal-more')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rearrange'));
+    await tester.pumpAndSettle();
+
+    final viewport = find.byType(CustomScrollView);
+    expect(viewport, findsOneWidget);
+    expect(find.byType(SliverReorderableList), findsOneWidget);
+    expect(find.byType(ReorderableListView), findsNothing);
+    final scrollable = find.descendant(
+      of: viewport, matching: find.byType(Scrollable),
+    );
+    expect(scrollable, findsOneWidget);
+    final position = tester.state<ScrollableState>(scrollable).position;
+    final rect = tester.getRect(viewport);
+    final handle = find.descendant(
+      of: find.byKey(const ValueKey('folder-drag-0')),
+      matching: find.byIcon(Icons.drag_indicator),
+    );
+    expect(handle, findsOneWidget);
+    final origin = tester.getCenter(handle);
+    final gesture = await tester.startGesture(origin);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 300));
+    await gesture.moveTo(Offset(origin.dx, rect.bottom - 2));
+    for (var i = 0; i < 35; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final downOffset = position.pixels;
+    expect(downOffset, greaterThan(100),
+        reason: 'Holding the dragged row at the lower edge scrolls automatically.');
+
+    await gesture.moveTo(Offset(origin.dx, rect.top + 2));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(position.pixels, lessThan(downOffset),
+        reason: 'The same held drag scrolls back toward the top.');
+
+    await gesture.moveTo(Offset(origin.dx, rect.bottom - 2));
+    for (var i = 0; i < 100; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      if (position.maxScrollExtent - position.pixels < 1) break;
+    }
+    expect(position.pixels, greaterThan(100));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('finish-folder-reorder')));
+    await tester.pumpAndSettle();
+    expect(folders.reordered, isNotNull);
+    expect(folders.reordered, hasLength(48));
+    expect(folders.reordered!.toSet(), hasLength(48));
+    expect(folders.reordered!.indexOf('drag-0'), greaterThan(20));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('normal three dots keep Rearrange and open existing Settings',
       (tester) async {
     final folders = _TestFolders();
