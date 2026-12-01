@@ -179,8 +179,10 @@ class DocumentToolsService {
   ) => _shareNamedPdfs(storageUris, displayNames, text: 'DocsGrid documents');
 
   Future<void> _shareNamedPdfs(
-    List<String> storageUris, List<String> displayNames, {required String text},
-  ) async {
+    List<String> storageUris,
+    List<String> displayNames, {
+    required String text,
+  }) async {
     if (storageUris.isEmpty || storageUris.length != displayNames.length) {
       throw ArgumentError('PDF locations and names must be non-empty and have matching lengths.');
     }
