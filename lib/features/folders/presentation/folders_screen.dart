@@ -2447,17 +2447,23 @@ class _FoldersScreenState extends State<FoldersScreen>
                           _queueIdleFolderPrefetch();
                         }
                       }
-                      _loadNextPageOnScroll(notification);
+                      if (!_isReorderingFolders) {
+                        _loadNextPageOnScroll(notification);
+                      }
                       return false; // Keep pull-to-refresh and scrolling intact.
                     },
                     child: RefreshIndicator(
                       onRefresh: _refresh,
+                      notificationPredicate: (notification) =>
+                          !_isReorderingFolders && notification.depth == 0,
                       child: CustomScrollView(
                         cacheExtent: 360,
                         // Stable folder/view identity, independent of data-load
                         // epochs. PageStorage restores the parent's offset
                         // after the child route or temporary loading UI.
-                        key: query.isEmpty
+                        key: _isReorderingFolders
+                            ? ValueKey<String>('grid-reorder-${_currentFolderId ?? '__root__'}')
+                            : query.isEmpty
                             ? PageStorageKey<String>('grid-folder-list-${_currentFolderId ?? '__root__'}-$_showGridTiles-${_sortField.name}-$_sortAscending-$_explicitSort')
                             : ValueKey<String>('grid-search-${_currentFolderId ?? '__root__'}-$query'),
                         physics: const AlwaysScrollableScrollPhysics(),
@@ -2488,24 +2494,23 @@ class _FoldersScreenState extends State<FoldersScreen>
                               ),
                             ),
                             if (_isReorderingFolders)
-                              SliverToBoxAdapter(
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                                  child: ReorderableListView.builder(
-                                    shrinkWrap: true,
-                                    physics: const NeverScrollableScrollPhysics(),
-                                    buildDefaultDragHandles: false,
-                                    itemCount: displayedFolders.length,
-                                    onReorderItem: (oldIndex, newIndex) {
-                                      setState(() {
-                                        final moved = _draftFolderOrder.removeAt(oldIndex);
-                                        _draftFolderOrder.insert(newIndex, moved);
-                                      });
-                                    },
-                                    itemBuilder: (context, index) =>
-                                        _buildGridFolderCard(
-                                          displayedFolders[index], index),
-                                  ),
+                              SliverPadding(
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                // Share the real outer viewport. A shrink-wrapped,
+                                // non-scrollable inner list cannot edge-scroll.
+                                sliver: SliverReorderableList(
+                                  key: const ValueKey('grid-folder-reorder-sliver'),
+                                  itemCount: displayedFolders.length,
+                                  autoScrollerVelocityScalar: 50,
+                                  onReorderItem: (oldIndex, newIndex) {
+                                    setState(() {
+                                      final moved = _draftFolderOrder.removeAt(oldIndex);
+                                      _draftFolderOrder.insert(newIndex, moved);
+                                    });
+                                  },
+                                  itemBuilder: (context, index) =>
+                                      _buildGridFolderCard(
+                                        displayedFolders[index], index),
                                 ),
                               )
                             else if (_showGridTiles)
@@ -2537,7 +2542,9 @@ class _FoldersScreenState extends State<FoldersScreen>
                                 ),
                               ),
                           ],
-                          if (displayedDocuments.isNotEmpty) ...[
+                          // Reordering is scoped to siblings only. Keep PDFs
+                          // out of the drag viewport until Finish restores them.
+                          if (!_isReorderingFolders && displayedDocuments.isNotEmpty) ...[
                             SliverToBoxAdapter(
                               child: Padding(
                                 padding: const EdgeInsets.fromLTRB(16, 18, 16, 4),
@@ -2568,7 +2575,7 @@ class _FoldersScreenState extends State<FoldersScreen>
                                     ),
                             ),
                           ],
-                          if (_pagedDocumentsMode &&
+                          if (!_isReorderingFolders && _pagedDocumentsMode &&
                               (_hasMoreFolderDocuments ||
                                   _loadingMoreFolderDocuments || _pageLoadFailed))
                             SliverToBoxAdapter(
