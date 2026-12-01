@@ -18,6 +18,7 @@ import 'features/reminders/data/reminder_repository.dart';
 import 'features/reminders/data/reminder_notifications.dart';
 import 'features/folders/presentation/folders_screen.dart';
 import 'features/folders/data/folder_repository.dart';
+import 'features/folders/presentation/grid_folder_picker.dart';
 import 'core/storage/storage_location_service.dart';
 import 'features/tools/document_tools_screen.dart' show DocumentToolsScreen;
 import 'features/tools/document_tools_service.dart';
@@ -648,71 +649,14 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
         if (path == null) continue;
         final file = File(path);
         if (!await file.exists()) continue;
-        final folders = await FolderRepository().allFoldersWithPaths();
+        final folderRepository = FolderRepository();
+        final folders = await folderRepository.allFoldersWithPaths();
         if (!mounted) return;
-        String? selectedFolderId;
-        final initialName = originalName.toLowerCase().endsWith('.pdf')
-            ? originalName.substring(0, originalName.length - 4)
-            : originalName;
-        final nameController = TextEditingController(text: initialName);
-        final config = await showDialog<Map<String, Object?>>(
-          context: context,
-          builder: (dialogContext) => StatefulBuilder(
-            builder: (dialogContext, refresh) => AlertDialog(
-              title: const Text('Save to DocsGrid'),
-              content: Column(mainAxisSize: MainAxisSize.min, children: [
-                TextField(controller: nameController, decoration: const InputDecoration(labelText: 'File name', suffixText: '.pdf')),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String?>(
-                  initialValue: selectedFolderId,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Choose folder'),
-                  items: [
-                    const DropdownMenuItem<String?>(value: null, child: Text('My Documents (root)')),
-                    for (final option in folders)
-                      DropdownMenuItem<String?>(value: option.folder.id, child: Text(option.path, overflow: TextOverflow.ellipsis)),
-                  ],
-                  onChanged: (value) => refresh(() => selectedFolderId = value),
-                ),
-                Align(alignment: Alignment.centerRight, child: TextButton.icon(
-                  icon: const Icon(Icons.create_new_folder_outlined),
-                  label: const Text('New folder'),
-                  onPressed: () async {
-                    final controller = TextEditingController();
-                    final newName = await showDialog<String>(context: dialogContext, builder: (ctx) => AlertDialog(
-                      title: const Text('Create folder'),
-                      content: TextField(controller: controller, autofocus: true, decoration: const InputDecoration(labelText: 'Folder name')),
-                      actions: [
-                        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-                        FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('Create')),
-                      ],
-                    ));
-                    await WidgetsBinding.instance.endOfFrame;
-                    controller.dispose();
-                    if (newName == null || newName.trim().isEmpty || !dialogContext.mounted) return;
-                    final created = await FolderRepository().create(name: newName, parentId: selectedFolderId);
-                    final refreshed = await FolderRepository().allFoldersWithPaths();
-                    refresh(() {
-                      selectedFolderId = created.id;
-                      folders
-                        ..clear()
-                        ..addAll(refreshed);
-                    });
-                  },
-                )),
-              ]),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-                FilledButton(onPressed: () => Navigator.pop(dialogContext, {
-                  'name': nameController.text.trim(),
-                  'folderId': selectedFolderId,
-                }), child: const Text('Save PDF')),
-              ],
-            ),
-          ),
+        final config = await showGridDestinationDialog(
+          context, repository: folderRepository, options: folders,
+          title: 'Save to DocsGrid', actionLabel: 'Save PDF',
+          originalName: originalName,
         );
-        await WidgetsBinding.instance.endOfFrame;
-        nameController.dispose();
         if (!mounted) return;
         if (config == null) {
           await _storageChannel.invokeMethod<bool>('finishSharedPdf', {
@@ -720,13 +664,13 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
           });
           continue;
         }
-        final chosenName = (config['name'] as String?)?.trim();
+        final chosenName = config.pdfName;
         final stageId = RegExp(r'^([0-9a-fA-F-]{36})_')
             .firstMatch(file.uri.pathSegments.last)?.group(1);
         final result = await DocumentRepository().importScannedPdf(
           file,
           displayName: chosenName == null || chosenName.isEmpty ? originalName : chosenName,
-          targetFolderId: config['folderId'] as String?,
+          targetFolderId: config.folderId.isEmpty ? null : config.folderId,
           sourceType: 'share',
           shareImportId: stageId,
         );
