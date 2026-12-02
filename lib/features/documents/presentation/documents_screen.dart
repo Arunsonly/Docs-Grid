@@ -106,6 +106,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   List<Map<String, Object?>> _phoneEntries = [];
   final Set<String> _selectedIds = <String>{};
   bool _selectionMode = false;
+  final Set<String> _homeSelectedPhoneUris = <String>{};
+  bool _homePhoneSelectionMode = false;
+  bool _homePhoneBulkBusy = false;
+  bool _gridSelectingAll = false;
+  bool _gridAllSelected = false;
+  int _selectionRevision = 0;
+  String _lastSearchText = '';
   int _loadGeneration = 0;
   Timer? _searchDebounce;
   String? _error;
@@ -228,12 +235,41 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   void _onSearchChanged() {
+    final query = _search.text;
+    if (query == _lastSearchText || !mounted) return;
+    _lastSearchText = query;
     _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 280), () {
-      if (!mounted) return;
+    // Discard late pages and selection from a different query immediately.
+    _loadGeneration++;
+    setState(() {
+      _resetSearchSelection();
       _homePhoneSearchVisibleCount = _homePhoneSearchPageSize;
-      _load();
+      _documents = [];
+      _nextCursor = null;
+      _hasMore = false;
+      _loadingMore = false;
+      _loading = true;
+      _error = null;
     });
+    _searchDebounce = Timer(const Duration(milliseconds: 280), () {
+      if (mounted) unawaited(_load());
+    });
+  }
+
+  void _clearHomeSearch() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    _search.clear();
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+  }
+
+  void _resetSearchSelection() {
+    _selectionRevision++;
+    _homeSelectedPhoneUris.clear();
+    _homePhoneSelectionMode = false;
+    _selectedIds.clear();
+    _selectionMode = false;
+    _gridSelectingAll = false;
+    _gridAllSelected = false;
   }
 
   void _scheduleLibraryRefresh() {
@@ -467,6 +503,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   Future<void> _loadMore() async {
     final cursor = _nextCursor;
     if (cursor == null || !_hasMore || _loadingMore || _loading) return;
+    final generation = _loadGeneration;
     setState(() => _loadingMore = true);
     try {
       final page = await _repository.listPage(
@@ -476,7 +513,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         pageSize: 40,
         cursor: cursor,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         final known = _documents.map((document) => document.id).toSet();
         _documents.addAll(page.items.where((document) => !known.contains(document.id)));
@@ -485,7 +522,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         _loadingMore = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() => _loadingMore = false);
       _message('Could not load more documents: $error');
     }
@@ -1700,6 +1737,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   void _startSelection(DocumentRecord document) {
     if (!mounted) return;
     setState(() {
+      _selectionRevision++;
+      _gridAllSelected = false;
       _selectionMode = true;
       _selectedIds.add(document.id);
     });
@@ -1707,6 +1746,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   void _toggleSelected(DocumentRecord document) {
     setState(() {
+      _selectionRevision++;
+      _gridAllSelected = false;
       _selectionMode = true;
       if (!_selectedIds.add(document.id)) _selectedIds.remove(document.id);
       if (_selectedIds.isEmpty) _selectionMode = false;
@@ -1715,14 +1756,133 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   void _clearSelection() {
     if (!mounted) return;
+    setState(_resetSearchSelection);
+  }
+
+  void _selectHomePhonePdf(String uri, {bool toggle = false}) {
+    if (_homePhoneBulkBusy || uri.isEmpty) return;
     setState(() {
-      _selectedIds.clear();
-      _selectionMode = false;
+      _homePhoneSelectionMode = true;
+      if (toggle && _homeSelectedPhoneUris.contains(uri)) {
+        _homeSelectedPhoneUris.remove(uri);
+      } else {
+        _homeSelectedPhoneUris.add(uri);
+      }
+      if (_homeSelectedPhoneUris.isEmpty) _homePhoneSelectionMode = false;
     });
   }
 
+  List<Map<String, Object?>> _selectedHomePhoneRows() {
+    final seen = <String>{};
+    return _phoneStorageSearchMatches(_search.text).where((row) {
+      final uri = row['uri'] as String? ?? '';
+      return _homeSelectedPhoneUris.contains(uri) && seen.add(uri);
+    }).toList(growable: false);
+  }
+
+  void _selectAllHomePhone() {
+    if (_homePhoneBulkBusy) return;
+    final matchingUris = _phoneStorageSearchMatches(_search.text)
+        .map((row) => row['uri'] as String).toSet();
+    setState(() {
+      if (matchingUris.isNotEmpty &&
+          _homeSelectedPhoneUris.containsAll(matchingUris)) {
+        _homeSelectedPhoneUris.clear();
+        _homePhoneSelectionMode = false;
+      } else {
+        _homeSelectedPhoneUris
+          ..clear()
+          ..addAll(matchingUris);
+        _homePhoneSelectionMode = matchingUris.isNotEmpty;
+      }
+    });
+  }
+
+  Future<void> _runHomePhoneBulk(String action) async {
+    if (_homePhoneBulkBusy) return;
+    final selected = _selectedHomePhoneRows();
+    if (selected.isEmpty) {
+      _clearSelection();
+      return;
+    }
+    setState(() => _homePhoneBulkBusy = true);
+    try {
+      bool completed;
+      if (action == 'share') {
+        await _sharePhoneSelectedPdfs(selected);
+        completed = true;
+      } else if (action == 'move') {
+        completed = await _movePhoneSelectedWithinPhone(selected);
+      } else if (action == 'trash') {
+        completed = await _trashPhoneSelectedPdfs(selected);
+      } else {
+        throw ArgumentError('Unknown Phone bulk action.');
+      }
+      if (mounted && completed) _clearSelection();
+    } catch (error) {
+      if (mounted) _message('Could not complete selected Phone PDF action: $error');
+    } finally {
+      if (mounted) setState(() => _homePhoneBulkBusy = false);
+    }
+  }
+
+  Future<void> _selectAllGridResults() async {
+    if (_gridSelectingAll) return;
+    if (_gridAllSelected ||
+        (!_hasMore && _documents.isNotEmpty &&
+         _selectedIds.containsAll(_documents.map((d) => d.id)))) {
+      _clearSelection();
+      return;
+    }
+    final revision = ++_selectionRevision;
+    final query = _search.text;
+    final ids = <String>{};
+    setState(() => _gridSelectingAll = true);
+    try {
+      // Explicit Select All includes every matching page, not just the first 40.
+      DocumentPageCursor? cursor;
+      do {
+        final page = await _repository.listPage(
+          query: query, favoritesOnly: widget.favoritesOnly,
+          recentOnly: widget.recentOnly, pageSize: 100, cursor: cursor,
+        );
+        if (!mounted || revision != _selectionRevision || _search.text != query) return;
+        ids.addAll(page.items.map((document) => document.id));
+        cursor = page.hasMore ? page.nextCursor : null;
+      } while (cursor != null);
+      setState(() {
+        _selectedIds
+          ..clear()
+          ..addAll(ids);
+        _selectionMode = ids.isNotEmpty;
+        _gridAllSelected = ids.isNotEmpty;
+      });
+    } catch (error) {
+      if (mounted && revision == _selectionRevision) {
+        _message('Could not select all Grid PDFs: $error');
+      }
+    } finally {
+      if (mounted && revision == _selectionRevision) {
+        setState(() => _gridSelectingAll = false);
+      }
+    }
+  }
+
+  Future<List<DocumentRecord>> _resolveSelectedGridDocuments() async {
+    final revision = _selectionRevision;
+    final ids = _selectedIds.toList(growable: false);
+    final documents = <DocumentRecord>[];
+    for (final id in ids) {
+      final document = await _repository.getById(id);
+      if (!mounted || revision != _selectionRevision) return [];
+      if (document != null) documents.add(document);
+    }
+    return documents;
+  }
+
   Future<void> _bulkTrash() async {
-    final selected = _documents.where((d) => _selectedIds.contains(d.id)).toList();
+    final selected = await _resolveSelectedGridDocuments();
+    if (!mounted) return;
     if (selected.isEmpty) return;
     final confirmed = await _confirmMoveToRecycleBin(
       count: selected.length,
@@ -1740,7 +1900,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _bulkShare() async {
-    final selected = _documents.where((d) => _selectedIds.contains(d.id)).toList();
+    final selected = await _resolveSelectedGridDocuments();
+    if (!mounted) return;
     if (selected.isEmpty) return;
     try {
       await _tools.shareManyStoredPdfs(
@@ -1754,7 +1915,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
   Future<void> _bulkMove() async {
-    final selected = _documents.where((d) => _selectedIds.contains(d.id)).toList();
+    final selected = await _resolveSelectedGridDocuments();
+    if (!mounted) return;
     if (selected.isEmpty) return;
     final folders = await _folderRepository.allFoldersWithPaths();
     if (!mounted) return;
@@ -2667,37 +2829,49 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
     return PopScope<void>(
       canPop: !widget.active ||
-          (!_selectionMode && widget.onBackAtRoot == null),
+          (!_homePhoneBulkBusy && !_homePhoneSelectionMode && !_selectionMode &&
+           !_gridSelectingAll && _search.text.isEmpty && widget.onBackAtRoot == null),
       onPopInvokedWithResult: (didPop, result) {
         if (didPop || !widget.active || !mounted) return;
-        if (_selectionMode) {
+        if (_homePhoneBulkBusy) return;
+        if (MediaQuery.viewInsetsOf(context).bottom > 0) {
+          FocusManager.instance.primaryFocus?.unfocus();
+        } else if (_homePhoneSelectionMode || _selectionMode || _gridSelectingAll) {
           _clearSelection();
+        } else if (_search.text.isNotEmpty) {
+          _clearHomeSearch();
         } else {
           widget.onBackAtRoot?.call();
         }
       },
-      child: RefreshIndicator(
-        onRefresh: _load,
-        child: SingleChildScrollView(
-          controller: _scrollController,
-          physics: const AlwaysScrollableScrollPhysics(),
-          child: Column(
-      children: [
-        if (_selectionMode)
-          Material(
-            color: Theme.of(context).colorScheme.secondaryContainer,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              child: Row(children: [
-                IconButton(tooltip: 'Clear selection', onPressed: _clearSelection, icon: const Icon(Icons.close)),
-                Expanded(child: Text('${_selectedIds.length} selected', style: const TextStyle(fontWeight: FontWeight.w700))),
-                IconButton(tooltip: 'Share selected', onPressed: _bulkShare, icon: const Icon(Icons.share_outlined)),
-                IconButton(tooltip: _selectedIds.length == _documents.length ? 'Clear all selection' : 'Select all', onPressed: () => setState(() { if (_selectedIds.length == _documents.length) { _selectedIds.clear(); } else { _selectedIds.addAll(_documents.map((d) => d.id)); } }), icon: const Icon(Icons.select_all)),
-                IconButton(tooltip: 'Move selected', onPressed: _bulkMove, icon: const Icon(Icons.drive_file_move_outline)),
-                IconButton(tooltip: 'Move selected to Recycle Bin', onPressed: _bulkTrash, icon: const Icon(Icons.delete_outline)),
-              ]),
+      child: Column(
+        children: [
+          if (_homePhoneSelectionMode)
+            _homePhoneSelectionToolbar(),
+          if (_selectionMode)
+            Material(
+              color: Theme.of(context).colorScheme.secondaryContainer,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Row(children: [
+                  IconButton(tooltip: 'Clear selection', onPressed: _clearSelection, icon: const Icon(Icons.close)),
+                  Expanded(child: Text('${_selectedIds.length} selected', style: const TextStyle(fontWeight: FontWeight.w700))),
+                  IconButton(tooltip: 'Share selected', onPressed: _gridSelectingAll ? null : _bulkShare, icon: const Icon(Icons.share_outlined)),
+                  IconButton(tooltip: _gridAllSelected ? 'Clear all selection' : 'Select all', onPressed: _gridSelectingAll ? null : _selectAllGridResults, icon: const Icon(Icons.select_all)),
+                  IconButton(tooltip: 'Move selected', onPressed: _gridSelectingAll ? null : _bulkMove, icon: const Icon(Icons.drive_file_move_outline)),
+                  IconButton(tooltip: 'Move selected to Recycle Bin', onPressed: _gridSelectingAll ? null : _bulkTrash, icon: const Icon(Icons.delete_outline)),
+                ]),
+              ),
             ),
-          ),
+          if (_gridSelectingAll || _homePhoneBulkBusy) const LinearProgressIndicator(),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _load,
+              child: SingleChildScrollView(
+                controller: _scrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: Column(
+                  children: [
         if (!widget.favoritesOnly)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -2706,6 +2880,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 Expanded(
                   child: TextField(
                     controller: _search,
+                    enabled: !_homePhoneBulkBusy,
                     decoration: InputDecoration(
                       hintText: 'Search PDF names',
                       prefixIcon: const Icon(Icons.search),
@@ -2716,7 +2891,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                           if (_search.text.isNotEmpty)
                             IconButton(
                               tooltip: 'Clear search',
-                              onPressed: _search.clear,
+                              onPressed: _clearHomeSearch,
                               icon: const Icon(Icons.close),
                             ),
                         ],
@@ -3104,9 +3279,46 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                     )
                   : _documentTile(_documents[index]),
             ),
-      ],
+                  ],
+                ),
+              ),
+            ),
           ),
-        ),
+        ],
+      ),
+    );
+  }
+
+  Widget _homePhoneSelectionToolbar() {
+    final selectedCount = _selectedHomePhoneRows().length;
+    final matches = _phoneStorageSearchMatches(_search.text)
+        .map((row) => row['uri'] as String).toSet();
+    final allSelected = matches.isNotEmpty &&
+        _homeSelectedPhoneUris.containsAll(matches);
+    return Material(
+      key: const ValueKey('home-phone-search-selection-toolbar'),
+      color: Theme.of(context).colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(children: [
+          IconButton(tooltip: 'Clear selection',
+            onPressed: _homePhoneBulkBusy ? null : _clearSelection,
+            icon: const Icon(Icons.close)),
+          Expanded(child: Text('$selectedCount selected',
+            style: const TextStyle(fontWeight: FontWeight.w700))),
+          IconButton(tooltip: allSelected ? 'Clear all selection' : 'Select all',
+            onPressed: _homePhoneBulkBusy ? null : _selectAllHomePhone,
+            icon: const Icon(Icons.select_all)),
+          IconButton(tooltip: 'Share selected',
+            onPressed: _homePhoneBulkBusy || selectedCount == 0 ? null : () => _runHomePhoneBulk('share'),
+            icon: const Icon(Icons.share_outlined)),
+          IconButton(tooltip: 'Move selected',
+            onPressed: _homePhoneBulkBusy || selectedCount == 0 ? null : () => _runHomePhoneBulk('move'),
+            icon: const Icon(Icons.drive_file_move_outline)),
+          IconButton(tooltip: 'Move selected to Recycle Bin',
+            onPressed: _homePhoneBulkBusy || selectedCount == 0 ? null : () => _runHomePhoneBulk('trash'),
+            icon: const Icon(Icons.delete_outline)),
+        ]),
       ),
     );
   }
@@ -3226,8 +3438,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         key: ValueKey(phone ? 'home-search-phone-tab' : 'home-search-grid-tab'),
         borderRadius: BorderRadius.circular(14),
         onTap: () {
-          if (selected) return;
-          setState(() => _homeSearchPhoneSelected = phone);
+          if (selected || _homePhoneBulkBusy) return;
+          setState(() {
+            _resetSearchSelection();
+            _homeSearchPhoneSelected = phone;
+          });
           if (_scrollController.hasClients) _scrollController.jumpTo(0);
         },
         child: Padding(
@@ -3258,8 +3473,19 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       elevation: 0,
       child: ListTile(
         key: ValueKey('home-phone-pdf-$uri'),
-        onTap: () => _openExternalStoragePdf(uri, name),
-        leading: DocumentThumbnail(
+        selected: _homePhoneSelectionMode && _homeSelectedPhoneUris.contains(uri),
+        onTap: _homePhoneBulkBusy ? null : () {
+          if (_homePhoneSelectionMode) {
+            _selectHomePhonePdf(uri, toggle: true);
+          } else {
+            _openExternalStoragePdf(uri, name);
+          }
+        },
+        onLongPress: _homePhoneBulkBusy ? null : () => _selectHomePhonePdf(uri),
+        leading: _homePhoneSelectionMode
+            ? Checkbox(value: _homeSelectedPhoneUris.contains(uri),
+                onChanged: _homePhoneBulkBusy ? null : (_) => _selectHomePhonePdf(uri, toggle: true))
+            : DocumentThumbnail(
           documentId: 'phone_$uri',
           storagePath: uri,
           sizeBytes: bytes,
@@ -3268,7 +3494,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
         subtitle: Text('${_size(bytes)} · Phone Storage · ${path.isEmpty ? 'Root' : path}',
             maxLines: 2, overflow: TextOverflow.ellipsis),
-        trailing: PopupMenuButton<String>(
+        trailing: _homePhoneSelectionMode ? null : PopupMenuButton<String>(
           tooltip: 'Actions for $name',
           onSelected: (action) async {
             if (action == 'share') {
@@ -3326,10 +3552,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         label: '${document.name}.pdf, ${_size(document.sizeBytes)}, ${document.isFavorite ? 'starred' : 'not starred'}',
         child: ListTile(
         key: ValueKey(document.id),
-        onTap: () => _selectionMode ? _toggleSelected(document) : _open(document),
-        onLongPress: () => _startSelection(document),
+        onTap: _gridSelectingAll ? null : () => _selectionMode ? _toggleSelected(document) : _open(document),
+        onLongPress: _gridSelectingAll ? null : () => _startSelection(document),
         leading: _selectionMode
-            ? Checkbox(value: selected, onChanged: (_) => _toggleSelected(document))
+            ? Checkbox(value: selected, onChanged: _gridSelectingAll ? null : (_) => _toggleSelected(document))
             : DocumentThumbnail(
                 documentId: document.id,
                 storagePath: document.storagePath,
