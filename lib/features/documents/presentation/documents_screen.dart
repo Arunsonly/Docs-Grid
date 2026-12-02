@@ -25,6 +25,7 @@ import '../../folders/data/folder_repository.dart';
 import '../../tools/document_tools_service.dart';
 import 'document_thumbnail.dart';
 import 'phone_storage_browser_screen.dart';
+import 'home_phone_search_selection.dart';
 import 'recycle_bin_dialog.dart';
 import 'phone_move_folder_picker.dart';
 import '../../folders/presentation/folders_screen.dart';
@@ -1772,18 +1773,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     });
   }
 
-  List<Map<String, Object?>> _selectedHomePhoneRows() {
-    final seen = <String>{};
-    return _phoneStorageSearchMatches(_search.text).where((row) {
-      final uri = row['uri'] as String? ?? '';
-      return _homeSelectedPhoneUris.contains(uri) && seen.add(uri);
-    }).toList(growable: false);
-  }
+  List<Map<String, Object?>> _selectedHomePhoneRows() =>
+      selectedHomePhoneSearchRows(
+        _phoneStorageSearchMatches(_search.text), _homeSelectedPhoneUris,
+      );
 
   void _selectAllHomePhone() {
     if (_homePhoneBulkBusy) return;
-    final matchingUris = _phoneStorageSearchMatches(_search.text)
-        .map((row) => row['uri'] as String).toSet();
+    final matchingUris = homePhoneSearchUris(_phoneStorageSearchMatches(_search.text));
     setState(() {
       if (matchingUris.isNotEmpty &&
           _homeSelectedPhoneUris.containsAll(matchingUris)) {
@@ -1872,12 +1869,19 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     final revision = _selectionRevision;
     final ids = _selectedIds.toList(growable: false);
     final documents = <DocumentRecord>[];
-    for (final id in ids) {
-      final document = await _repository.getById(id);
-      if (!mounted || revision != _selectionRevision) return [];
-      if (document != null) documents.add(document);
+    try {
+      for (final id in ids) {
+        final document = await _repository.getById(id);
+        if (!mounted || revision != _selectionRevision) return [];
+        if (document != null) documents.add(document);
+      }
+      return documents;
+    } catch (error) {
+      if (mounted && revision == _selectionRevision) {
+        _message('Could not verify selected Grid PDFs: $error');
+      }
+      return [];
     }
-    return documents;
   }
 
   Future<void> _bulkTrash() async {
@@ -1894,7 +1898,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     setState(() {
       _selectedIds.clear();
       _selectionMode = false;
-      _documents.removeWhere((document) => selected.any((item) => item.id == document.id));
+      _gridAllSelected = false;
+      _selectionRevision++;
+      final trashedIds = selected.map((item) => item.id).toSet();
+      _documents.removeWhere((document) => trashedIds.contains(document.id));
     });
     await _refreshDashboardSummary();
   }
@@ -2891,7 +2898,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                           if (_search.text.isNotEmpty)
                             IconButton(
                               tooltip: 'Clear search',
-                              onPressed: _clearHomeSearch,
+                              onPressed: _homePhoneBulkBusy ? null : _clearHomeSearch,
                               icon: const Icon(Icons.close),
                             ),
                         ],
@@ -3291,8 +3298,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   Widget _homePhoneSelectionToolbar() {
     final selectedCount = _selectedHomePhoneRows().length;
-    final matches = _phoneStorageSearchMatches(_search.text)
-        .map((row) => row['uri'] as String).toSet();
+    final matches = homePhoneSearchUris(_phoneStorageSearchMatches(_search.text));
     final allSelected = matches.isNotEmpty &&
         _homeSelectedPhoneUris.containsAll(matches);
     return Material(
