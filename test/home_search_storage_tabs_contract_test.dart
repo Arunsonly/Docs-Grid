@@ -48,7 +48,17 @@ void main() {
     expect(home, contains('await _movePhonePdfWithinPhone(uri, name)'));
     expect(home, contains('await _movePhonePdfToGrid(uri, name)'));
     expect(home, contains('await _trashPhonePdf(uri, name)'));
-    expect(home, contains('onTap: () => _openExternalStoragePdf(uri, name)'));
+    expect(home, contains('_openExternalStoragePdf(uri, name);'));
+    expect(home, contains('onLongPress: _homePhoneBulkBusy ? null : () => _selectHomePhonePdf(uri)'));
+    expect(home, contains('_selectHomePhonePdf(uri, toggle: true)'));
+    expect(home, contains('Checkbox(value: _homeSelectedPhoneUris.contains(uri)'));
+    expect(home, contains('_homePhoneSelectionMode ? null : PopupMenuButton'));
+    expect(home, contains('await _sharePhoneSelectedPdfs(selected)'));
+    expect(home, contains('await _movePhoneSelectedWithinPhone(selected)'));
+    expect(home, contains('await _trashPhoneSelectedPdfs(selected)'));
+    expect(home, contains('selectedHomePhoneSearchRows('));
+    expect(home, contains('_resetSearchSelection();'));
+    expect(home, contains('homePhoneSearchUris(_phoneStorageSearchMatches(_search.text))'));
     expect(home, isNot(contains('OcrSearchModeControl(')));
     expect(home, contains('_phoneStorageSearchMatches(_search.text)'));
     expect(home, contains('_phoneStorageSearchMatches(_search.text)'));
