@@ -211,7 +211,7 @@ class _HomeOrganizationCardState extends State<HomeOrganizationCard> {
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     SizedBox(height: 114, width: 106, child: DocumentThumbnail(
                         documentId: row.id, storagePath: row.uri,
-                        sizeBytes: row.sizeBytes, contentSha256: row.sha256)),
+                        sizeBytes: row.sizeBytes)),
                     const SizedBox(height: 4),
                     Text('${row.name}.pdf', maxLines: 2, overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelSmall),
