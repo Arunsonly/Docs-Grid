@@ -9,6 +9,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/document_repository.dart';
 import '../data/home_dashboard_cache.dart';
+import '../data/home_organization_repository.dart';
+import 'home_organization_card.dart';
+import 'smart_collections_screen.dart';
+import '../../categories/presentation/categories_screen.dart';
 import '../data/grid_recent_history.dart';
 import '../data/phone_recent_history.dart';
 import '../data/phone_pdf_move_service.dart';
@@ -2065,6 +2069,30 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
+  Future<void> _openOrganizationDocument(String id) async {
+    try {
+      final document = await _repository.getById(id);
+      if (!mounted || document == null) return;
+      await _open(document);
+    } catch (error) {
+      if (mounted) _message('Could not open PDF: $error');
+    }
+  }
+
+  Future<void> _openOrganizationManager(OrganizationSection section) async {
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) {
+      if (section == OrganizationSection.collections) {
+        return const SmartCollectionsScreen();
+      }
+      final tags = section == OrganizationSection.tags;
+      return Scaffold(
+        appBar: AppBar(title: Text(tags ? 'Tags' : 'Categories')),
+        body: CategoriesScreen(tagsOnly: tags, categoriesOnly: !tags),
+      );
+    }));
+  }
+
   Future<void> _showTrash() async {
     final trashed = await _repository.listTrash();
     final trashedFolders = await _folderRepository.listTrashFolderRoots();
@@ -3089,6 +3117,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 ),
               ),
             ),
+          ),
+        if (_isStartupHome && _search.text.trim().isEmpty)
+          HomeOrganizationCard(
+            key: const ValueKey('home-organization-card'),
+            active: widget.active,
+            onManage: _openOrganizationManager,
+            onOpen: _openOrganizationDocument,
           ),
         if (!widget.favoritesOnly && !widget.recentOnly &&
             _search.text.trim().isEmpty)

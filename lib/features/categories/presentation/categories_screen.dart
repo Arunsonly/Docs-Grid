@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import '../data/category_repository.dart';
 
 class CategoriesScreen extends StatefulWidget {
-  const CategoriesScreen({super.key});
+  const CategoriesScreen({super.key, this.tagsOnly = false, this.categoriesOnly = false});
+  final bool tagsOnly;
+  final bool categoriesOnly;
 
   @override
   State<CategoriesScreen> createState() => _CategoriesScreenState();
@@ -173,6 +175,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
         children: [
+          if (!widget.tagsOnly) ...[
           _sectionHeader('Categories', 'Organise documents by type', Icons.category_outlined, _addCategory),
           const SizedBox(height: 8),
           Card(
@@ -203,6 +206,8 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                     ],
                   ),
           ),
+          ],
+          if (!widget.categoriesOnly) ...[
           const SizedBox(height: 24),
           _sectionHeader('Tags', 'Add labels that can be reused', Icons.sell_outlined, _addTag),
           const SizedBox(height: 8),
@@ -231,6 +236,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                     ]),
                   ),
           ),
+          ],
           const SizedBox(height: 12),
           const Text(
             'Categories and tags are stored locally on this device. They are not uploaded to a server.',
