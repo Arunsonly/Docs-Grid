@@ -47,16 +47,27 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
       final saved = await _index.saved();
       if (!mounted) return;
       setState(() { _result = saved; _loading = false; });
-      _timer = Timer(const Duration(milliseconds: 500), () {
-        if (mounted && _foreground && !_paused && widget.indexReady()) {
-          unawaited(_scan());
-        }
-      });
+      _scheduleInitialScan();
     } catch (_) {
       if (mounted) setState(() {
         _loading = false; _error = 'Could not load saved results. Check changes to retry.';
       });
     }
+  }
+
+  void _scheduleInitialScan() {
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted || !_foreground || _paused) return;
+      if (widget.indexReady()) {
+        unawaited(_scan());
+      } else {
+        // Wait for the already-running Phone index; never trigger a second
+        // storage scan or block the existing Home/Phone query.
+        setState(() {});
+        _scheduleInitialScan();
+      }
+    });
   }
 
   void _pause() {
@@ -142,7 +153,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
       }
       final moved = await widget.onTrash(file, keeper, group.digest);
       if (moved) {
-        await _index.invalidateGroup(group.digest);
+        await _index.removeSavedCopy(group, file);
         final saved = await _index.saved();
         if (mounted) setState(() => _result = saved);
       }
@@ -198,7 +209,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
                 value: _total == 0 ? null : _checked / _total),
               if (_scanning) Text('$_checked / $_total candidates checked',
                 style: Theme.of(context).textTheme.bodySmall),
-              if (!ready) const Text('Phone index is not ready. Return after Phone Storage has loaded. Saved results may be outdated.'),
+              if (!ready) const Text('Waiting for the existing Phone index. Saved results may be outdated.'),
               if ((_result?.skipped ?? 0) > 0)
                 Text('${_result!.skipped} PDFs could not be verified; results may be incomplete.'),
               if (_error != null) Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
