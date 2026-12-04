@@ -160,10 +160,10 @@ class DuplicateIndex {
       for (final files in candidates) {
         final byDigest = <String, Map<String, DuplicateFile>>{};
         for (final file in files) {
-          if (cancelled()) return saved();
+          if (cancelled()) return await saved();
           try {
             final stamp = await _probe(file.uri, false);
-            if (cancelled()) return saved();
+            if (cancelled()) return await saved();
             if (stamp.size != file.size) {
               throw StateError('Indexed size changed.');
             }
@@ -176,7 +176,7 @@ class DuplicateIndex {
             var digest = cached.isEmpty ? null : cached.first['digest'] as String?;
             var verified = stamp;
             if (digest == null || !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
-              if (cancelled()) return saved();
+              if (cancelled()) return await saved();
               verified = await _probe(file.uri, true);
               if (verified.identity != stamp.identity ||
                   verified.revision != stamp.revision || verified.size != stamp.size) {
@@ -212,7 +212,7 @@ class DuplicateIndex {
           }
         }
       }
-      if (cancelled()) return saved();
+      if (cancelled()) return await saved();
       await db.transaction((txn) async {
         await txn.delete('duplicate_saved_groups_v1');
         for (final group in groups) {
