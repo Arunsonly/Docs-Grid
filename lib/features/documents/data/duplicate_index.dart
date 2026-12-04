@@ -259,6 +259,18 @@ class DuplicateIndex {
     }
   }
 
+  Future<void> removeSavedCopy(DuplicateGroup group, DuplicateFile file) async {
+    final remaining = group.files.where((f) => f.id != file.id).toList();
+    if (remaining.length < 2 || remaining.every((f) => f.grid)) {
+      await invalidateGroup(group.digest);
+      return;
+    }
+    final db = await _db();
+    await db.update('duplicate_saved_groups_v1', {
+      'members': jsonEncode(remaining.map((f) => f.toJson()).toList()),
+    }, where: 'digest = ?', whereArgs: [group.digest]);
+  }
+
   Future<void> invalidateGroup(String digest) async {
     final db = await _db();
     await db.delete('duplicate_saved_groups_v1', where: 'digest = ?', whereArgs: [digest]);
