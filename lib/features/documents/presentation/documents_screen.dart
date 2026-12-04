@@ -9,6 +9,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/document_repository.dart';
 import '../data/home_dashboard_cache.dart';
+import '../data/home_organization_repository.dart';
+import 'home_organization_card.dart';
+import '../data/duplicate_index.dart';
+import 'duplicate_files_screen.dart';
+import 'smart_collections_screen.dart';
+import '../../categories/presentation/categories_screen.dart';
 import '../data/grid_recent_history.dart';
 import '../data/phone_recent_history.dart';
 import '../data/phone_pdf_move_service.dart';
@@ -2065,6 +2071,99 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
+  Future<void> _openOrganizationDocument(String id) async {
+    try {
+      final document = await _repository.getById(id);
+      if (!mounted || document == null) return;
+      await _open(document);
+    } catch (error) {
+      if (mounted) _message('Could not open PDF: $error');
+    }
+  }
+
+  Future<void> _openOrganizationManager(OrganizationSection section) async {
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) {
+      if (section == OrganizationSection.collections) {
+        return const SmartCollectionsScreen();
+      }
+      final tags = section == OrganizationSection.tags;
+      return Scaffold(
+        appBar: AppBar(title: Text(tags ? 'Tags' : 'Categories')),
+        body: CategoriesScreen(tagsOnly: tags, categoriesOnly: !tags),
+      );
+    }));
+  }
+
+  Future<void> _showDuplicates() async {
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => DuplicateFilesScreen(
+        phoneEntries: () => _gridBoundary.filterEntries(_phoneEntries),
+        indexReady: () => mounted && _phoneScanCompleted &&
+          !_phoneScanLoading && !_phonePatchInFlight,
+        indexEpoch: () => jsonEncode([
+          _gridBoundary.signature,
+          for (final key in (_phoneLastMediaVolumes.keys.toList()..sort()))
+            [key, (_phoneLastMediaVolumes[key] is Map)
+              ? (_phoneLastMediaVolumes[key] as Map)['version'] : null],
+        ]),
+        onOpen: (file) async {
+          if (file.grid) {
+            await _openOrganizationDocument(file.id);
+          } else {
+            await _openExternalStoragePdf(file.uri, file.name);
+          }
+        },
+        onLocation: (file) async {
+          if (!mounted) return;
+          if (!file.grid) {
+            await _showPhoneFileLocation(file.uri, file.name);
+            return;
+          }
+          await showDialog<void>(context: context, builder: (dialog) => AlertDialog(
+            title: const Text('File Location'),
+            content: const Text('Grid Storage'),
+            actions: [TextButton(onPressed: () => Navigator.pop(dialog),
+              child: const Text('Close'))],
+          ));
+        },
+        onDetails: (file) async {
+          if (!mounted) return;
+          if (file.grid) {
+            final doc = await _repository.getById(file.id);
+            if (mounted && doc != null) await PdfDetailsDialog.showGrid(context, doc);
+          } else {
+            final matching = _phoneEntries.where((row) => row['uri'] == file.uri);
+            if (!mounted) return;
+            await PdfDetailsDialog.showPhone(context, {
+              'uri': file.uri, 'name': file.name, 'sizeBytes': file.size,
+              'folderPath': file.path, if (matching.isNotEmpty) ...matching.first,
+            });
+          }
+        },
+        onTrash: (file, keeper, digest) async {
+          if (!mounted) return false;
+          if (!file.grid) {
+            return _trashPhonePdf(file.uri, file.name,
+              duplicateConfirmed: true, expectedDuplicateSha256: digest,
+              retainedDuplicateUri: keeper.uri, retainedGridId: keeper.grid ? keeper.id : null);
+          }
+          final doc = await _repository.getById(file.id);
+          if (!mounted || doc == null || doc.storagePath != file.uri) return false;
+          if (!await DuplicateIndex().verifyPair(file, keeper, digest)) {
+            if (mounted) _message('Copies changed. No PDF moved.');
+            return false;
+          }
+          if (!mounted) return false;
+          await _trash(doc, duplicateConfirmed: true);
+          await _loadTrashSummary();
+          return true;
+        },
+      ),
+    ));
+  }
+
   Future<void> _showTrash() async {
     final trashed = await _repository.listTrash();
     final trashedFolders = await _folderRepository.listTrashFolderRoots();
@@ -2201,8 +2300,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     await _patchDocument(document.id);
   }
 
-  Future<bool> _trashPhonePdf(String uri, String name) async {
-    final confirmed = await _confirmMoveToRecycleBin(
+  Future<bool> _trashPhonePdf(String uri, String name, {
+    bool duplicateConfirmed = false, String? expectedDuplicateSha256,
+    String? retainedDuplicateUri, String? retainedGridId,
+  }) async {
+    final confirmed = duplicateConfirmed || await _confirmMoveToRecycleBin(
       count: 1,
       details: '$name will first be safely archived in DocsGrid Recycle Bin. The Phone original is removed only after the archive succeeds.',
     );
@@ -2213,6 +2315,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         sourceUri: uri,
         displayName: name,
         origin: origin,
+        expectedDuplicateSha256: expectedDuplicateSha256,
+        retainedDuplicateUri: retainedDuplicateUri,
+        retainedGridId: retainedGridId,
       );
       if (!mounted) return false;
       if (moved) {
@@ -2785,8 +2890,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     await _patchDocument(document.id);
   }
 
-  Future<void> _trash(DocumentRecord document) async {
-    final confirmed = await showDialog<bool>(
+  Future<void> _trash(DocumentRecord document, {bool duplicateConfirmed = false}) async {
+    final confirmed = duplicateConfirmed ? true : await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Move to Recycle Bin?'),
@@ -3090,6 +3195,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               ),
             ),
           ),
+        if (_isStartupHome && _search.text.trim().isEmpty)
+          HomeOrganizationCard(
+            key: const ValueKey('home-organization-card'),
+            active: widget.active,
+            onManage: _openOrganizationManager,
+            onOpen: _openOrganizationDocument,
+          ),
         if (!widget.favoritesOnly && !widget.recentOnly &&
             _search.text.trim().isEmpty)
           Padding(
@@ -3125,6 +3237,21 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                     ],
                   ),
                 ),
+              ),
+            ),
+          ),
+        if (_isStartupHome && _search.text.trim().isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Card(
+              elevation: 0,
+              child: ListTile(
+                key: const ValueKey('home-duplicate-files-card'),
+                leading: Icon(Icons.file_copy_outlined,
+                  color: Theme.of(context).colorScheme.primary),
+                title: const Text('Duplicate Files', style: TextStyle(fontWeight: FontWeight.w700)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _showDuplicates,
               ),
             ),
           ),
