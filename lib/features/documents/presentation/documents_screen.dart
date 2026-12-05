@@ -30,6 +30,7 @@ import '../../categories/data/category_repository.dart';
 import '../../folders/data/folder_repository.dart';
 import '../../tools/document_tools_service.dart';
 import 'document_thumbnail.dart';
+import 'selection_pdf_preview.dart';
 import 'phone_storage_browser_screen.dart';
 import 'home_phone_search_selection.dart';
 import 'recycle_bin_dialog.dart';
@@ -3615,14 +3616,18 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           }
         },
         onLongPress: _homePhoneBulkBusy ? null : () => _selectHomePhonePdf(uri),
-        leading: _homePhoneSelectionMode
-            ? Checkbox(value: _homeSelectedPhoneUris.contains(uri),
-                onChanged: _homePhoneBulkBusy ? null : (_) => _selectHomePhonePdf(uri, toggle: true))
-            : DocumentThumbnail(
-          documentId: 'phone_$uri',
-          storagePath: uri,
-          sizeBytes: bytes,
-          sourceLastModifiedMillis: thumbnailModifiedMillis(entry['lastModified']),
+        leading: SelectionPdfPreview(
+          selecting: _homePhoneSelectionMode,
+          openEnabled: !_homePhoneBulkBusy,
+          onOpen: () => unawaited(_openExternalStoragePdf(uri, name)),
+          checkbox: Checkbox(value: _homeSelectedPhoneUris.contains(uri),
+            onChanged: _homePhoneBulkBusy ? null : (_) => _selectHomePhonePdf(uri, toggle: true)),
+          thumbnail: DocumentThumbnail(
+            documentId: 'phone_$uri',
+            storagePath: uri,
+            sizeBytes: bytes,
+            sourceLastModifiedMillis: thumbnailModifiedMillis(entry['lastModified']),
+          ),
         ),
         title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
         subtitle: Text('${_size(bytes)} · Phone Storage · ${path.isEmpty ? 'Root' : path}',
@@ -3687,13 +3692,17 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         key: ValueKey(document.id),
         onTap: _gridSelectingAll ? null : () => _selectionMode ? _toggleSelected(document) : _open(document),
         onLongPress: _gridSelectingAll ? null : () => _startSelection(document),
-        leading: _selectionMode
-            ? Checkbox(value: selected, onChanged: _gridSelectingAll ? null : (_) => _toggleSelected(document))
-            : DocumentThumbnail(
-                documentId: document.id,
-                storagePath: document.storagePath,
-                sizeBytes: document.sizeBytes,
-              ),
+        leading: SelectionPdfPreview(
+          selecting: _selectionMode,
+          openEnabled: !_gridSelectingAll,
+          onOpen: () => unawaited(_open(document)),
+          checkbox: Checkbox(value: selected, onChanged: _gridSelectingAll ? null : (_) => _toggleSelected(document)),
+          thumbnail: DocumentThumbnail(
+            documentId: document.id,
+            storagePath: document.storagePath,
+            sizeBytes: document.sizeBytes,
+          ),
+        ),
         title: Text('${document.name}.pdf', maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text([
           _size(document.sizeBytes),
@@ -3988,11 +3997,18 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
               itemBuilder: (context, index) {
                 final item = _items[index];
                 return ListTile(
-                  onTap: _selected.isEmpty ? () => widget.onOpen(item) : null,
-                  leading: DocumentThumbnail(
-                    documentId: item.id,
-                    storagePath: item.storagePath,
-                    sizeBytes: item.sizeBytes,
+                  onTap: _busy ? null : _selected.isEmpty
+                      ? () => widget.onOpen(item)
+                      : () => _toggleSelection(item, !_selected.contains(item.id)),
+                  leading: SelectionPdfPreview(
+                    selecting: _selected.isNotEmpty,
+                    openEnabled: !_busy,
+                    onOpen: () => unawaited(widget.onOpen(item)),
+                    thumbnail: DocumentThumbnail(
+                      documentId: item.id,
+                      storagePath: item.storagePath,
+                      sizeBytes: item.sizeBytes,
+                    ),
                   ),
                   title: Text('${item.name}.pdf',
                     maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -4161,11 +4177,18 @@ class _PhoneRecentSelectionScreenState extends State<_PhoneRecentSelectionScreen
           final item = widget.items[index];
           final uri = item['uri'] as String;
           return ListTile(
-            onTap: _selected.isEmpty ? () => widget.onOpen(item) : null,
-            leading: DocumentThumbnail(
-              documentId: 'phone_recent_$uri',
-              storagePath: uri,
-              sizeBytes: (item['sizeBytes'] as num?)?.toInt() ?? 0,
+            onTap: _busy ? null : _selected.isEmpty
+                ? () => widget.onOpen(item)
+                : () => _toggleSelection(uri, !_selected.contains(uri)),
+            leading: SelectionPdfPreview(
+              selecting: _selected.isNotEmpty,
+              openEnabled: !_busy,
+              onOpen: () => unawaited(widget.onOpen(item)),
+              thumbnail: DocumentThumbnail(
+                documentId: 'phone_recent_$uri',
+                storagePath: uri,
+                sizeBytes: (item['sizeBytes'] as num?)?.toInt() ?? 0,
+              ),
             ),
             title: Text(item['name'] as String? ?? 'PDF'),
             subtitle: Text('Phone · ${item['openedAt'] ?? ''}'),
