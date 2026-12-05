@@ -3,6 +3,8 @@ import 'package:docs_grid/features/folders/data/folder_repository.dart';
 import 'package:docs_grid/features/folders/domain/folder.dart';
 import 'package:docs_grid/features/folders/presentation/folders_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:docs_grid/features/documents/presentation/document_thumbnail.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -47,6 +49,12 @@ class _Documents extends DocumentRepository {
     _pdf('Deep', 8192, folderId: 'H'),
   ];
   int fullListReads = 0;
+  final opened = <String>[];
+
+  @override
+  Future<void> markOpened(DocumentRecord document) async {
+    opened.add(document.id);
+  }
 
   @override
   Future<int> countInFolder(String? folderId) async =>
@@ -136,6 +144,58 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('grid-pdf-selection-header')), findsNothing);
     expect(find.byKey(const ValueKey('grid-folder-normal-more')), findsOneWidget);
+  });
+
+  testWidgets('Grid list and tiles open PDF preview independently during selection',
+      (tester) async {
+    final docs = _Documents();
+    const channel = MethodChannel('docsgrid/storage');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final openedUris = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'openPdf') {
+        openedUris.add((call.arguments as Map)['uri'] as String);
+        return true;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await pumpGrid(tester, docs);
+
+    Finder preview(String id) => find.descendant(
+      of: find.byKey(ValueKey('grid-pdf-$id')),
+      matching: find.byType(DocumentThumbnail),
+    );
+
+    for (final tileMode in [false, true]) {
+      if (tileMode) {
+        await tester.tap(find.byKey(const ValueKey('grid-view-mode-toggle')));
+        await tester.pumpAndSettle();
+      }
+      final state = tester.state(preview('Policy_A'));
+      await tester.longPress(find.text('Policy_A.pdf'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 selected'), findsOneWidget);
+      expect(preview('Policy_A'), findsOneWidget);
+      expect(preview('Policy_B'), findsOneWidget);
+      expect(tester.state(preview('Policy_A')), same(state));
+
+      await tester.tap(preview('Policy_A'));
+      await tester.pumpAndSettle();
+      await tester.tap(preview('Policy_B'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 selected'), findsOneWidget);
+      await tester.tap(find.text('Policy_B.pdf'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 selected'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+    expect(openedUris, [
+      'content://test/Policy_A', 'content://test/Policy_B',
+      'content://test/Policy_A', 'content://test/Policy_B',
+    ]);
+    expect(docs.opened, ['Policy_A', 'Policy_B', 'Policy_A', 'Policy_B']);
   });
 
   testWidgets('Grid/List toggle switches both folder and PDF cards and retains actions',
