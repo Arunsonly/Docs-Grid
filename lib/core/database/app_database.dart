@@ -62,7 +62,9 @@ class AppDatabase {
       version: schemaVersion,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, version) async {
-        await db.execute('''
+        // One native batch inside the existing onCreate transaction.
+        final baseSchema = db.batch();
+        baseSchema.execute('''
           CREATE TABLE folders (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -75,8 +77,8 @@ class AppDatabase {
             FOREIGN KEY(parent_id) REFERENCES folders(id) ON DELETE RESTRICT
           )
         ''');
-        await db.execute('CREATE INDEX idx_folders_parent ON folders(parent_id, deleted_at)');
-        await db.execute('''
+        baseSchema.execute('CREATE INDEX idx_folders_parent ON folders(parent_id, deleted_at)');
+        baseSchema.execute('''
           CREATE TABLE documents (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -99,8 +101,8 @@ class AppDatabase {
             FOREIGN KEY(folder_id) REFERENCES folders(id) ON DELETE RESTRICT
           )
         ''');
-        await db.execute('CREATE INDEX idx_documents_folder ON documents(folder_id, deleted_at)');
-        await db.execute('''
+        baseSchema.execute('CREATE INDEX idx_documents_folder ON documents(folder_id, deleted_at)');
+        baseSchema.execute('''
           CREATE TABLE reminders (
             id TEXT PRIMARY KEY,
             document_id TEXT,
@@ -122,14 +124,15 @@ class AppDatabase {
             FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE SET NULL
           )
         ''');
-        await db.execute('CREATE INDEX idx_reminders_next_fire ON reminders(status, enabled, next_fire_at_utc)');
-        await db.execute('CREATE INDEX idx_reminders_document ON reminders(document_id)');
-        await db.execute('''
+        baseSchema.execute('CREATE INDEX idx_reminders_next_fire ON reminders(status, enabled, next_fire_at_utc)');
+        baseSchema.execute('CREATE INDEX idx_reminders_document ON reminders(document_id)');
+        baseSchema.execute('''
           CREATE TABLE schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL
           )
         ''');
+        await baseSchema.commit(noResult: true);
         await _createV2Tables(db);
         await _createV3Tables(db);
         await _createV4PerformanceSchema(db);
@@ -142,58 +145,15 @@ class AppDatabase {
         await _createV11TrashState(db);
         await _createV12FileOperations(db);
         await _createV13CollectionSelection(db);
-        await db.insert('schema_migrations', {
-          'version': 1,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 2,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 3,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 4,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 5,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 6,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 7,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 8,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 9,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 10,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 11,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 12,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
-        await db.insert('schema_migrations', {
-          'version': 13,
-          'applied_at': DateTime.now().toUtc().toIso8601String(),
-        });
+        final ledger = db.batch();
+        final applied = DateTime.now().toUtc().toIso8601String();
+        for (var migration = 1; migration <= version; migration++) {
+          ledger.insert('schema_migrations', {
+            'version': migration,
+            'applied_at': applied,
+          });
+        }
+        await ledger.commit(noResult: true);
       },
       onUpgrade: upgradeForTesting,
       onOpen: (db) async {
@@ -351,13 +311,14 @@ class AppDatabase {
   }
 
   Future<void> _createV5SummaryInvalidation(DatabaseExecutor db) async {
-    await db.execute('''
+    final batch = db.batch();
+    batch.execute('''
       CREATE TABLE IF NOT EXISTS document_summary_state (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         revision INTEGER NOT NULL DEFAULT 0
       )
     ''');
-    await db.insert(
+    batch.insert(
       'document_summary_state',
       {'id': 1, 'revision': 0},
       conflictAlgorithm: ConflictAlgorithm.ignore,
@@ -365,24 +326,25 @@ class AppDatabase {
     // Triggers cover every writer: repository methods, imports, restores,
     // backup recovery, and future code paths. The cache is valid only while
     // this monotonic revision remains unchanged.
-    await db.execute('''
+    batch.execute('''
       CREATE TRIGGER IF NOT EXISTS documents_summary_after_insert
       AFTER INSERT ON documents BEGIN
         UPDATE document_summary_state SET revision = revision + 1 WHERE id = 1;
       END
     ''');
-    await db.execute('''
+    batch.execute('''
       CREATE TRIGGER IF NOT EXISTS documents_summary_after_update
       AFTER UPDATE ON documents BEGIN
         UPDATE document_summary_state SET revision = revision + 1 WHERE id = 1;
       END
     ''');
-    await db.execute('''
+    batch.execute('''
       CREATE TRIGGER IF NOT EXISTS documents_summary_after_delete
       AFTER DELETE ON documents BEGIN
         UPDATE document_summary_state SET revision = revision + 1 WHERE id = 1;
       END
     ''');
+    await batch.commit(noResult: true);
   }
 
   Future<void> _createV8SmartCollections(DatabaseExecutor db) async {
@@ -450,7 +412,8 @@ class AppDatabase {
   }
 
   Future<void> _createV10PortableSnapshotState(DatabaseExecutor db) async {
-    await db.execute('''
+    final batch = db.batch();
+    batch.execute('''
       CREATE TABLE IF NOT EXISTS portable_snapshot_state (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         revision INTEGER NOT NULL DEFAULT 1,
@@ -459,7 +422,7 @@ class AppDatabase {
         last_snapshot_name TEXT
       )
     ''');
-    await db.insert(
+    batch.insert(
       'portable_snapshot_state',
       {'id': 1, 'revision': 1, 'last_snapshot_revision': 0},
       conflictAlgorithm: ConflictAlgorithm.ignore,
@@ -480,7 +443,7 @@ class AppDatabase {
     for (final table in durableTables) {
       for (final operation in const ['INSERT', 'UPDATE', 'DELETE']) {
         final trigger = 'portable_snapshot_${table}_${operation.toLowerCase()}';
-        await db.execute('''
+        batch.execute('''
           CREATE TRIGGER IF NOT EXISTS $trigger
           AFTER $operation ON $table
           BEGIN
@@ -491,6 +454,7 @@ class AppDatabase {
         ''');
       }
     }
+    await batch.commit(noResult: true);
   }
 
   /// Returns whether a portable metadata snapshot is older than the live DB.
@@ -647,7 +611,8 @@ class AppDatabase {
   }
 
   Future<void> _createV3Tables(DatabaseExecutor db) async {
-    await db.execute('''
+    final batch = db.batch();
+    batch.execute('''
       CREATE TABLE IF NOT EXISTS document_text_index (
         document_id TEXT PRIMARY KEY,
         extracted_text TEXT NOT NULL DEFAULT '',
@@ -656,12 +621,14 @@ class AppDatabase {
         FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
       )
     ''');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_documents_sha256 ON documents(sha256)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_documents_expiry ON documents(expiry_date, deleted_at)');
+    batch.execute('CREATE INDEX IF NOT EXISTS idx_documents_sha256 ON documents(sha256)');
+    batch.execute('CREATE INDEX IF NOT EXISTS idx_documents_expiry ON documents(expiry_date, deleted_at)');
+    await batch.commit(noResult: true);
   }
 
   Future<void> _createV2Tables(DatabaseExecutor db) async {
-    await db.execute('''
+    final batch = db.batch();
+    batch.execute('''
       CREATE TABLE IF NOT EXISTS categories (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL COLLATE NOCASE UNIQUE,
@@ -671,14 +638,14 @@ class AppDatabase {
         created_at TEXT NOT NULL
       )
     ''');
-    await db.execute('''
+    batch.execute('''
       CREATE TABLE IF NOT EXISTS tags (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL COLLATE NOCASE UNIQUE,
         created_at TEXT NOT NULL
       )
     ''');
-    await db.execute('''
+    batch.execute('''
       CREATE TABLE IF NOT EXISTS document_tags (
         document_id TEXT NOT NULL,
         tag_id TEXT NOT NULL,
@@ -687,7 +654,7 @@ class AppDatabase {
         FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
       )
     ''');
-    await db.execute('''
+    batch.execute('''
       CREATE TABLE IF NOT EXISTS history (
         id TEXT PRIMARY KEY,
         document_id TEXT,
@@ -697,24 +664,25 @@ class AppDatabase {
         FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE SET NULL
       )
     ''');
-    await db.execute('''
+    batch.execute('''
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
       )
     ''');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_categories_name ON categories(name COLLATE NOCASE)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name COLLATE NOCASE)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_history_document ON history(document_id, created_at)');
+    batch.execute('CREATE INDEX IF NOT EXISTS idx_categories_name ON categories(name COLLATE NOCASE)');
+    batch.execute('CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name COLLATE NOCASE)');
+    batch.execute('CREATE INDEX IF NOT EXISTS idx_history_document ON history(document_id, created_at)');
     const defaults = ['Identity', 'Insurance', 'Finance', 'Medical', 'Property', 'Vehicle', 'Education', 'Other'];
     for (final name in defaults) {
-      await db.insert('categories', {
+      batch.insert('categories', {
         'id': name.toLowerCase(),
         'name': name,
         'is_builtin': 1,
         'created_at': DateTime.now().toUtc().toIso8601String(),
       }, conflictAlgorithm: ConflictAlgorithm.ignore);
     }
+    await batch.commit(noResult: true);
   }
 }
