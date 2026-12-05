@@ -30,6 +30,7 @@ import '../../categories/data/category_repository.dart';
 import '../../folders/data/folder_repository.dart';
 import '../../tools/document_tools_service.dart';
 import 'document_thumbnail.dart';
+import 'recent_horizontal_preview.dart';
 import 'selection_pdf_preview.dart';
 import 'phone_storage_browser_screen.dart';
 import 'home_phone_search_selection.dart';
@@ -71,6 +72,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   bool _loading = true;
   final bool _importing = false;
   bool _gridView = false;
+  int _viewPreferenceRevision = 0;
   // Home search tabs are view state only. Neither storage index is mutated.
   bool _homeSearchPhoneSelected = true;
   static const int _homePhoneSearchPageSize = 40;
@@ -214,10 +216,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _loadViewPreference() async {
+    final revision = _viewPreferenceRevision;
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getBool('docsgrid_document_grid_view_v1') ?? false;
-      if (mounted) setState(() => _gridView = saved);
+      if (mounted && revision == _viewPreferenceRevision) {
+        setState(() => _gridView = saved);
+      }
     } catch (_) {
       // View preference is optional; default to the compact list.
     }
@@ -225,6 +230,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   Future<void> _toggleDocumentView() async {
     final next = !_gridView;
+    _viewPreferenceRevision++;
     setState(() => _gridView = next);
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -1366,7 +1372,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     ));
   }
 
-  Widget _recentDocumentTile(DocumentRecord document) {
+  Widget _recentDocumentTile(DocumentRecord document, {bool horizontal = false}) {
     final activityAt = document.lastOpenedAt ?? document.createdAt;
     // The Android external chooser reports successful dispatch, not proof
     // that another application rendered and displayed the PDF.
@@ -1375,6 +1381,30 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         : document.source == 'download'
             ? 'Downloaded'
             : 'Added';
+    final subtitle = '${_recentDateLabel(activityAt)} · $activity';
+    if (horizontal) {
+      return RecentPreviewCard(
+        key: ValueKey('recent-card-${document.id}'),
+        thumbnail: DocumentThumbnail(
+          documentId: document.id,
+          storagePath: document.storagePath,
+          sizeBytes: document.sizeBytes,
+          width: RecentHorizontalPreview.cardWidth,
+          height: RecentHorizontalPreview.thumbnailHeight,
+        ),
+        name: '${document.name}.pdf',
+        activity: subtitle,
+        onOpen: () => unawaited(_open(document)),
+        onHold: () => unawaited(_openRecentSelection(document)),
+        actions: PopupMenuButton<String>(
+          tooltip: 'Actions for ${document.name}',
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 160),
+          onSelected: (value) => _handleRecentAction(document, value),
+          itemBuilder: (_) => _recentPdfMenu(document),
+        ),
+      );
+    }
     return Card(
       elevation: 0,
       child: ListTile(
@@ -1385,13 +1415,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           storagePath: document.storagePath,
           sizeBytes: document.sizeBytes,
         ),
-        title: Row(children: [
-          Flexible(child: Text('${document.name}.pdf',
-              maxLines: 1, overflow: TextOverflow.ellipsis)),
-          const SizedBox(width: 6),
-          _recentSourceTag('Grid'),
-        ]),
-        subtitle: Text('${_recentDateLabel(activityAt)} · $activity'),
+        title: Text('${document.name}.pdf',
+            maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text(subtitle),
         onTap: () => _open(document),
         onLongPress: () => _openRecentSelection(document),
         trailing: PopupMenuButton<String>(
@@ -1590,10 +1616,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
-  Widget _phoneStarredTile(Map<String, Object?> item) {
+  Widget _phoneStarredTile(Map<String, Object?> item, {bool horizontal = false}) {
     final uri = item['uri'] as String;
     final name = item['name'] as String? ?? 'PDF';
     final unresolved = item['needsRelinking'] == true;
+    if (horizontal) return _phoneHorizontalCard(item, starred: true);
     return ListTile(
       key: ValueKey('phone-starred-$uri'),
       dense: true,
@@ -1602,11 +1629,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         storagePath: uri,
         sizeBytes: (item['sizeBytes'] as num?)?.toInt() ?? 0,
       ),
-      title: Row(children: [
-        Flexible(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
-        const SizedBox(width: 6),
-        _recentSourceTag('Phone'),
-      ]),
+      title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(unresolved ? 'Starred · Re-link this PDF on this device' : 'Starred'),
       onTap: unresolved ? () => _relinkPendingPhonePdf(item)
           : () => _openExternalStoragePdf(uri, name),
@@ -1618,7 +1641,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     );
   }
 
-  Widget _phoneRecentTile(Map<String, Object?> item) {
+  Widget _phoneRecentTile(Map<String, Object?> item, {bool horizontal = false}) {
     final name = item['name'] as String? ?? 'PDF';
     final uri = item['uri'] as String? ?? '';
     final openedAt = DateTime.tryParse(item['openedAt']?.toString() ?? '');
@@ -1627,6 +1650,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     final unresolved = item['needsRelinking'] == true;
     final activity = unresolved ? 'Re-link required'
         : openedAt == null && addedAt != null ? 'Added' : 'Open requested';
+    if (horizontal) return _phoneHorizontalCard(item, starred: false);
     return ListTile(
       key: ValueKey('phone-recent-$uri'),
       dense: true,
@@ -1635,11 +1659,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         storagePath: uri,
         sizeBytes: (item['sizeBytes'] as num?)?.toInt() ?? 0,
       ),
-      title: Row(children: [
-        Flexible(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
-        const SizedBox(width: 6),
-        _recentSourceTag('Phone'),
-      ]),
+      title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text('$activity · ${_recentDateLabel(openedAt ?? addedAt ?? DateTime.now())}'),
       onTap: unresolved ? () => _relinkPendingPhonePdf(item)
           : () => _openExternalStoragePdf(uri, name),
@@ -1649,6 +1669,76 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         onSelected: (action) => _handlePhoneRecentAction(item, action),
         itemBuilder: (_) => _phoneRecentMenu(item),
       ),
+    );
+  }
+
+  Widget _phoneHorizontalCard(Map<String, Object?> item, {required bool starred}) {
+    final uri = item['uri'] as String? ?? '';
+    final name = item['name'] as String? ?? 'PDF';
+    final unresolved = item['needsRelinking'] == true;
+    final openedAt = DateTime.tryParse(item['openedAt']?.toString() ?? '');
+    final addedAt = DateTime.tryParse(item['addedAt']?.toString() ?? '');
+    final activity = starred
+        ? (unresolved ? 'Starred · Re-link required' : 'Starred')
+        : unresolved ? 'Re-link required'
+            : '${openedAt == null && addedAt != null ? "Added" : "Open requested"} · ${_recentDateLabel(openedAt ?? addedAt ?? DateTime.now())}';
+    return RecentPreviewCard(
+      key: ValueKey('phone-${starred ? "starred" : "recent"}-card-$uri'),
+      thumbnail: unresolved ? const Icon(Icons.link_off_outlined, size: 38)
+          : DocumentThumbnail(
+            documentId: starred ? 'phone_starred_$uri' : 'phone_recent_$uri',
+            storagePath: uri,
+            sizeBytes: (item['sizeBytes'] as num?)?.toInt() ?? 0,
+            width: RecentHorizontalPreview.cardWidth,
+            height: RecentHorizontalPreview.thumbnailHeight,
+          ),
+      name: name,
+      activity: activity,
+      onOpen: unresolved ? () => unawaited(_relinkPendingPhonePdf(item))
+          : () => unawaited(_openExternalStoragePdf(uri, name)),
+      onHold: unresolved || starred ? null : () => unawaited(_openPhoneRecentSelection(item)),
+      actions: unresolved ? null : PopupMenuButton<String>(
+        tooltip: 'Actions for $name',
+        padding: EdgeInsets.zero,
+        onSelected: (action) => _handlePhoneRecentAction(item, action),
+        itemBuilder: (_) => _phoneRecentMenu(item),
+      ),
+    );
+  }
+
+  Widget _recentHorizontalPanel() {
+    final phone = (_showStarredRecent ? _starredFilter : _recentFilter) == 'phone';
+    if (phone) {
+      final items = _showStarredRecent ? _phoneStarred : _phoneRecent;
+      return RecentHorizontalPreview(
+        key: ValueKey('recent-horizontal-phone-$_showStarredRecent'),
+        itemCount: items.length,
+        emptyLabel: _showStarredRecent ? 'No starred Phone PDFs' : 'No recent Phone PDFs',
+        itemBuilder: (_, index) => _showStarredRecent
+            ? _phoneStarredTile(items[index], horizontal: true)
+            : _phoneRecentTile(items[index], horizontal: true),
+      );
+    }
+    final items = _showStarredRecent ? _starredRecent : _gridRecent;
+    if (!_showStarredRecent && items.isEmpty &&
+        !_liveGridRecentLoaded && _cachedGridRecentNames.isNotEmpty) {
+      // Cached names are only placeholders, not actionable file references.
+      return RecentHorizontalPreview(
+        key: const ValueKey('recent-horizontal-cached'),
+        itemCount: _cachedGridRecentNames.length,
+        emptyLabel: 'No recent Grid PDFs',
+        itemBuilder: (_, index) => RecentPreviewCard(
+          thumbnail: const Icon(Icons.picture_as_pdf_outlined, size: 38),
+          name: '${_cachedGridRecentNames[index]}.pdf',
+          activity: 'Previous session · verifying PDFs',
+        ),
+      );
+    }
+    return RecentHorizontalPreview(
+      key: ValueKey('recent-horizontal-grid-$_showStarredRecent'),
+      itemCount: items.length,
+      emptyLabel: _showStarredRecent ? 'No starred Grid PDFs' : 'No recent Grid PDFs',
+      itemBuilder: (_, index) => _recentDocumentTile(items[index], horizontal: true),
     );
   }
 
@@ -3149,6 +3239,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                       ),
                     ]),
                     const SizedBox(height: 8),
+                    if (_gridView)
+                      _recentHorizontalPanel()
+                    else
                     SizedBox(
                       height: 320,
                       child: _showStarredRecent
@@ -3791,17 +3884,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     ),
     );
   }
-
-  Widget _recentSourceTag(String label) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.secondaryContainer,
-      borderRadius: BorderRadius.circular(6),
-    ),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      child: Text(label, style: Theme.of(context).textTheme.labelSmall),
-    ),
-  );
 
   String _recentDateLabel(DateTime value) {
     final local = value.toLocal();
