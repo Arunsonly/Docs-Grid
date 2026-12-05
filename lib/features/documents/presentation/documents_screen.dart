@@ -2251,6 +2251,23 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           await _trash(doc, duplicateConfirmed: true, deferDuplicateRefresh: true);
           return true;
         },
+        onTrashAllCopy: (file, digest) async {
+          if (!mounted) return false;
+          if (!file.grid) {
+            return _trashPhonePdf(file.uri, file.name,
+              duplicateConfirmed: true, deferDuplicateRefresh: true,
+              expectedDuplicateSha256: digest, explicitAllCopies: true);
+          }
+          final doc = await _repository.getById(file.id);
+          if (!mounted || doc == null || doc.storagePath != file.uri) return false;
+          if (!await DuplicateIndex().verifyCopy(file, digest)) {
+            if (mounted) _message('PDF changed. No PDF moved.');
+            return false;
+          }
+          if (!mounted) return false;
+          await _trash(doc, duplicateConfirmed: true, deferDuplicateRefresh: true);
+          return true;
+        },
         onTrashBatchFinished: () async {
           if (!mounted) return;
           await _scanPhoneStorage(openBrowser: false);
@@ -2401,6 +2418,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     bool duplicateConfirmed = false, bool deferDuplicateRefresh = false,
     String? expectedDuplicateSha256,
     String? retainedDuplicateUri, String? retainedGridId,
+    bool explicitAllCopies = false,
   }) async {
     final confirmed = duplicateConfirmed || await _confirmMoveToRecycleBin(
       count: 1,
@@ -2416,6 +2434,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         expectedDuplicateSha256: expectedDuplicateSha256,
         retainedDuplicateUri: retainedDuplicateUri,
         retainedGridId: retainedGridId,
+        explicitAllCopies: explicitAllCopies,
       );
       if (!mounted) return false;
       if (moved) {
