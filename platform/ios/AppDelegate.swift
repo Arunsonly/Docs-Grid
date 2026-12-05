@@ -21,6 +21,8 @@ import UserNotifications
     private var previewScopeHeld = false
     private let storageQueue = DispatchQueue(label: "com.docsgrid.storage-io", qos: .userInitiated)
     private let storageQueueSlots = DispatchSemaphore(value: 64)
+    private let duplicateQueue = DispatchQueue(label: "com.docsgrid.duplicate-io", qos: .utility)
+    private let duplicateSlots = DispatchSemaphore(value: 1)
 
     override func application(
         _ application: UIApplication,
@@ -57,6 +59,33 @@ import UserNotifications
                         defer { self.storageQueueSlots.signal() }
                         self.handle(call) { value in
                             DispatchQueue.main.async { result(value) }
+                        }
+                    }
+                }
+            }
+            let duplicateChannel = FlutterMethodChannel(
+                name: "docsgrid/duplicates", binaryMessenger: controller.binaryMessenger)
+            duplicateChannel.setMethodCallHandler { [weak self] call, result in
+                guard let self else {
+                    result(FlutterError(code: "UNAVAILABLE", message: "Storage unavailable.", details: nil))
+                    return
+                }
+                guard call.method == "probe" else { result(FlutterMethodNotImplemented); return }
+                guard self.duplicateSlots.wait(timeout: .now()) == .success else {
+                    result(FlutterError(code: "BUSY", message: "Duplicate worker busy.", details: nil))
+                    return
+                }
+                self.duplicateQueue.async {
+                    defer { self.duplicateSlots.signal() }
+                    do {
+                        let args = call.arguments as? [String: Any] ?? [:]
+                        let raw = try self.stringArg(args, "uri")
+                        let url = raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : try self.urlArg(args, "uri")
+                        let value = try self.duplicateProbe(url: url, hash: args["hash"] as? Bool == true)
+                        DispatchQueue.main.async { result(value) }
+                    } catch {
+                        DispatchQueue.main.async {
+                            result(FlutterError(code: "DUPLICATE_PROBE", message: error.localizedDescription, details: nil))
                         }
                     }
                 }
@@ -838,6 +867,36 @@ import UserNotifications
                 }
                 throw error
             }
+        }
+    }
+
+    private func duplicateStamp(url: URL) throws -> [String: Any] {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let device = attributes[.systemNumber] as? NSNumber,
+              let inode = attributes[.systemFileNumber] as? NSNumber,
+              let size = attributes[.size] as? NSNumber,
+              let modified = attributes[.modificationDate] as? Date,
+              device.int64Value > 0, inode.int64Value > 0, size.int64Value > 0 else {
+            throw storageError("Verified PDF identity or size unavailable.")
+        }
+        let created = (attributes[.creationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return ["identity": "\(device):\(inode)", "size": size,
+                "revision": "\(size):\(modified.timeIntervalSince1970):\(created)"]
+    }
+
+    private func duplicateProbe(url: URL, hash: Bool) throws -> [String: Any] {
+        try withAllBookmarkAccess {
+            let before = try duplicateStamp(url: url)
+            if !hash { return before }
+            let checksum = try sha256Pdf(url: url)
+            var after = try duplicateStamp(url: url)
+            guard before["identity"] as? String == after["identity"] as? String,
+                  before["revision"] as? String == after["revision"] as? String else {
+                throw storageError("PDF changed during verification.")
+            }
+            after["digest"] = checksum
+            return after
         }
     }
 

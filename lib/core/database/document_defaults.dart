@@ -21,15 +21,17 @@ class DocumentDefaults {
     tagGroups.values.expand((names) => names).any((name) => tagId(name) == id);
 
   static Future<void> seed(DatabaseExecutor db) async {
+    final batch = db.batch();
     final now = DateTime.now().toUtc().toIso8601String();
     for (final entry in categories.entries) {
-      await db.insert('categories', {'id':entry.key,'name':entry.value,'is_builtin':1,'created_at':now},
+      batch.insert('categories', {'id':entry.key,'name':entry.value,'is_builtin':1,'created_at':now},
         conflictAlgorithm:ConflictAlgorithm.ignore);
     }
     for (final name in tagGroups.values.expand((names) => names)) {
-      await db.insert('tags', {'id':tagId(name),'name':name,'created_at':now},
+      batch.insert('tags', {'id':tagId(name),'name':name,'created_at':now},
         conflictAlgorithm:ConflictAlgorithm.ignore);
     }
+    await batch.commit(noResult: true);
   }
 
   static const collectionTags = {

@@ -23,16 +23,18 @@ class GridExternalIndex {
     if (pending != null) return pending;
     final creation = db.transaction((txn) async {
       final columns = (await txn.rawQuery('PRAGMA table_info(documents)')).map((row) => row['name']).toSet();
+      final batch = txn.batch();
       if (columns.contains('storage_uri')) {
-        await txn.execute('CREATE INDEX IF NOT EXISTS idx_grid_storage_uri ON documents(storage_uri)');
+        batch.execute('CREATE INDEX IF NOT EXISTS idx_grid_storage_uri ON documents(storage_uri)');
       }
-      await txn.execute('CREATE TABLE IF NOT EXISTS $_table (document_id TEXT PRIMARY KEY, storage_uri TEXT NOT NULL)');
-      await txn.execute('CREATE TABLE IF NOT EXISTS $_checkpoints (directory_uri TEXT PRIMARY KEY, stamp TEXT NOT NULL, names_json TEXT NOT NULL)');
-      await txn.execute('CREATE TRIGGER IF NOT EXISTS grid_external_clear_insert AFTER INSERT ON documents BEGIN DELETE FROM $_table WHERE document_id = NEW.id; END');
+      batch.execute('CREATE TABLE IF NOT EXISTS $_table (document_id TEXT PRIMARY KEY, storage_uri TEXT NOT NULL)');
+      batch.execute('CREATE TABLE IF NOT EXISTS $_checkpoints (directory_uri TEXT PRIMARY KEY, stamp TEXT NOT NULL, names_json TEXT NOT NULL)');
+      batch.execute('CREATE TRIGGER IF NOT EXISTS grid_external_clear_insert AFTER INSERT ON documents BEGIN DELETE FROM $_table WHERE document_id = NEW.id; END');
       final fields = columns.contains('storage_uri') ? 'storage_uri, deleted_at' : 'deleted_at';
       final locatorChange = columns.contains('storage_uri') ? 'OLD.storage_uri IS NOT NEW.storage_uri OR ' : '';
-      await txn.execute('CREATE TRIGGER IF NOT EXISTS grid_external_clear_update AFTER UPDATE OF $fields ON documents WHEN ${locatorChange}OLD.deleted_at IS NOT NEW.deleted_at BEGIN DELETE FROM $_table WHERE document_id = NEW.id; END');
-      await txn.execute('CREATE TRIGGER IF NOT EXISTS grid_external_clear_delete AFTER DELETE ON documents BEGIN DELETE FROM $_table WHERE document_id = OLD.id; END');
+      batch.execute('CREATE TRIGGER IF NOT EXISTS grid_external_clear_update AFTER UPDATE OF $fields ON documents WHEN ${locatorChange}OLD.deleted_at IS NOT NEW.deleted_at BEGIN DELETE FROM $_table WHERE document_id = NEW.id; END');
+      batch.execute('CREATE TRIGGER IF NOT EXISTS grid_external_clear_delete AFTER DELETE ON documents BEGIN DELETE FROM $_table WHERE document_id = OLD.id; END');
+      await batch.commit(noResult: true);
     });
     _schema[db] = creation;
     try { await creation; } catch (_) { _schema[db] = null; rethrow; }

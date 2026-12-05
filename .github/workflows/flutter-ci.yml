@@ -32,23 +32,66 @@ jobs:
           cache: true
       - name: Generate native platform scaffolding
         run: flutter create --no-pub --platforms=android,ios --org com.docsgrid .
+      - name: Cache Gradle distributions and dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}-9.3.1
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - name: Cache checksum-pinned Kotlin compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/docsgrid/kotlin
+          key: docsgrid-kotlin-compiler-2.2.21-sha256-9588fa696ac5507af764fd5660df6894185e12704ec1bc3f5cb772af4987f295
       - name: Configure verified Kotlin compiler mirror
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          MIRROR='https://repo.maven.apache.org/maven2/'
           ARTIFACT='org/jetbrains/kotlin/kotlin-compiler-embeddable/2.2.21/kotlin-compiler-embeddable-2.2.21.jar'
           EXPECTED='9588fa696ac5507af764fd5660df6894185e12704ec1bc3f5cb772af4987f295'
-          curl --fail --location --silent --show-error --retry 3 --retry-all-errors "$MIRROR$ARTIFACT" -o /tmp/kotlin-compiler-embeddable-2.2.21.jar
-          echo "$EXPECTED  /tmp/kotlin-compiler-embeddable-2.2.21.jar" | sha256sum --check --status
-          echo 'Kotlin 2.2.21 compiler artifact mirror and SHA-256 verified.'
+          # Restore caches before this step. A verified existing compiler
+          # needs no extra request to a rate-limited dependency server.
+          mkdir -p "$HOME/.cache/docsgrid/kotlin"
+          VERIFIED="$HOME/.cache/docsgrid/kotlin/kotlin-compiler-embeddable-2.2.21.jar"
+          verify_compiler() {
+            printf '%s  %s\n' "$EXPECTED" "$1" | sha256sum --check --status
+          }
+          MIRROR='https://repo.maven.apache.org/maven2/'
+          if ! verify_compiler "$VERIFIED" 2>/dev/null; then
+            rm -f "$VERIFIED"
+            while IFS= read -r -d '' candidate; do
+              if verify_compiler "$candidate"; then
+                cp "$candidate" "$VERIFIED"
+                break
+              fi
+            done < <(find "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/2.2.21" -name 'kotlin-compiler-embeddable-2.2.21.jar' -type f -print0 2>/dev/null || true)
+          fi
+          if ! verify_compiler "$VERIFIED" 2>/dev/null; then
+            TEMP="$(mktemp)"
+            trap 'rm -f "$TEMP"' EXIT
+            for candidate in 'https://repo.maven.apache.org/maven2/' 'https://repo1.maven.org/maven2/' 'https://maven-central.storage-download.googleapis.com/maven2/'; do
+              echo "Checking Kotlin artifact source: $candidate"
+              if curl --fail --location --silent --show-error --connect-timeout 15 --max-time 180 --retry 1 --retry-delay 3 "$candidate$ARTIFACT" -o "$TEMP" &&
+                 verify_compiler "$TEMP"; then
+                mv "$TEMP" "$VERIFIED"
+                MIRROR="$candidate"
+                break
+              fi
+            done
+          fi
+          verify_compiler "$VERIFIED"
+          echo "DOCSGRID_KOTLIN_MIRROR=$MIRROR" >> "$GITHUB_ENV"
+          echo 'Kotlin 2.2.21 compiler SHA-256 verified.'
           mkdir -p "$HOME/.gradle/init.d"
           cat > "$HOME/.gradle/init.d/docsgrid-kotlin-mirror.gradle" <<'GRADLE'
           def addKotlinMirror = { repositories ->
             if (!repositories.find { it.name == 'docsGridVerifiedKotlinMirror' }) {
               repositories.maven {
                 name = 'docsGridVerifiedKotlinMirror'
-                url = uri('https://repo.maven.apache.org/maven2/')
+                url = uri(System.getenv('DOCSGRID_KOTLIN_MIRROR') ?: 'https://repo.maven.apache.org/maven2/')
                 content { includeGroupByRegex('org\\.jetbrains\\.kotlin(\\..*)?') }
               }
             }
@@ -57,6 +100,9 @@ jobs:
             // The mirror is only a fallback for Kotlin artifacts. Flutter's
             // Gradle plugin marker (org.gradle.kotlin.kotlin-dsl) is published
             // through the Gradle Plugin Portal, not the WSO2 Maven mirror.
+            // Prefer the verified artifact source for Kotlin only.
+            addKotlinMirror(settings.pluginManagement.repositories)
+            addKotlinMirror(settings.dependencyResolutionManagement.repositories)
             settings.pluginManagement.repositories {
               gradlePluginPortal()
               google()
@@ -66,8 +112,6 @@ jobs:
               google()
               mavenCentral()
             }
-            addKotlinMirror(settings.pluginManagement.repositories)
-            addKotlinMirror(settings.dependencyResolutionManagement.repositories)
           }
           GRADLE
       - name: Route Gradle distribution through the official direct download host
@@ -93,15 +137,6 @@ jobs:
           wrapper.write_text(content)
           print('Using official direct Gradle distribution: ' + direct_url)
           PY
-      - name: Cache Gradle distributions and dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}-9.3.1
-          restore-keys: |
-            gradle-${{ runner.os }}-
       - name: Use non-conflicting DocsGrid Android package ID
         run: |
           python3 - <<'PY'

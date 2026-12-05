@@ -53,6 +53,8 @@ class DocumentThumbnail extends StatefulWidget {
     required this.sizeBytes,
     this.contentSha256,
     this.sourceLastModifiedMillis,
+    this.width = 48,
+    this.height = 64,
   });
 
   final String documentId;
@@ -61,6 +63,8 @@ class DocumentThumbnail extends StatefulWidget {
   final String? contentSha256;
   // Phone index modification time, used only when known and positive.
   final int? sourceLastModifiedMillis;
+  // Presentation dimensions only: do not change the cache key or rendering.
+  final double width, height;
 
   @override
   State<DocumentThumbnail> createState() => _DocumentThumbnailState();
@@ -445,8 +449,8 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
             borderRadius: BorderRadius.circular(8),
             child: Image.file(
               file,
-              width: 48,
-              height: 64,
+              width: widget.width,
+              height: widget.height,
               fit: BoxFit.cover,
               errorBuilder: (_, error, _) {
                 debugPrint('DocsGrid cached PDF preview invalid: ${error.runtimeType}');
@@ -466,8 +470,8 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
 
   Widget _placeholder(BuildContext context, {bool failed = false}) =>
       Container(
-        width: 48,
-        height: 64,
+        width: widget.width,
+        height: widget.height,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: Theme.of(context).colorScheme.surfaceContainerHighest,
