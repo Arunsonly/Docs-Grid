@@ -95,6 +95,21 @@ class _HomeOrganizationCardState extends State<HomeOrganizationCard> {
     }
   }
 
+  void _collapseSection() {
+    _refresh?.cancel();
+    _refresh = null;
+    // Ignore any pending preview result after the user closes the section.
+    _generation++;
+    setState(() {
+      _section = null;
+      _groups = const [];
+      _group = null;
+      _rows = const [];
+      _loading = false;
+      _error = false;
+    });
+  }
+
   Future<void> _choose(OrganizationGroup group) async {
     final section = _section;
     if (section == null || !widget.active) return;
@@ -137,8 +152,18 @@ class _HomeOrganizationCardState extends State<HomeOrganizationCard> {
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('My Collections', style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w700)),
+          Row(children: [
+            Expanded(child: Text('My Collections',
+                style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700))),
+            if (section != null)
+              IconButton(
+                key: const ValueKey('home-organize-collapse'),
+                tooltip: 'Collapse collections',
+                onPressed: _collapseSection,
+                icon: const Icon(Icons.keyboard_arrow_up),
+              ),
+          ]),
           const SizedBox(height: 10),
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             for (final item in OrganizationSection.values)

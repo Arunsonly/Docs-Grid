@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:docs_grid/features/documents/data/home_organization_repository.dart';
 import 'package:docs_grid/features/documents/presentation/home_organization_card.dart';
 import 'package:flutter/material.dart';
@@ -21,7 +23,97 @@ class _ProbeRepository extends HomeOrganizationRepository {
   }
 }
 
+class _DelayedProbeRepository extends _ProbeRepository {
+  final pending = Completer<List<OrganizationPreview>>();
+
+  @override
+  Future<List<OrganizationPreview>> preview(
+      OrganizationSection section, OrganizationGroup group) {
+    if (section == OrganizationSection.categories) {
+      previews.add(group.id);
+      return pending.future;
+    }
+    return super.preview(section, group);
+  }
+}
+
 void main() {
+  const collapse = ValueKey('home-organize-collapse');
+
+  testWidgets('all three sections can collapse and reopen without extra reads',
+      (tester) async {
+    final repository = _ProbeRepository();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: HomeOrganizationCard(
+        active: true, repository: repository,
+        onOpen: (_) async {}, onManage: (_) async {},
+      ),
+    )));
+    expect(find.byKey(collapse), findsNothing);
+    expect(find.text('View all'), findsNothing);
+    expect(repository.requested, isEmpty);
+    for (final section in OrganizationSection.values) {
+      final tile = find.byKey(ValueKey('home-organize-${section.name}'));
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(find.byKey(collapse), findsOneWidget);
+      expect(find.byIcon(Icons.keyboard_arrow_up), findsOneWidget);
+      expect(find.text('View all'), findsOneWidget);
+      expect(find.byType(ChoiceChip), findsOneWidget);
+      expect(find.text('No matching Grid PDFs'), findsOneWidget);
+      final count = repository.requested.length;
+      final previewCount = repository.previews.length;
+      await tester.tap(find.byKey(collapse));
+      await tester.pumpAndSettle();
+      expect(find.byKey(collapse), findsNothing);
+      expect(find.text('View all'), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.text('No matching Grid PDFs'), findsNothing);
+      for (final item in OrganizationSection.values) {
+        expect(find.byKey(ValueKey('home-organize-${item.name}')), findsOneWidget);
+      }
+      expect(repository.requested.length, count);
+      expect(repository.previews.length, previewCount);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(repository.requested.length, count + 1);
+      expect(find.text('View all'), findsOneWidget);
+      await tester.tap(find.byKey(collapse));
+      await tester.pumpAndSettle();
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('collapse during loading ignores the stale preview after reopen',
+      (tester) async {
+    final repository = _DelayedProbeRepository();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: HomeOrganizationCard(
+        active: true, repository: repository,
+        onOpen: (_) async {}, onManage: (_) async {},
+      ),
+    )));
+    await tester.tap(find.byKey(const ValueKey('home-organize-categories')));
+    await tester.pump();
+    await tester.pump();
+    expect(repository.previews, ['categories']);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await tester.tap(find.byKey(collapse));
+    await tester.pumpAndSettle();
+    expect(find.text('View all'), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('home-organize-tags')));
+    await tester.pumpAndSettle();
+    expect(repository.previews, ['categories', 'tags']);
+    expect(find.text('tags'), findsOneWidget);
+    repository.pending.completeError(StateError('stale preview'));
+    await tester.pumpAndSettle();
+    expect(find.text('tags'), findsOneWidget);
+    expect(find.text('Could not load preview. Retry'), findsNothing);
+    expect(find.text('No matching Grid PDFs'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('no startup queries; tap loads only the chosen section; hold manages',
       (tester) async {
     final repository = _ProbeRepository();
