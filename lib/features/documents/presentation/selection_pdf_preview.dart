@@ -17,10 +17,7 @@ class SelectionPdfPreview extends StatelessWidget {
   Widget build(BuildContext context) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      if (checkbox != null || selecting)
-        if (selecting && checkbox != null) checkbox! else const SizedBox.shrink()
-      else
-        const SizedBox.shrink(),
+      if (selecting && checkbox != null) checkbox! else const SizedBox.shrink(),
       // Keep the same child position and widget tree in both modes.
       Stack(
         key: const ValueKey('pdf-preview-content'),
@@ -41,18 +38,20 @@ class SelectionPdfPreview extends StatelessWidget {
               )),
             ),
           // An independent hit target, above the preview and its placeholder.
-          Positioned.fill(child: Semantics(
-            button: selecting,
-            label: selecting ? 'Open PDF preview' : null,
-            child: Tooltip(
-              message: selecting ? 'Open PDF' : '',
-              child: InkWell(
-                key: const ValueKey('open-pdf-preview'),
-                borderRadius: BorderRadius.circular(8),
-                onTap: selecting && openEnabled ? onOpen : null,
+          if (selecting)
+            Positioned.fill(child: Semantics(
+              button: true,
+              enabled: openEnabled,
+              label: 'Open PDF preview',
+              child: Tooltip(
+                message: 'Open PDF',
+                child: InkWell(
+                  key: const ValueKey('open-pdf-preview'),
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: openEnabled ? onOpen : null,
+                ),
               ),
-            ),
-          )),
+            )),
         ],
       ),
     ],
