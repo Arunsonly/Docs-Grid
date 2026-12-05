@@ -7,6 +7,7 @@ import '../../../core/widgets/storage_sort_controls.dart';
 import '../../../core/storage/folder_preview_cache.dart';
 
 import 'document_thumbnail.dart';
+import 'selection_pdf_preview.dart';
 
 class PhoneStorageBrowserScreen extends StatefulWidget {
   const PhoneStorageBrowserScreen({
@@ -914,19 +915,23 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     ].join(' · ');
     return ListTile(
       key: ValueKey('phone-pdf-$uri'),
-      leading: _isSelectingPdfs
-          ? Checkbox(
-              key: ValueKey('phone-pdf-checkbox-$uri'),
-              value: _selectedPdfUris.contains(uri),
-              onChanged: (_) => _togglePdfSelection(entry),
-            )
-          : DocumentThumbnail(
-              key: ValueKey('phone-thumbnail-$uri'),
-              documentId: 'phone_$uri',
-              storagePath: uri,
-              sizeBytes: sizeBytes,
-              sourceLastModifiedMillis: thumbnailModifiedMillis(entry['lastModified']),
-            ),
+      leading: SelectionPdfPreview(
+        selecting: _isSelectingPdfs,
+        openEnabled: !_selectionBusy,
+        onOpen: () => unawaited(widget.onOpenPdf(uri, entry['name'] as String)),
+        checkbox: Checkbox(
+          key: ValueKey('phone-pdf-checkbox-$uri'),
+          value: _selectedPdfUris.contains(uri),
+          onChanged: (_) => _togglePdfSelection(entry),
+        ),
+        thumbnail: DocumentThumbnail(
+          key: ValueKey('phone-thumbnail-$uri'),
+          documentId: 'phone_$uri',
+          storagePath: uri,
+          sizeBytes: sizeBytes,
+          sourceLastModifiedMillis: thumbnailModifiedMillis(entry['lastModified']),
+        ),
+      ),
       title: Text(
         entry['name'] as String,
         maxLines: 2,

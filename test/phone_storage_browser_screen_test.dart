@@ -860,6 +860,8 @@ void main() {
     ));
     await tester.tap(find.byKey(const ValueKey('phone-folder-Policies')));
     await tester.pumpAndSettle();
+    final alphaThumbnail = find.byKey(const ValueKey('phone-thumbnail-content://alpha'));
+    final originalPreviewState = tester.state(alphaThumbnail);
     await tester.longPress(find.text('Alpha.pdf'));
     await tester.pumpAndSettle();
 
@@ -872,6 +874,23 @@ void main() {
     expect(find.byKey(const ValueKey('storage-sort-filter')), findsOneWidget);
     expect(find.text('1 selected'), findsOneWidget);
     expect(opened, 0);
+    expect(find.byType(DocumentThumbnail), findsNWidgets(2));
+    expect(tester.state(alphaThumbnail), same(originalPreviewState));
+    // The selected and unselected previews open independently of the row.
+    await tester.tap(alphaThumbnail);
+    await tester.pumpAndSettle();
+    expect(opened, 1);
+    expect(find.text('1 selected'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('phone-thumbnail-content://beta')));
+    await tester.pumpAndSettle();
+    expect(opened, 2);
+    expect(find.text('1 selected'), findsOneWidget);
+    await tester.tap(find.text('Beta.pdf'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('phone-pdf-checkbox-content://beta')));
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('phone-pdf-select-all')));
     await tester.pumpAndSettle();
@@ -892,7 +911,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(shared.map((row) => row['uri']).toSet(),
         {'content://alpha', 'content://beta'});
-    expect(opened, 0);
+    expect(opened, 2);
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
