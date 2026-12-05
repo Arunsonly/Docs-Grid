@@ -38,6 +38,9 @@ class MainActivity : FlutterActivity() {
     private val storageExecutor = ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(64))
     // Cheap Grid directory checks must not queue behind PDF scans or copies.
     private val gridDirectoryExecutor = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(32))
+    // Lazy single background worker: duplicate checks cannot occupy the
+    // foreground storage or Grid-directory executors.
+    private val duplicateExecutor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(2))
     private val mainHandler = Handler(Looper.getMainLooper())
     private val channelName = "docsgrid/storage"
     private val requestChooseFolder = 4817
@@ -425,6 +428,27 @@ class MainActivity : FlutterActivity() {
                     unregisterStorageChangeObservers()
                 }
             })
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "docsgrid/duplicates")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "probe") {
+                    result.notImplemented()
+                } else {
+                    try {
+                        duplicateExecutor.execute {
+                            val reply = onMainThreadResult(result)
+                            try {
+                                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                                val uri = Uri.parse(call.argument<String>("uri") ?: throw IllegalArgumentException("Missing PDF URI"))
+                                reply.success(duplicateProbe(uri, call.argument<Boolean>("hash") == true))
+                            } catch (error: Exception) {
+                                reply.error("DUPLICATE_PROBE", error.message, null)
+                            }
+                        }
+                    } catch (_: RejectedExecutionException) {
+                        result.error("BUSY", "Duplicate worker is busy.", null)
+                    }
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 val mainThreadOnly = call.method == "chooseFolder" || call.method == "chooseRecoveryFolder" ||
@@ -1665,6 +1689,7 @@ class MainActivity : FlutterActivity() {
         storageObservationForeground = false
         unregisterStorageChangeObservers()
         gridDirectoryExecutor.shutdown()
+        duplicateExecutor.shutdownNow()
         storageExecutor.shutdown()
         super.onDestroy()
     }
@@ -2412,6 +2437,35 @@ class MainActivity : FlutterActivity() {
             throw IllegalStateException("PDF physical identity was not available.")
         }
         return Pair(stat.st_dev, stat.st_ino)
+    }
+
+    private fun duplicateStamp(uri: Uri): Map<String, Any> {
+        val stat = if (uri.scheme == "file" || uri.scheme.isNullOrEmpty()) {
+            val local = if (uri.scheme == "file") fileForUri(uri)
+                else java.io.File(uri.path ?: throw IllegalStateException("Missing PDF path."))
+            Os.stat(local.canonicalPath)
+        } else {
+            contentResolver.openFileDescriptor(uri, "r")?.use { Os.fstat(it.fileDescriptor) }
+                ?: throw IllegalStateException("Provider cannot expose PDF identity.")
+        }
+        if (stat.st_ino <= 0L || stat.st_dev <= 0L || stat.st_size <= 0L ||
+            !android.system.OsConstants.S_ISREG(stat.st_mode)) {
+            throw IllegalStateException("Verified PDF identity or size unavailable.")
+        }
+        return mapOf(
+            "identity" to "${stat.st_dev}:${stat.st_ino}",
+            "size" to stat.st_size,
+            "revision" to "${stat.st_size}:${stat.st_mtime}:${stat.st_ctime}"
+        )
+    }
+
+    private fun duplicateProbe(uri: Uri, hash: Boolean): Map<String, Any> {
+        val before = duplicateStamp(uri)
+        if (!hash) return before
+        val checksum = digest(uri, allowAppPrivateFile = true).joinToString("") { "%02x".format(it) }
+        val after = duplicateStamp(uri)
+        if (before != after) throw IllegalStateException("PDF changed during verification.")
+        return after + ("digest" to checksum)
     }
 
     private fun samePhysicalPdf(a: Uri, b: Uri): Boolean =
