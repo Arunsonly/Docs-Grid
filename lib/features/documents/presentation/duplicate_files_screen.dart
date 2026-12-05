@@ -9,7 +9,7 @@ class DuplicateFilesScreen extends StatefulWidget {
   const DuplicateFilesScreen({super.key, required this.phoneEntries,
     required this.indexReady, required this.indexEpoch, required this.onOpen,
     required this.onLocation, required this.onDetails, required this.onTrash,
-    this.index, this.onTrashBatchFinished});
+    this.index, this.onTrashBatchFinished, this.onTrashAllCopy});
   final List<Map<String, Object?>> Function() phoneEntries;
   final bool Function() indexReady;
   final String Function() indexEpoch;
@@ -17,6 +17,8 @@ class DuplicateFilesScreen extends StatefulWidget {
   final Future<bool> Function(DuplicateFile, DuplicateFile, String) onTrash;
   final DuplicateIndex? index;
   final Future<void> Function()? onTrashBatchFinished;
+  /// Only invoked after explicit confirmation of a fully selected group.
+  final Future<bool> Function(DuplicateFile, String)? onTrashAllCopy;
 
   @override
   State<DuplicateFilesScreen> createState() => _DuplicateFilesScreenState();
@@ -33,6 +35,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
   Timer? _timer;
   int _generation = 0;
   final _selection = DuplicateSelection();
+  final _warnedAllGroups = <String>{};
   bool _selecting = false;
   int _moving = 0, _moveTotal = 0;
 
@@ -120,17 +123,18 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
   void _toggle(DuplicateGroup group, DuplicateFile file) {
     if (_busy) return;
     _pause();
-    var accepted = true;
     setState(() {
       _selecting = true;
-      accepted = _selection.toggle(group, file);
+      _selection.toggle(group, file);
     });
-    if (!accepted) _notify('Keep at least one copy in every duplicate group.');
+    if (_selection.allSelected(group) && _warnedAllGroups.add(group.digest)) {
+      _notify('All copies selected. No copy from this group will remain outside Recycle Bin if you move them.');
+    }
   }
 
   void _clearSelection() {
     if (_busy) return;
-    setState(() { _selection.clear(); _selecting = false; });
+    setState(() { _selection.clear(); _warnedAllGroups.clear(); _selecting = false; });
   }
 
   void _selectExtras(List<DuplicateGroup> groups) {
@@ -138,9 +142,9 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
     _pause();
     setState(() {
       _selecting = true;
-      final total = groups.fold<int>(0, (count, group) => count + group.files.length - 1);
-      if (_selection.count == total) {
+      if (_selection.extrasSelected(groups)) {
         _selection.clear();
+        _warnedAllGroups.clear();
       } else {
         _selection.selectExtras(groups);
       }
@@ -192,7 +196,12 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
       return;
     }
     final total = plan.fold<int>(0, (n, item) => n + item.targets.length);
-    if (total == 0 || plan.any((item) => item.keepers.isEmpty)) return;
+    if (total == 0) return;
+    final allGroups = plan.where((item) => item.keepers.isEmpty).length;
+    if (allGroups > 0 && widget.onTrashAllCopy == null) {
+      _notify('Moving every copy is unavailable. Leave one copy unselected.');
+      return;
+    }
     setState(() { _busy = true; _moving = 0; _moveTotal = total; _error = null; });
     var movedCount = 0;
     var failed = 0;
@@ -201,10 +210,13 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
       final confirmed = await showDialog<bool>(
         context: context, builder: (dialog) => AlertDialog(
           title: Text('Move $total ${total == 1 ? "copy" : "copies"} to Recycle Bin?'),
-          content: Text('${total == 1 ? plan.first.targets.first.name + "\n\n" : ""}Only the requested copies will be moved. Each target and an unselected independent copy will be verified again. At least one copy in each group must remain. No permanent deletion.'),
+          content: Text(allGroups > 0
+              ? 'Warning: all copies in $allGroups duplicate group(s) are selected. No active copy from those groups will remain. Every file will be checked and moved to Recycle Bin, not permanently erased. Continue?'
+              : '${total == 1 ? plan.first.targets.first.name + "\n\n" : ""}Only the requested copies will be moved. Each target and an unselected independent copy will be verified again. At least one copy in each group must remain. No permanent deletion.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Verify and move')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true),
+              child: Text(allGroups > 0 ? 'Move all selected copies' : 'Verify and move')),
           ],
         ));
       if (!mounted || confirmed != true) return;
@@ -212,7 +224,18 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
       for (final item in plan) {
         // Maintain the actual remaining copies, not the original frozen group.
         var current = item.group;
-        for (final file in item.targets) {
+        final removeAll = item.keepers.isEmpty;
+        if (removeAll && !await _index.verifyAllCopies(current)) {
+          failed += item.targets.length;
+          if (mounted) setState(() => _moving += item.targets.length);
+          continue;
+        }
+        // Archive selected Grid records before Phone copies. The Phone archive
+        // still verifies physical independence, including trashed Grid records.
+        final targets = removeAll
+            ? (item.targets.toList()..sort((a,b) => (b.grid ? 1 : 0).compareTo(a.grid ? 1 : 0)))
+            : item.targets;
+        for (final file in targets) {
           if (!mounted) return;
           if (!current.files.any((f) => f.uri == file.uri)) {
             failed++;
@@ -227,11 +250,13 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
               }
             }
             if (!mounted) return;
-            if (keeper == null) {
+            if (!removeAll && keeper == null) {
               failed++;
             } else {
               needsRefresh = true;
-              final moved = await widget.onTrash(file, keeper, current.digest);
+              final moved = removeAll
+                  ? await widget.onTrashAllCopy!(file, current.digest)
+                  : await widget.onTrash(file, keeper!, current.digest);
               if (moved) {
                 movedCount++;
                 final old = current;
@@ -357,7 +382,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
                       child: ChoiceChip(label: Text(['All','Phone','Phone vs Grid'][i]),
                         selected: _filter == i, onSelected: _busy ? null : (_) {
                           if (_filter == i) return;
-                          setState(() { _filter = i; _selection.clear(); _selecting = false; });
+                          setState(() { _filter = i; _selection.clear(); _warnedAllGroups.clear(); _selecting = false; });
                         })),
                 ])),
               ])),
