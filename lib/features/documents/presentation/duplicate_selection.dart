@@ -1,7 +1,8 @@
 import '../data/duplicate_index.dart';
 
 /// Selection is scoped to a verified group and URI, never the display name.
-/// Keep at least one independent, unselected copy in every group.
+/// Manual selection can include every copy; the screen warns and requires
+/// explicit confirmation. Automatic extra-copy selection always retains one.
 class DuplicateSelection {
   final Set<(String, String)> _selected = {};
   bool get isEmpty => _selected.isEmpty;
@@ -17,8 +18,7 @@ class DuplicateSelection {
   bool toggle(DuplicateGroup group, DuplicateFile file) {
     final key = (group.digest, file.uri);
     if (_selected.remove(key)) return true;
-    if (!group.files.any((f) => f.uri == file.uri) ||
-        keepers(group).length <= 1) return false;
+    if (!group.files.any((f) => f.uri == file.uri)) return false;
     _selected.add(key);
     return true;
   }
@@ -30,8 +30,10 @@ class DuplicateSelection {
   void selectExtras(Iterable<DuplicateGroup> groups) {
     for (final group in groups) {
       final candidates = keepers(group);
-      if (candidates.isEmpty) continue;
-      final keeper = candidates.first;
+      if (group.files.isEmpty) continue;
+      final keeper = candidates.isNotEmpty ? candidates.first :
+          (group.files.toList()..sort((a,b) => (b.grid ? 1 : 0).compareTo(a.grid ? 1 : 0))).first;
+      remove(group, keeper);
       for (final file in group.files) {
         if (file.uri != keeper.uri) {
           _selected.add((group.digest, file.uri));
@@ -43,18 +45,18 @@ class DuplicateSelection {
   void remove(DuplicateGroup group, DuplicateFile file) =>
       _selected.remove((group.digest, file.uri));
 
-  /// After a move or refresh, discard nonexistent selections and ensure the
-  /// remaining rows still have at least one unselected copy.
+  bool allSelected(DuplicateGroup group) =>
+      group.files.isNotEmpty && keepers(group).isEmpty;
+
+  bool extrasSelected(Iterable<DuplicateGroup> groups) => groups.isNotEmpty &&
+      groups.every((g) => keepers(g).length == 1);
+
+  /// After a move or refresh, discard nonexistent selections only.
   void reconcile(Iterable<DuplicateGroup> groups) {
     final valid = <(String, String)>{};
     for (final group in groups) {
       for (final file in group.files) {
         valid.add((group.digest, file.uri));
-      }
-      if (group.files.isNotEmpty && keepers(group).isEmpty) {
-        final ordered = group.files.toList()
-          ..sort((a,b) => (b.grid ? 1 : 0).compareTo(a.grid ? 1 : 0));
-        remove(group, ordered.first);
       }
     }
     _selected.retainAll(valid);
