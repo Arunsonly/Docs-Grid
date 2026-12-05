@@ -259,6 +259,56 @@ class DuplicateIndex {
     }
   }
 
+  /// Explicit all-copy removal has no retained active copy. Verify every
+  /// requested file's current bytes and independent physical identity first.
+  Future<DuplicateStamp?> _verifiedCopy(DuplicateFile file, String digest) async {
+    try {
+      if (!RegExp(r'^[a-f0-9]{64}
+    final remaining = group.files.where((f) => f.id != file.id).toList();
+    if (remaining.length < 2 || remaining.every((f) => f.grid)) {
+      await invalidateGroup(group.digest);
+      return;
+    }
+    final db = await _db();
+    await db.update('duplicate_saved_groups_v1', {
+      'members': jsonEncode(remaining.map((f) => f.toJson()).toList()),
+    }, where: 'digest = ?', whereArgs: [group.digest]);
+  }
+
+  Future<void> invalidateGroup(String digest) async {
+    final db = await _db();
+    await db.delete('duplicate_saved_groups_v1', where: 'digest = ?', whereArgs: [digest]);
+  }
+}
+).hasMatch(digest)) return null;
+      if (file.grid) {
+        final db = await _db();
+        final rows = await db.query('documents', columns: ['id'],
+          where: 'id = ? AND storage_uri = ? AND deleted_at IS NULL',
+          whereArgs: [file.id, file.uri], limit: 1);
+        if (rows.isEmpty) return null;
+      }
+      final stamp = await _probe(file.uri, true);
+      return stamp.digest == digest && stamp.size == file.size &&
+          stamp.identity.isNotEmpty ? stamp : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> verifyCopy(DuplicateFile file, String digest) async =>
+      await _verifiedCopy(file, digest) != null;
+
+  Future<bool> verifyAllCopies(DuplicateGroup group) async {
+    if (group.files.length < 2) return false;
+    final identities = <String>{};
+    for (final file in group.files) {
+      final stamp = await _verifiedCopy(file, group.digest);
+      if (stamp == null || !identities.add(stamp.identity)) return false;
+    }
+    return true;
+  }
+
   Future<void> removeSavedCopy(DuplicateGroup group, DuplicateFile file) async {
     final remaining = group.files.where((f) => f.id != file.id).toList();
     if (remaining.length < 2 || remaining.every((f) => f.grid)) {
