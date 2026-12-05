@@ -2147,7 +2147,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           if (!mounted) return false;
           if (!file.grid) {
             return _trashPhonePdf(file.uri, file.name,
-              duplicateConfirmed: true, expectedDuplicateSha256: digest,
+              duplicateConfirmed: true, deferDuplicateRefresh: true,
+              expectedDuplicateSha256: digest,
               retainedDuplicateUri: keeper.uri, retainedGridId: keeper.grid ? keeper.id : null);
           }
           final doc = await _repository.getById(file.id);
@@ -2157,9 +2158,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             return false;
           }
           if (!mounted) return false;
-          await _trash(doc, duplicateConfirmed: true);
-          await _loadTrashSummary();
+          await _trash(doc, duplicateConfirmed: true, deferDuplicateRefresh: true);
           return true;
+        },
+        onTrashBatchFinished: () async {
+          if (!mounted) return;
+          await _scanPhoneStorage(openBrowser: false);
+          await _loadTrashSummary();
+          await _refreshDashboardSummary();
         },
       ),
     ));
@@ -2302,7 +2308,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<bool> _trashPhonePdf(String uri, String name, {
-    bool duplicateConfirmed = false, String? expectedDuplicateSha256,
+    bool duplicateConfirmed = false, bool deferDuplicateRefresh = false,
+    String? expectedDuplicateSha256,
     String? retainedDuplicateUri, String? retainedGridId,
   }) async {
     final confirmed = duplicateConfirmed || await _confirmMoveToRecycleBin(
@@ -2336,9 +2343,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       } else {
         _message('A matching PDF already exists in Grid. The Phone original was kept.');
       }
-      await _scanPhoneStorage(openBrowser: false);
-      await _loadTrashSummary();
-      await _refreshDashboardSummary();
+      if (!deferDuplicateRefresh) {
+        await _scanPhoneStorage(openBrowser: false);
+        await _loadTrashSummary();
+        await _refreshDashboardSummary();
+      }
       return moved;
     } catch (error) {
       if (mounted) {
@@ -2891,7 +2900,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     await _patchDocument(document.id);
   }
 
-  Future<void> _trash(DocumentRecord document, {bool duplicateConfirmed = false}) async {
+  Future<void> _trash(DocumentRecord document, {
+    bool duplicateConfirmed = false, bool deferDuplicateRefresh = false,
+  }) async {
     final confirmed = duplicateConfirmed ? true : await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -2910,7 +2921,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       _documents.removeWhere((item) => item.id == document.id);
       _selectedIds.remove(document.id);
     });
-    await _refreshDashboardSummary();
+    if (!deferDuplicateRefresh) await _refreshDashboardSummary();
   }
 
   @override
