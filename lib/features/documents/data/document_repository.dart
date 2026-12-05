@@ -18,6 +18,7 @@ import '../../../core/storage/grid_external_index.dart';
 import '../../../core/storage/storage_migration_gate.dart';
 import '../../folders/data/folder_repository.dart';
 import 'phone_trash_origin.dart';
+import 'duplicate_index.dart';
 import '../../reminders/data/reminder_notifications.dart';
 
 class DocumentRecord {
@@ -1487,11 +1488,17 @@ class DocumentRepository {
     required String sourceUri,
     required String displayName,
     required PhoneTrashOrigin origin,
+    String? expectedDuplicateSha256,
+    String? retainedDuplicateUri,
+    String? retainedGridId,
   }) async {
     if (origin.sourceUri != sourceUri ||
         !origin.hasWritableOrigin ||
         !origin.localSourceMatchesRoot()) {
       throw StateError('Cannot preserve the original Phone folder for Restore.');
+    }
+    if ((expectedDuplicateSha256 == null) != (retainedDuplicateUri == null)) {
+      throw ArgumentError('Duplicate removal requires a verified retained copy.');
     }
     // Fail closed if any original directory segment is unsafe.
     origin.relativeFolders;
@@ -1506,6 +1513,10 @@ class DocumentRepository {
         sourceUri: sourceUri,
         destinationPath: staged.path,
       );
+      if (expectedDuplicateSha256 != null &&
+          (await sha256.bind(staged.openRead()).first).toString() != expectedDuplicateSha256) {
+        throw StateError('Duplicate changed before archiving; original kept.');
+      }
       String? archivedDocumentId;
       final imported = await importScannedPdf(
         staged,
@@ -1571,6 +1582,24 @@ class DocumentRepository {
             'Phone and Grid point to the same physical PDF. '
             'The source was kept; an independent archive is in Recycle Bin.',
           );
+        }
+      }
+      // New duplicate-page action has a stricter contract than ordinary
+      // Recycle Bin: verify the retained independent copy and target again
+      // after the archive is committed, before removing the Phone original.
+      if (expectedDuplicateSha256 != null && retainedDuplicateUri != null) {
+        if (retainedGridId != null) {
+          final retained = await db.query('documents', columns: ['id'],
+            where: 'id = ? AND storage_uri = ? AND deleted_at IS NULL',
+            whereArgs: [retainedGridId, retainedDuplicateUri], limit: 1);
+          if (retained.isEmpty) throw StateError('Retained Grid copy is no longer active.');
+        }
+        final sourceStamp = await DuplicateIndex.nativeProbe(sourceUri, true);
+        final keeperStamp = await DuplicateIndex.nativeProbe(retainedDuplicateUri, true);
+        if (sourceStamp.digest != expectedDuplicateSha256 ||
+            keeperStamp.digest != expectedDuplicateSha256 ||
+            sourceStamp.identity == keeperStamp.identity) {
+          throw StateError('Copies changed during archiving; Phone original kept.');
         }
       }
       // The existing Grid document never moves or changes.

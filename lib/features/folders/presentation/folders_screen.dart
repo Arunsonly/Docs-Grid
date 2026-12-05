@@ -10,6 +10,7 @@ import '../../../core/diagnostics/diagnostic_log_store.dart';
 
 import '../../documents/data/document_repository.dart';
 import '../../documents/presentation/document_thumbnail.dart';
+import '../../documents/presentation/selection_pdf_preview.dart';
 import '../../tools/document_tools_service.dart';
 import '../../../core/storage/storage_location_service.dart';
 import '../../../core/storage/folder_preview_cache.dart';
@@ -1985,9 +1986,13 @@ class _FoldersScreenState extends State<FoldersScreen>
     });
   }
 
-  Future<void> _onDocumentTap(DocumentRecord document) async {
-    if (_isSelectingFolders) return;
-    if (_isSelectingDocuments) {
+  Future<void> _onDocumentTap(DocumentRecord document, {
+    bool openPreview = false,
+  }) async {
+    if (_isSelectingFolders || _isReorderingFolders) return;
+    // A preview tap opens through the same verified native chooser as an
+    // ordinary row tap, without modifying the selected document IDs.
+    if (_isSelectingDocuments && !openPreview) {
       _toggleDocumentSelection(document);
       return;
     }
@@ -2061,10 +2066,15 @@ class _FoldersScreenState extends State<FoldersScreen>
           value: selected,
           onChanged: (_) => _toggleDocumentSelection(document),
         );
-    Widget thumbnail() => DocumentThumbnail(
-          documentId: document.id,
-          storagePath: document.storagePath,
-          sizeBytes: document.sizeBytes,
+    Widget thumbnail({bool withCheckbox = false}) => SelectionPdfPreview(
+          selecting: _isSelectingDocuments,
+          onOpen: () => unawaited(_onDocumentTap(document, openPreview: true)),
+          checkbox: withCheckbox ? checkbox() : null,
+          thumbnail: DocumentThumbnail(
+            documentId: document.id,
+            storagePath: document.storagePath,
+            sizeBytes: document.sizeBytes,
+          ),
         );
     return Card(
       key: ValueKey('grid-pdf-${document.id}'),
@@ -2108,7 +2118,7 @@ class _FoldersScreenState extends State<FoldersScreen>
               ),
             )
           : ListTile(
-              leading: _isSelectingDocuments ? checkbox() : thumbnail(),
+              leading: thumbnail(withCheckbox: true),
               title: Text('${document.name}.pdf',
                   maxLines: 2, overflow: TextOverflow.ellipsis),
               subtitle: Text('$dateLabel · ${_size(document.sizeBytes)}',
