@@ -201,7 +201,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
       final confirmed = await showDialog<bool>(
         context: context, builder: (dialog) => AlertDialog(
           title: Text('Move $total ${total == 1 ? "copy" : "copies"} to Recycle Bin?'),
-          content: const Text('Only selected copies will be moved. Each target and an unselected independent copy will be verified again. At least one copy in each group must remain. No permanent deletion.'),
+          content: Text('${total == 1 ? plan.first.targets.first.name + "\n\n" : ""}Only the requested copies will be moved. Each target and an unselected independent copy will be verified again. At least one copy in each group must remain. No permanent deletion.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
             FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Verify and move')),
@@ -214,7 +214,11 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
         var current = item.group;
         for (final file in item.targets) {
           if (!mounted) return;
-          if (!current.files.any((f) => f.uri == file.uri)) { failed++; continue; }
+          if (!current.files.any((f) => f.uri == file.uri)) {
+            failed++;
+            if (mounted) setState(() => _moving++);
+            continue;
+          }
           try {
             DuplicateFile? keeper;
             for (final candidate in item.keepers) {
@@ -258,7 +262,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
       }
       if (mounted) {
         if (failed > 0) {
-          setState(() => _error = '$failed could not be safely verified or moved. Those copies were kept. Refresh before retrying.');
+          setState(() => _error = '$failed could not be safely verified or moved. Review the remaining copies; clear selection and refresh before retrying.');
         }
         _notify('$movedCount moved to Recycle Bin${failed > 0 ? " · $failed not moved" : ""}');
       }
