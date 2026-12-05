@@ -1,6 +1,7 @@
 import 'package:docs_grid/features/documents/data/duplicate_index.dart';
 import 'package:docs_grid/features/documents/presentation/duplicate_files_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:docs_grid/features/documents/presentation/document_thumbnail.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _SavedIndex extends DuplicateIndex {
@@ -13,9 +14,28 @@ class _SavedIndex extends DuplicateIndex {
     path:'Grid Storage',size:150,grid:true);
   static const claim = DuplicateFile(id:'p3',uri:'three',name:'Claim Copy.pdf',
     path:'Internal/Claims',size:150,grid:false);
+  List<DuplicateGroup> groups = [
+    const DuplicateGroup('first',[first,second]),
+    const DuplicateGroup('second',[grid,claim]),
+  ];
+  final checkedPairs = <(String,String)>[];
+  final invalidKeepers = <String>{};
+  @override
+  Future<bool> verifyPair(DuplicateFile target, DuplicateFile keeper, String digest) async {
+    checkedPairs.add((target.uri, keeper.uri));
+    return target.uri != keeper.uri && !invalidKeepers.contains(keeper.uri);
+  }
+  @override
+  Future<void> removeSavedCopy(DuplicateGroup group, DuplicateFile file) async {
+    final remaining = group.files.where((f) => f.uri != file.uri).toList();
+    groups.removeWhere((g) => g.digest == group.digest);
+    if (remaining.length >= 2 && remaining.any((f) => !f.grid)) {
+      groups.add(DuplicateGroup(group.digest,remaining));
+    }
+  }
   @override
   Future<DuplicateScanResult> saved() async => DuplicateScanResult(
-    const [DuplicateGroup('first',[first,second]),DuplicateGroup('second',[grid,claim])],
+    List<DuplicateGroup>.of(groups),
     skipped:0,completed:true,checkedAt:DateTime(2026,12,4));
   @override
   Future<DuplicateScanResult> scan(List<Map<String,Object?>> phoneEntries,{
@@ -52,4 +72,83 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(),isNull);
   });
+  testWidgets('bulk select retains independent Grid and Phone survivors; confirmation once',
+      (tester) async {
+    tester.view.physicalSize = const Size(450,900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final index = _SavedIndex();
+    final moved = <(String,String)>[];
+    final opened = <String>[];
+    var refreshed = 0;
+    await tester.pumpWidget(MaterialApp(home:DuplicateFilesScreen(
+      index:index,phoneEntries:()=>[],indexReady:()=>false,indexEpoch:()=>'',
+      onOpen:(f) async { opened.add(f.uri); },
+      onLocation:(_) async {},onDetails:(_) async {},
+      onTrash:(f,k,d) async { moved.add((f.uri,k.uri)); return true; },
+      onTrashBatchFinished:() async { refreshed++; },
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('Check changes'),findsNothing);
+    expect(find.byTooltip('Refresh'),findsOneWidget);
+    await tester.longPress(find.text('Motor Copy.pdf'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected'),findsOneWidget);
+    final row = find.byKey(const ValueKey('duplicate-copy-two'));
+    final thumb = find.descendant(of:row,matching:find.byType(DocumentThumbnail));
+    expect(thumb,findsOneWidget);
+    await tester.tap(thumb);
+    await tester.pumpAndSettle();
+    expect(opened,['two']);
+    expect(find.text('1 selected'),findsOneWidget);
+    await tester.tap(find.text('Motor.pdf').last);
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected'),findsOneWidget);
+    expect(find.text('Keep at least one copy in every duplicate group.'),findsOneWidget);
+    await tester.tap(find.byTooltip('Select extra copies'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'),findsOneWidget);
+    await tester.tap(find.byTooltip('Move selected to Recycle Bin'));
+    await tester.pumpAndSettle();
+    expect(find.text('Move 2 copies to Recycle Bin?'),findsOneWidget);
+    await tester.tap(find.text('Verify and move'));
+    await tester.pumpAndSettle();
+    expect(moved,unorderedEquals([('two','one'),('three','grid')]));
+    expect(refreshed,1);
+    expect(index.groups,isEmpty);
+    expect(find.text('No verified duplicate groups in this view.'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('stale survivor blocks target removal and partial failure stays selected',
+      (tester) async {
+    tester.view.physicalSize = const Size(450,900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final index = _SavedIndex()..invalidKeepers.add('one');
+    final moved = <String>[];
+    await tester.pumpWidget(MaterialApp(home:DuplicateFilesScreen(
+      index:index,phoneEntries:()=>[],indexReady:()=>false,indexEpoch:()=>'',
+      onOpen:(_) async {},onLocation:(_) async {},onDetails:(_) async {},
+      onTrash:(f,k,d) async { moved.add(f.uri); return true; },
+    )));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Motor Copy.pdf'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Select extra copies'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Move selected to Recycle Bin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Verify and move'));
+    await tester.pumpAndSettle();
+    expect(moved,['three']);
+    expect(find.text('1 selected'),findsOneWidget);
+    expect(find.text('Motor Copy.pdf'),findsOneWidget);
+    expect(index.groups.single.digest,'first');
+    expect(find.textContaining('1 could not be safely verified'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
 }
