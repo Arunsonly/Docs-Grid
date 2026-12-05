@@ -10,6 +10,7 @@ import '../../../core/diagnostics/diagnostic_log_store.dart';
 
 import '../../documents/data/document_repository.dart';
 import '../../documents/presentation/document_thumbnail.dart';
+import '../../documents/presentation/selection_pdf_preview.dart';
 import '../../tools/document_tools_service.dart';
 import '../../../core/storage/storage_location_service.dart';
 import '../../../core/storage/folder_preview_cache.dart';
@@ -1991,6 +1992,11 @@ class _FoldersScreenState extends State<FoldersScreen>
       _toggleDocumentSelection(document);
       return;
     }
+    await _openGridPdf(document);
+  }
+
+  Future<void> _openGridPdf(DocumentRecord document) async {
+    if (_isSelectingFolders || _isReorderingFolders) return;
     try {
       await StorageLocationService.instance.openPdf(
         document.storagePath, gridPdf: true,
@@ -2061,10 +2067,15 @@ class _FoldersScreenState extends State<FoldersScreen>
           value: selected,
           onChanged: (_) => _toggleDocumentSelection(document),
         );
-    Widget thumbnail() => DocumentThumbnail(
-          documentId: document.id,
-          storagePath: document.storagePath,
-          sizeBytes: document.sizeBytes,
+    Widget thumbnail({bool withCheckbox = false}) => SelectionPdfPreview(
+          selecting: _isSelectingDocuments,
+          onOpen: () => unawaited(_openGridPdf(document)),
+          checkbox: withCheckbox ? checkbox() : null,
+          thumbnail: DocumentThumbnail(
+            documentId: document.id,
+            storagePath: document.storagePath,
+            sizeBytes: document.sizeBytes,
+          ),
         );
     return Card(
       key: ValueKey('grid-pdf-${document.id}'),
@@ -2108,7 +2119,7 @@ class _FoldersScreenState extends State<FoldersScreen>
               ),
             )
           : ListTile(
-              leading: _isSelectingDocuments ? checkbox() : thumbnail(),
+              leading: thumbnail(withCheckbox: true),
               title: Text('${document.name}.pdf',
                   maxLines: 2, overflow: TextOverflow.ellipsis),
               subtitle: Text('$dateLabel · ${_size(document.sizeBytes)}',
