@@ -1986,17 +1986,16 @@ class _FoldersScreenState extends State<FoldersScreen>
     });
   }
 
-  Future<void> _onDocumentTap(DocumentRecord document) async {
-    if (_isSelectingFolders) return;
-    if (_isSelectingDocuments) {
+  Future<void> _onDocumentTap(DocumentRecord document, {
+    bool openPreview = false,
+  }) async {
+    if (_isSelectingFolders || _isReorderingFolders) return;
+    // A preview tap opens through the same verified native chooser as an
+    // ordinary row tap, without modifying the selected document IDs.
+    if (_isSelectingDocuments && !openPreview) {
       _toggleDocumentSelection(document);
       return;
     }
-    await _openGridPdf(document);
-  }
-
-  Future<void> _openGridPdf(DocumentRecord document) async {
-    if (_isSelectingFolders || _isReorderingFolders) return;
     try {
       await StorageLocationService.instance.openPdf(
         document.storagePath, gridPdf: true,
@@ -2069,7 +2068,7 @@ class _FoldersScreenState extends State<FoldersScreen>
         );
     Widget thumbnail({bool withCheckbox = false}) => SelectionPdfPreview(
           selecting: _isSelectingDocuments,
-          onOpen: () => unawaited(_openGridPdf(document)),
+          onOpen: () => unawaited(_onDocumentTap(document, openPreview: true)),
           checkbox: withCheckbox ? checkbox() : null,
           thumbnail: DocumentThumbnail(
             documentId: document.id,
