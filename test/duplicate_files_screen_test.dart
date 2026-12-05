@@ -20,6 +20,9 @@ class _SavedIndex extends DuplicateIndex {
   ];
   final checkedPairs = <(String,String)>[];
   final invalidKeepers = <String>{};
+  bool allCopiesValid = true;
+  @override
+  Future<bool> verifyAllCopies(DuplicateGroup group) async => allCopiesValid;
   @override
   Future<bool> verifyPair(DuplicateFile target, DuplicateFile keeper, String digest) async {
     checkedPairs.add((target.uri, keeper.uri));
@@ -104,8 +107,12 @@ void main() {
     expect(find.text('1 selected'),findsOneWidget);
     await tester.tap(find.text('Motor.pdf').last);
     await tester.pumpAndSettle();
+    expect(find.text('2 selected'),findsOneWidget);
+    expect(find.textContaining('All copies selected.'),findsOneWidget);
+    // Manually unselect the first copy again, then exercise the normal extras flow.
+    await tester.tap(find.text('Motor.pdf').last);
+    await tester.pumpAndSettle();
     expect(find.text('1 selected'),findsOneWidget);
-    expect(find.text('Keep at least one copy in every duplicate group.'),findsOneWidget);
     await tester.tap(find.byTooltip('Select extra copies'));
     await tester.pumpAndSettle();
     expect(find.text('2 selected'),findsOneWidget);
@@ -148,6 +155,74 @@ void main() {
     expect(find.text('Motor Copy.pdf'),findsOneWidget);
     expect(index.groups.single.digest,'first');
     expect(find.textContaining('1 could not be safely verified'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('full-group manual selection warns and moves both only after explicit confirmation',
+      (tester) async {
+    tester.view.physicalSize = const Size(450,900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final index = _SavedIndex();
+    final moved = <String>[];
+    await tester.pumpWidget(MaterialApp(home:DuplicateFilesScreen(
+      index:index,phoneEntries:()=>[],indexReady:()=>false,indexEpoch:()=>'',
+      onOpen:(_) async {},onLocation:(_) async {},onDetails:(_) async {},
+      onTrash:(_,__,___) async => throw StateError('Unexpected keeper move'),
+      onTrashAllCopy:(f,d) async { moved.add(f.uri); return true; },
+    )));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Motor Copy.pdf'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Motor.pdf').last);
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'),findsOneWidget);
+    expect(find.textContaining('All copies selected.'),findsOneWidget);
+    expect(moved,isEmpty);
+    await tester.tap(find.byTooltip('Move selected to Recycle Bin'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No active copy'),findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(moved,isEmpty);
+    expect(find.text('2 selected'),findsOneWidget);
+    await tester.tap(find.byTooltip('Move selected to Recycle Bin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move all selected copies'));
+    await tester.pumpAndSettle();
+    expect(moved,unorderedEquals(['one','two']));
+    expect(index.groups.single.digest,'second');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('full-group action refuses every move when verification fails',
+      (tester) async {
+    tester.view.physicalSize = const Size(450,900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final index = _SavedIndex()..allCopiesValid = false;
+    var moved = 0;
+    await tester.pumpWidget(MaterialApp(home:DuplicateFilesScreen(
+      index:index,phoneEntries:()=>[],indexReady:()=>false,indexEpoch:()=>'',
+      onOpen:(_) async {},onLocation:(_) async {},onDetails:(_) async {},
+      onTrash:(_,__,___) async => false,
+      onTrashAllCopy:(f,d) async { moved++; return true; },
+    )));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Motor Copy.pdf'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Motor.pdf').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Move selected to Recycle Bin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move all selected copies'));
+    await tester.pumpAndSettle();
+    expect(moved,0);
+    expect(find.text('2 selected'),findsOneWidget);
+    expect(find.textContaining('2 could not be safely verified'),findsOneWidget);
+    expect(index.groups.length,2);
     await tester.pumpWidget(const SizedBox());
   });
 
