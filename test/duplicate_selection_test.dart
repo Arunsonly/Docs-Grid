@@ -8,17 +8,17 @@ DuplicateFile pdf(String uri, {bool grid = false}) => DuplicateFile(
 );
 
 void main() {
-  test('selection cannot select the last unselected copy even with same names', () {
+  test('manual selection permits all copies even with same names', () {
     final a = pdf('a'), b = pdf('b'), c = pdf('c');
     final group = DuplicateGroup('digest', [a,b,c]);
     final s = DuplicateSelection();
     expect(s.toggle(group,a), isTrue);
     expect(s.toggle(group,b), isTrue);
-    expect(s.toggle(group,c), isFalse);
-    expect(s.targets(group), [a,b]);
-    expect(s.keepers(group), [c]);
-    expect(s.toggle(group,b), isTrue);
     expect(s.toggle(group,c), isTrue);
+    expect(s.targets(group), [a,b,c]);
+    expect(s.allSelected(group), isTrue);
+    expect(s.toggle(group,b), isTrue);
+    expect(s.allSelected(group), isFalse);
     expect(s.keepers(group), [b]);
   });
 
@@ -34,6 +34,12 @@ void main() {
     s.selectExtras([group]);
     expect(s.targets(group),[g,b]);
     expect(s.keepers(group),[a]);
+    s.toggle(group,a);
+    expect(s.allSelected(group),isTrue);
+    expect(s.extrasSelected([group]),isFalse);
+    s.selectExtras([group]);
+    expect(s.keepers(group),[g]);
+    expect(s.extrasSelected([group]),isTrue);
   });
 
   test('separate groups and partial success keep only live selected copies', () {
