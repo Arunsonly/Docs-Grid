@@ -100,4 +100,21 @@ void main() {
     expect(result.groups.single.crossStorage,isFalse);
     expect(result.groups.single.files,hasLength(2));
   });
+  test('explicit all-copy verification requires matching bytes and independent identities', () async {
+    final result = await index.scan([phone('phone-a'),phone('phone-b')],
+      cancelled:()=>false,yieldDelay:Duration.zero);
+    final group = result.groups.single;
+    expect(await index.verifyAllCopies(group),isTrue);
+    final target = group.files.firstWhere((f)=>f.uri=='phone-a');
+    expect(await index.verifyCopy(target,digest),isTrue);
+    stamps['phone-a'] = stamp('g');
+    expect(await index.verifyAllCopies(group),isFalse);
+    stamps['phone-a'] = stamp('a',hash:otherDigest);
+    expect(await index.verifyCopy(target,digest),isFalse);
+    expect(await index.verifyAllCopies(group),isFalse);
+    stamps['phone-a'] = stamp('a');
+    await db.update('documents',{'deleted_at':'yes'},where:'id = ?',whereArgs:['g']);
+    expect(await index.verifyAllCopies(group),isFalse);
+  });
+
 }
