@@ -13,6 +13,8 @@ import '../data/home_organization_repository.dart';
 import 'home_organization_card.dart';
 import 'home_customisation_screen.dart';
 import 'upcoming_expiry_card.dart';
+import 'quick_access_card.dart';
+import '../data/quick_access_repository.dart';
 import 'document_profile_screen.dart';
 import 'organization_browser_screen.dart';
 import '../data/duplicate_index.dart';
@@ -2205,38 +2207,68 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
+  Future<void> _organizationAction(String id, String action) async {
+    final document = await _repository.getById(id);
+    if (!mounted || document == null) return;
+    if (action == 'reminder') {
+      await _addReminder(document);
+    } else {
+      await _handleRecentAction(document, action);
+    }
+  }
+
+  Future<void> _organizationBulkAction(List<String> ids, String action) async {
+    final documents = <DocumentRecord>[];
+    for (final id in ids) {
+      final document = await _repository.getById(id);
+      if (document != null) documents.add(document);
+    }
+    if (!mounted || documents.isEmpty) return;
+    if (action == 'share') {
+      await _bulkShareDocuments(documents);
+    } else if (action == 'move') {
+      await _bulkMoveDocuments(documents);
+    } else if (action == 'copy') {
+      await _bulkCopyDocuments(documents);
+    } else if (action == 'trash') {
+      await _bulkDeleteDocuments(documents);
+    }
+  }
+
+  Future<void> _openQuickPin(QuickPin pin) async {
+    if (pin.kind == PinKind.folder) {
+      final path = await QuickAccessRepository().folderPath(pin.id);
+      if (!mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
+        Scaffold(appBar: AppBar(title: const Text('Grid')),
+          body: FoldersScreen(initialPath: path))));
+      return;
+    }
+    final section = switch (pin.kind) {
+      PinKind.folder => throw StateError('Invalid collection shortcut'),
+      PinKind.category => OrganizationSection.categories,
+      PinKind.tag => OrganizationSection.tags,
+      PinKind.collection => OrganizationSection.collections,
+    };
+    final repository = HomeOrganizationRepository();
+    final groups = await repository.groups(section);
+    if (!mounted) return;
+    final selected = groups.where((g) => g.id == pin.id);
+    if (selected.isEmpty) throw StateError('Shortcut unavailable');
+    await OrganizationBrowserScreen.openGroup(context, section: section,
+      group: selected.first, repository: repository,
+      onOpen: _openOrganizationDocument, onAction: _organizationAction,
+      onBulkAction: _organizationBulkAction);
+  }
+
   Future<void> _browseOrganization(OrganizationSection section) async {
     if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => OrganizationBrowserScreen(
         section: section, onManage: _openOrganizationManager,
         onOpen: _openOrganizationDocument,
-        onAction: (id, action) async {
-          final document = await _repository.getById(id);
-          if (!mounted || document == null) return;
-          if (action == 'reminder') {
-            await _addReminder(document);
-          } else {
-            await _handleRecentAction(document, action);
-          }
-        },
-        onBulkAction: (ids, action) async {
-          final documents = <DocumentRecord>[];
-          for (final id in ids) {
-            final document = await _repository.getById(id);
-            if (document != null) documents.add(document);
-          }
-          if (!mounted || documents.isEmpty) return;
-          if (action == 'share') {
-            await _bulkShareDocuments(documents);
-          } else if (action == 'move') {
-            await _bulkMoveDocuments(documents);
-          } else if (action == 'copy') {
-            await _bulkCopyDocuments(documents);
-          } else if (action == 'trash') {
-            await _bulkDeleteDocuments(documents);
-          }
-        },
+        onAction: _organizationAction,
+        onBulkAction: _organizationBulkAction,
       ),
     ));
   }
@@ -3263,6 +3295,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               ),
             ),
           ),
+        if (_isStartupHome && _search.text.trim().isEmpty &&
+            HomeSections.enabled.value.contains('quick_access'))
+          QuickAccessCard(onOpen: _openQuickPin),
         if (!widget.favoritesOnly && !widget.recentOnly &&
             _search.text.trim().isEmpty)
           Padding(

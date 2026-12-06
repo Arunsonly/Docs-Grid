@@ -1,5 +1,6 @@
 import '../../documents/presentation/pdf_details_dialog.dart';
 import '../../documents/presentation/document_profile_screen.dart';
+import '../../documents/data/quick_access_repository.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -30,6 +31,7 @@ class FoldersScreen extends StatefulWidget {
     this.onOpenSettings,
     this.active = true,
     this.onBackAtRoot,
+    this.initialPath = const [],
     this.loadTimeout = const Duration(seconds: 20),
   });
 
@@ -40,6 +42,7 @@ class FoldersScreen extends StatefulWidget {
   final VoidCallback? onOpenSettings;
   final bool active;
   final VoidCallback? onBackAtRoot;
+  final List<Folder> initialPath;
   /// A blocked SQLite/provider read must never leave Grid spinning forever.
   /// Widget tests can shorten this without changing production timing.
   final Duration loadTimeout;
@@ -135,6 +138,11 @@ class _FoldersScreenState extends State<FoldersScreen>
     WidgetsBinding.instance.addObserver(this);
     _gridChangesSubscription =
         PortableSnapshotEvents.gridPreviewChanges.listen(_onGridFolderChange);
+    if (widget.initialPath.isNotEmpty) {
+      _ancestors.addAll(widget.initialPath);
+      _currentFolderId = _ancestors.last.id;
+      _currentTitle = _ancestors.last.name;
+    }
     _load();
     unawaited(_restoreSortPreference());
     unawaited(_restoreViewPreference());
@@ -1829,11 +1837,17 @@ class _FoldersScreenState extends State<FoldersScreen>
   Widget _folderActions(Folder folder) => PopupMenuButton<String>(
         tooltip: 'Folder actions',
         onSelected: (value) {
+          if (value == 'pin') {
+            QuickAccessRepository().pin(QuickPin(PinKind.folder, folder.id)).then((_) {
+              _message('Pinned to Quick Access');
+            }).catchError((Object error) { _message('Could not pin: $error'); });
+          }
           if (value == 'rename') _renameFolder(folder);
           if (value == 'move') _moveFolders([folder]);
           if (value == 'delete') _deleteFolder(folder);
         },
         itemBuilder: (_) => const [
+          PopupMenuItem(value: 'pin', child: Text('Pin to Quick Access')),
           PopupMenuItem(value: 'rename', child: Text('Rename')),
           PopupMenuItem(value: 'move', child: Text('Move')),
           PopupMenuItem(value: 'delete', child: Text('Delete')),

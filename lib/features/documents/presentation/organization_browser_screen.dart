@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../data/home_organization_repository.dart';
+import '../data/quick_access_repository.dart';
 import 'document_thumbnail.dart';
 import 'pdf_details_dialog.dart';
 
@@ -17,6 +18,16 @@ class OrganizationBrowserScreen extends StatefulWidget {
   final OrganizationAction onAction;
   final OrganizationBulkAction onBulkAction;
   final HomeOrganizationRepository? repository;
+
+  static Future<void> openGroup(BuildContext context, {
+    required OrganizationSection section, required OrganizationGroup group,
+    required HomeOrganizationRepository repository,
+    required Future<void> Function(String) onOpen,
+    required OrganizationAction onAction,
+    required OrganizationBulkAction onBulkAction,
+  }) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
+    _OrganizationResults(section: section, group: group, repository: repository,
+        onOpen: onOpen, onAction: onAction, onBulkAction: onBulkAction)));
 
   @override
   State<OrganizationBrowserScreen> createState() => _OrganizationBrowserScreenState();
@@ -56,6 +67,30 @@ class _OrganizationBrowserScreenState extends State<OrganizationBrowserScreen> {
       ),
     ));
     if (mounted) await _load();
+  }
+
+  Future<void> _pin(OrganizationGroup group) async {
+    if (group.id.isEmpty) return;
+    final kind = switch (widget.section) {
+      OrganizationSection.categories => PinKind.category,
+      OrganizationSection.tags => PinKind.tag,
+      OrganizationSection.collections => PinKind.collection,
+    };
+    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('Pin to Quick Access'),
+      content: Text(group.name),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Pin')),
+      ],
+    ));
+    if (confirmed != true || !mounted) return;
+    try {
+      await QuickAccessRepository().pin(QuickPin(kind, group.id));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pinned to Quick Access')));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+    }
   }
 
   Future<void> _manage() async {
@@ -111,12 +146,15 @@ class _OrganizationBrowserScreenState extends State<OrganizationBrowserScreen> {
         key: ValueKey('organization-folder-${group.id}'),
         leading: Icon(icon, color: Theme.of(context).colorScheme.primary),
         title: Text(group.name), subtitle: Text(subtitle),
-        trailing: const Icon(Icons.chevron_right), onTap: () => _open(group),
+        trailing: group.id.isEmpty ? const Icon(Icons.chevron_right)
+            : IconButton(tooltip: 'Pin to Quick Access', icon: const Icon(Icons.push_pin_outlined), onPressed: () => _pin(group)),
+        onTap: () => _open(group), onLongPress: group.id.isEmpty ? null : () => _pin(group),
       ));
     }
     return Card(clipBehavior: Clip.antiAlias, child: InkWell(
       key: ValueKey('organization-folder-${group.id}'),
       onTap: () => _open(group),
+      onLongPress: group.id.isEmpty ? null : () => _pin(group),
       child: Padding(padding: const EdgeInsets.all(8),
         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
           Icon(icon, size: 36, color: Theme.of(context).colorScheme.primary),

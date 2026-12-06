@@ -21,6 +21,7 @@ import '../../core/storage/storage_migration_gate.dart';
 import '../../core/storage/portable_snapshot_events.dart';
 import '../documents/data/document_repository.dart';
 import '../documents/data/document_profile_repository.dart';
+import '../documents/data/quick_access_repository.dart';
 import '../documents/data/smart_collection_selection.dart';
 import '../documents/data/phone_portable_state.dart';
 import '../folders/data/folder_repository.dart';
@@ -2462,24 +2463,33 @@ Future<int?> _restoreBackupLocked(
         );
         final existingCollectionIds = existingCollections
             .map((row) => row['id'] as String).toSet();
-        final existingCollectionNames = existingCollections
-            .map((row) => (row['name'] as String).toLowerCase()).toSet();
+        final existingCollectionNames = {
+          for (final row in existingCollections)
+            (row['name'] as String).toLowerCase(): row['id'] as String,
+        };
+        final collectionIdMap = <String, String>{};
         for (final row in rowsByTable['smart_collections']!) {
           final name = row['name'] as String;
-          if (existingCollectionNames.contains(name.toLowerCase())) continue;
           final oldId = row['id'] as String;
+          if (existingCollectionNames.containsKey(name.toLowerCase())) {
+            collectionIdMap[oldId] = existingCollectionNames[name.toLowerCase()]!;
+            continue;
+          }
           final copy = SmartCollectionSelection.remap(row, documentIds: documentIdMap,
             categoryIds: categoryIdMap, tagIds: tagIdMap)
             ..['id'] = existingCollectionIds.contains(oldId) ? _uuid.v4() : oldId;
           queueInsert('smart_collections', copy);
           existingCollectionIds.add(copy['id'] as String);
-          existingCollectionNames.add(name.toLowerCase());
+          existingCollectionNames[name.toLowerCase()] = copy['id'] as String;
+          collectionIdMap[oldId] = copy['id'] as String;
           if (pending >= 500) await flushBatch();
         }
         // Preferences are additive: never overwrite settings already configured
         // on this device when importing a backup from another installation.
         for (final row in rowsByTable['settings']!) {
-          queueInsert('settings', row, conflictAlgorithm: ConflictAlgorithm.ignore);
+          queueInsert('settings', QuickAccessRepository.remapSetting(row,
+            folders: folderIdMap, categories: categoryIdMap, tags: tagIdMap,
+            collections: collectionIdMap), conflictAlgorithm: ConflictAlgorithm.ignore);
           if (pending >= 500) await flushBatch();
         }
         await flushBatch();
@@ -3525,25 +3535,35 @@ Future<int?> _restoreBackupLocked(
           ...row, 'document_id': documentId,
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
       }
-      final existingCollectionNames = (await txn.query(
-        'smart_collections', columns: ['name'],
-      )).map((row) => (row['name'] as String).toLowerCase()).toSet();
+      final existingCollectionNames = {
+        for (final row in await txn.query('smart_collections', columns: ['id', 'name']))
+          (row['name'] as String).toLowerCase(): row['id'] as String,
+      };
+      final collectionIdMap = <String, String>{};
       final existingCollectionIds = (await txn.query(
         'smart_collections', columns: ['id'],
       )).map((row) => row['id'] as String).toSet();
       for (final row in rowsByTable['smart_collections']!) {
         final name = row['name'] as String;
-        if (existingCollectionNames.contains(name.toLowerCase())) continue;
         final id = row['id'] as String;
+        if (existingCollectionNames.containsKey(name.toLowerCase())) {
+          collectionIdMap[id] = existingCollectionNames[name.toLowerCase()]!;
+          continue;
+        }
+        final mappedId = existingCollectionIds.contains(id) ? _uuid.v4() : id;
         await txn.insert('smart_collections', {
           ...SmartCollectionSelection.remap(row, documentIds: documentIdMap,
             categoryIds: categoryIdMap, tagIds: tagIdMap),
-          'id': existingCollectionIds.contains(id) ? _uuid.v4() : id,
+          'id': mappedId,
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
-        existingCollectionNames.add(name.toLowerCase());
+        existingCollectionIds.add(mappedId);
+        existingCollectionNames[name.toLowerCase()] = mappedId;
+        collectionIdMap[id] = mappedId;
       }
       for (final row in rowsByTable['settings']!) {
-        await txn.insert('settings', row, conflictAlgorithm: ConflictAlgorithm.ignore);
+        await txn.insert('settings', QuickAccessRepository.remapSetting(row,
+            folders: folderIdMap, categories: categoryIdMap, tags: tagIdMap,
+            collections: collectionIdMap), conflictAlgorithm: ConflictAlgorithm.ignore);
       }
       await DocumentDefaults.seed(txn);
     });
