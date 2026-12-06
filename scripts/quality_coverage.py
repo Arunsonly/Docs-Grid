@@ -46,6 +46,8 @@ REQUIRED_TESTS = (
     "scripts/physical_android_resources.py",
     "scripts/test_quality_physical_resources.py",
     "scripts/physical_dart_heap.dart",
+    "scripts/physical_device_acceptance.py",
+    "scripts/test_quality_physical_device.py",
 )
 
 def coverage(text):
