@@ -177,6 +177,7 @@ def main():
     add("Physical fingerprint and Face ID", "NOT_TESTED", "Executable physical_device_acceptance.py; dedicated authorized devices and operator required")
     add("Signed iOS physical upgrade", "NOT_TESTED", "Executable signed IPA in-place upgrade and fixture backup verification; provisioning and iPhone required")
     add("Physical Dart post-GC retained heap", "NOT_TESTED", "Executable physical_dart_heap.dart; physical profile build and 30-minute workload required")
+    add("Physical iOS native allocations/leaks/energy", "NOT_TESTED", "Executable xctrace capture with real device/build verification; review actual instrument data separately")
     add("Strict physical device evidence gate", "NOT_TESTED", "Run quality_device_evidence.py after actual hardware tests; never substitute hosted evidence")
     add("Tracked Dart heap object leaks", both(suites,"PARTIAL"), "Flutter leak tracker on repeated major-feature lifecycle; native and whole-app physical retained heap are separate")
     if resources.get("error"):

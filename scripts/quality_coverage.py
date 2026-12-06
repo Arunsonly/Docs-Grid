@@ -50,6 +50,8 @@ REQUIRED_TESTS = (
     "scripts/test_quality_physical_device.py",
     "scripts/quality_device_evidence.py",
     "scripts/test_quality_device_evidence.py",
+    "scripts/physical_ios_instruments.py",
+    "scripts/test_quality_ios_instruments.py",
 )
 
 def coverage(text):
