@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/storage/portable_snapshot_events.dart';
 import 'reminder_notifications.dart';
+import '../../history/data/history_repository.dart';
 
 class ReminderRecord {
   const ReminderRecord({
@@ -165,6 +166,8 @@ class ReminderRepository {
       'created_at': now,
       'updated_at': now,
     });
+    await ActivityLog.record(_database, 'reminder_created',
+        name: cleanTitle, details: {'reminder_id': id, 'remind_at_utc': when});
     _refreshPortableSnapshot();
     try {
       if (requestPermission &&
@@ -207,7 +210,7 @@ class ReminderRepository {
     await _ensureDocumentIsActive(existing.first['document_id'] as String?);
     final when = remindAt.toUtc().toIso8601String();
     final cleanNote = note?.trim();
-    await db.update('reminders', {
+    final updated = await db.update('reminders', {
       'title': cleanTitle,
       'note': cleanNote == null || cleanNote.isEmpty ? null : cleanNote,
       'remind_at_utc': when,
@@ -218,6 +221,10 @@ class ReminderRepository {
       'completed_at': null,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
     }, where: 'id = ?', whereArgs: [id]);
+    if (updated > 0) {
+      await ActivityLog.record(_database, 'reminder_updated',
+          name: cleanTitle, details: {'reminder_id': id, 'remind_at_utc': when});
+    }
     _refreshPortableSnapshot();
     try {
       await ReminderNotifications.instance.cancel(id);
@@ -235,13 +242,18 @@ class ReminderRepository {
     await _ensureDocumentIsActive(reminder.documentId);
     final when = DateTime.now().add(duration);
     final db = await _database.database;
-    await db.update('reminders', {
+    final updated = await db.update('reminders', {
       'next_fire_at_utc': when.toUtc().toIso8601String(),
       'status': 'scheduled',
       'enabled': 1,
       'snoozed_until': when.toUtc().toIso8601String(),
       'updated_at': DateTime.now().toUtc().toIso8601String(),
     }, where: 'id = ?', whereArgs: [reminder.id]);
+    if (updated > 0) {
+      await ActivityLog.record(_database, 'reminder_snoozed',
+          name: reminder.title, details: {'reminder_id': reminder.id,
+            'snoozed_until': when.toUtc().toIso8601String()});
+    }
     _refreshPortableSnapshot();
     try {
       // A one-time reminder must not still alert at its original time.
@@ -267,10 +279,15 @@ class ReminderRepository {
   Future<void> setEnabled(ReminderRecord reminder, bool enabled) async {
     if (enabled) await _ensureDocumentIsActive(reminder.documentId);
     final db = await _database.database;
-    await db.update('reminders', {
+    final updated = await db.update('reminders', {
       'enabled': enabled ? 1 : 0,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
     }, where: 'id = ?', whereArgs: [reminder.id]);
+    if (updated > 0) {
+      await ActivityLog.record(_database,
+          enabled ? 'reminder_enabled' : 'reminder_disabled',
+          name: reminder.title, details: {'reminder_id': reminder.id});
+    }
     _refreshPortableSnapshot();
     try {
       if (enabled) {
@@ -283,9 +300,26 @@ class ReminderRepository {
     }
   }
 
+  Future<String> _activityTitle(String id) async {
+    try {
+      final db = await _database.database;
+      final rows = await db.query('reminders', columns: ['title'],
+          where: 'id = ?', whereArgs: [id], limit: 1);
+      if (rows.isNotEmpty) return rows.first['title'] as String;
+    } catch (_) {
+      // Lookup is only for history; do not prevent the actual action.
+    }
+    return 'Reminder';
+  }
+
   Future<void> delete(String id) async {
     final db = await _database.database;
-    await db.delete('reminders', where: 'id = ?', whereArgs: [id]);
+    final title = await _activityTitle(id);
+    final deleted = await db.delete('reminders', where: 'id = ?', whereArgs: [id]);
+    if (deleted > 0) {
+      await ActivityLog.record(_database, 'reminder_deleted',
+          name: title, details: {'reminder_id': id});
+    }
     _refreshPortableSnapshot();
     try { await ReminderNotifications.instance.cancel(id); } catch (_) {}
   }
@@ -293,9 +327,14 @@ class ReminderRepository {
   Future<void> complete(String id) async {
     final db = await _database.database;
     final now = DateTime.now().toUtc().toIso8601String();
-    await db.update('reminders', {
+    final title = await _activityTitle(id);
+    final updated = await db.update('reminders', {
       'status': 'completed', 'completed_at': now, 'enabled': 0, 'updated_at': now,
     }, where: 'id = ?', whereArgs: [id]);
+    if (updated > 0) {
+      await ActivityLog.record(_database, 'reminder_completed',
+          name: title, details: {'reminder_id': id});
+    }
     _refreshPortableSnapshot();
     try { await ReminderNotifications.instance.cancel(id); } catch (_) {}
   }

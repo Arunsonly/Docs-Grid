@@ -24,6 +24,7 @@ import '../documents/data/smart_collection_selection.dart';
 import '../documents/data/phone_portable_state.dart';
 import '../folders/data/folder_repository.dart';
 import '../reminders/data/reminder_notifications.dart';
+import '../history/data/history_repository.dart';
 import 'backup_archive_limits.dart';
 import 'pdf_share_staging.dart';
 import 'backup_chain.dart';
@@ -479,9 +480,12 @@ class DocumentToolsService {
       }
       final bytes = await file.length();
       await file.delete();
+      await ActivityLog.record(_database, 'backup_deleted', name: seriesId);
       return bytes;
     }
-    return BackupChain.deleteSeries(root, seriesId);
+    final bytes = await BackupChain.deleteSeries(root, seriesId);
+    await ActivityLog.record(_database, 'backup_deleted', name: seriesId);
+    return bytes;
   });
 
   /// A restore creates its own private rescue checkpoint under the already
@@ -825,6 +829,11 @@ class DocumentToolsService {
         await _pruneBackupArchives(
           backups, keep: 14, newestPath: output.path,
         );
+      }
+      if (!rescueCheckpoint) {
+        await ActivityLog.record(_database,
+            includePdfs ? 'full_backup_created' : 'database_backup_created',
+            name: p.basename(output.path));
       }
       return output;
     } catch (_) {
@@ -1554,11 +1563,17 @@ class DocumentToolsService {
         temporaryFull = await BackupChain.compose(
             zipFile, await getTemporaryDirectory());
       }
-      return await _restoreBackupLocked(
+      final restored = await _restoreBackupLocked(
         temporaryFull ?? zipFile,
         confirm: confirm, mode: mode, selection: selection,
         confirmPlan: confirmPlan, onProgress: onProgress,
       );
+      if (restored != null) {
+        await ActivityLog.record(_database, 'backup_restored',
+            name: p.basename(zipFile.path),
+            details: {'mode': mode.name, 'pdfs_restored': restored});
+      }
+      return restored;
     } finally {
       if (temporaryFull != null) {
         try { await temporaryFull.parent.delete(recursive: true); } catch (_) {}
@@ -3067,7 +3082,11 @@ Future<int?> _restoreBackupLocked(
     Map<String, String>? sourceLocations,
   }) => _withRecoveryLock(() =>
       _restoreLatestPortableMetadataSnapshotLocked(
-          onProgress: onProgress, sourceLocations: sourceLocations));
+          onProgress: onProgress, sourceLocations: sourceLocations).then((result) async {
+        await ActivityLog.record(_database, 'metadata_snapshot_restored',
+            name: 'Recovery snapshot', details: result);
+        return result;
+      }));
 
   Future<Map<String, int>> _restoreLatestPortableMetadataSnapshotLocked({
     void Function(int completed, int total)? onProgress,

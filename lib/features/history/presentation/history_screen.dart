@@ -70,11 +70,33 @@ class _HistoryScreenState extends State<HistoryScreen> {
       case 'tag_deleted': return 'Tag deleted';
       case 'tags_changed': return 'PDF tags changed';
       case 'storage_migrated': return 'PDF storage migrated';
+      case 'restored_to_phone': return 'Restored to Phone';
+      case 'folder_tree_restored': return 'Folder restored';
+      case 'folder_trash_pdf_permanently_deleted': return 'PDF permanently deleted';
+      case 'folder_tree_permanently_deleted': return 'Folder permanently deleted';
+      case 'relinked': return 'PDF relinked';
+      case 'relinked_after_reinstall': return 'PDF relinked after reinstall';
+      case 'recovered_after_reinstall': return 'PDF recovered after reinstall';
+      case 'reminder_created': return 'Reminder created';
+      case 'reminder_updated': return 'Reminder updated';
+      case 'reminder_snoozed': return 'Reminder snoozed';
+      case 'reminder_enabled': return 'Reminder enabled';
+      case 'reminder_disabled': return 'Reminder disabled';
+      case 'reminder_deleted': return 'Reminder deleted';
+      case 'reminder_completed': return 'Reminder completed';
+      case 'full_backup_created': return 'Full backup created';
+      case 'database_backup_created': return 'Database backup created';
+      case 'backup_restored': return 'Backup restored';
+      case 'metadata_snapshot_restored': return 'Recovery snapshot restored';
+      case 'backup_deleted': return 'Backup deleted';
       default: return record.action.replaceAll('_', ' ');
     }
   }
 
   IconData _icon(String action) {
+    if (VisibleActivity.reminders.contains(action)) return Icons.notifications_outlined;
+    if (VisibleActivity.deleted.contains(action)) return Icons.delete_outline;
+    if (VisibleActivity.recovery.contains(action)) return Icons.restore;
     switch (action) {
       case 'imported': return Icons.file_download_outlined;
       case 'opened': return Icons.picture_as_pdf_outlined;
@@ -131,7 +153,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     SizedBox(height: 12),
                     Text('No activity yet', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
                     SizedBox(height: 6),
-                    Text('Your document actions will appear here.', textAlign: TextAlign.center),
+                    Text('Deleted items, reminder changes, and storage or recovery activity will appear here.', textAlign: TextAlign.center),
                   ],
                 ),
               ),
