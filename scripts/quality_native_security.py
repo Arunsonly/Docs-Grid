@@ -3,11 +3,14 @@
 CocoaPods is inventoried separately; an unscanned package is never certified.
 """
 import argparse
+import hashlib
 import json
 import plistlib
 import re
 from pathlib import Path
 import urllib.request
+import urllib.parse
+import urllib.error
 import xml.etree.ElementTree as ET
 
 ANDROID="{http://schemas.android.com/apk/res/android}"
@@ -61,6 +64,51 @@ def pod_inventory(lock):
         if match:
             result.add((match.group(1),match.group(2)))
     return [{"name":a,"version":b} for a,b in sorted(result)]
+
+def pod_source_queries(rows, ios):
+    """Map resolved CocoaPods root names to their actual source repositories.
+    Use installed Local Podspecs JSON or the exact version on the official CDN.
+    Do not evaluate third-party Ruby podspec code or infer a source from a name.
+    """
+    queries, mapped, gaps = [], [], []
+    unique = sorted({(row["name"].split("/")[0],row["version"]) for row in rows})
+    for name, version in unique:
+        # CocoaPods permits development pods tied to the Flutter/Dart lock.
+        local = ios / "Pods" / "Local Podspecs" / (name + ".podspec.json")
+        if not re.fullmatch(r"[A-Za-z0-9_.+-]+",name) or not re.fullmatch(r"[A-Za-z0-9_.+-]+",version):
+            gaps.append({"name":name,"version":version,"reason":"unsupported name/version"})
+            continue
+        if local.is_file():
+            spec = json.loads(local.read_text())
+        else:
+            shard = hashlib.md5(name.encode(),usedforsecurity=False).hexdigest()[:3]
+            url = "https://cdn.cocoapods.org/Specs/" + "/".join(shard) + "/" + urllib.parse.quote(name,safe="") + "/" + urllib.parse.quote(version,safe="") + "/" + urllib.parse.quote(name,safe="") + ".podspec.json"
+            try:
+                with urllib.request.urlopen(url,timeout=30) as response:
+                    spec = json.load(response)
+            except urllib.error.HTTPError as exc:
+                if exc.code!=404: raise
+                gaps.append({"name":name,"version":version,"reason":"podspec not available on official CDN"})
+                continue
+        if spec.get("name")!=name or str(spec.get("version"))!=version:
+            raise ValueError("Podspec identity does not match locked pod: "+name)
+        source = spec.get("source") or {}
+        git = source.get("git","")
+        commit = source.get("commit","")
+        # Explicit source repository, not homepage. Repository-level OSV
+        # advisory coverage may not include a CocoaPods-only vulnerability.
+        parsed = urllib.parse.urlsplit(git)
+        if parsed.scheme=="https" and parsed.hostname in ("github.com","gitlab.com","bitbucket.org") and len(parsed.path.strip("/").split("/"))>=2:
+            url = "https://" + parsed.hostname + parsed.path.rstrip("/").removesuffix(".git")
+            tag = source.get("tag","")
+            query = {"package":{"ecosystem":"SwiftURL","name":url},"version":version}
+            queries.append(query)
+            if re.fullmatch(r"[a-fA-F0-9]{40}",commit):
+                queries.append({"commit":commit})
+            mapped.append({"name":name,"version":version,"repository":url,"tag":tag,"commit":commit})
+        else:
+            gaps.append({"name":name,"version":version,"reason":"local/binary/HTTP source; independent advisory review required"})
+    return queries,mapped,gaps
 
 def query_osv(queries):
     results=[]
@@ -139,7 +187,15 @@ def main():
                 report["unscanned"].extend(unknown)
             report["cocoapods"]=pod_inventory(pods) if pods.is_file() else []
             if report["cocoapods"]:
-                report["unscanned"].append("CocoaPods resolved inventory: advisory coverage not certified by this scanner")
+                pod_queries,pod_sources,pod_gaps=pod_source_queries(report["cocoapods"],a.root)
+                queries.extend(pod_queries)
+                report["cocoapods_source_mappings"]=pod_sources
+                report["cocoapods_unmapped"]=pod_gaps
+                report["unscanned"].extend(pod_gaps)
+                # CocoaPods has no comprehensive native advisory ecosystem.
+                # Known repository advisories are now actually scanned; local
+                # and vendored binary packages require separate review.
+                report["cocoapods_advisory_scope"]="Resolved podspec source repository OSV SwiftURL and explicit commit queries; no universal CocoaPods advisory coverage"
             if not locks and not pods.is_file():
                 report["unscanned"].append("No external native lockfile found; Flutter local plugin coverage is via Dart lockfile")
             report["manifest"]=ios_plist(a.plist)
