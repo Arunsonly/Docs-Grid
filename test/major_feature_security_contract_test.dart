@@ -30,7 +30,7 @@ void main() {
       if(call.method=='authenticate') {
         if(result==null) return true;
         authenticationEntered.complete();
-        return await result!.future;
+        return await result.future;
       }
       return null;
     });
