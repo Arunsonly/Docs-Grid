@@ -38,7 +38,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}-9.3.1
+          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}-9.3.1-kotlin-resolution-v2
           restore-keys: |
             gradle-${{ runner.os }}-
       - name: Cache checksum-pinned Kotlin compiler
@@ -83,26 +83,51 @@ jobs:
             done
           fi
           verify_compiler "$VERIFIED"
+          # Compiler cache validation is not proof that the Kotlin Gradle
+          # plugin repository is currently reachable. Probe the actual plugin
+          # implementation POM used by Flutter's included Gradle build.
+          PLUGIN_POM='org/jetbrains/kotlin/kotlin-gradle-plugin/2.2.20/kotlin-gradle-plugin-2.2.20.pom'
+          for candidate in "$MIRROR" 'https://repo.maven.apache.org/maven2/' 'https://repo1.maven.org/maven2/' 'https://maven-central.storage-download.googleapis.com/maven2/'; do
+            if curl --fail --location --silent --show-error --connect-timeout 5 --max-time 15 "$candidate$PLUGIN_POM" | grep -q '<artifactId>kotlin-gradle-plugin</artifactId>'; then
+              MIRROR="$candidate"
+              break
+            fi
+          done
+          echo "Kotlin Gradle plugin preferred Maven source: $MIRROR"
           echo "DOCSGRID_KOTLIN_MIRROR=$MIRROR" >> "$GITHUB_ENV"
           echo 'Kotlin 2.2.21 compiler SHA-256 verified.'
           mkdir -p "$HOME/.gradle/init.d"
           cat > "$HOME/.gradle/init.d/docsgrid-kotlin-mirror.gradle" <<'GRADLE'
-          def addKotlinMirror = { repositories ->
-            if (!repositories.find { it.name == 'docsGridVerifiedKotlinMirror' }) {
-              repositories.maven {
-                name = 'docsGridVerifiedKotlinMirror'
-                url = uri(System.getenv('DOCSGRID_KOTLIN_MIRROR') ?: 'https://repo.maven.apache.org/maven2/')
-                content { includeGroupByRegex('org\\.jetbrains\\.kotlin(\\..*)?') }
+          def addKotlinMirrors = { repositories ->
+            def mirrors = [
+              System.getenv('DOCSGRID_KOTLIN_MIRROR') ?: 'https://repo.maven.apache.org/maven2/',
+              'https://repo.maven.apache.org/maven2/',
+              'https://repo1.maven.org/maven2/',
+              'https://maven-central.storage-download.googleapis.com/maven2/'
+            ].unique()
+            mirrors.eachWithIndex { source, index ->
+              def repoName = index == 0 ? 'docsGridVerifiedKotlinMirror' : "docsGridKotlinFallback${index}"
+              if (!repositories.find { it.name == repoName }) {
+                repositories.maven {
+                  name = repoName
+                  url = uri(source)
+                  content { includeGroupByRegex('org\\.jetbrains\\.kotlin(\\..*)?') }
+                }
               }
             }
           }
           gradle.beforeSettings { settings ->
-            // The mirror is only a fallback for Kotlin artifacts. Flutter's
-            // Gradle plugin marker (org.gradle.kotlin.kotlin-dsl) is published
-            // through the Gradle Plugin Portal, not the WSO2 Maven mirror.
-            // Prefer the verified artifact source for Kotlin only.
-            addKotlinMirror(settings.pluginManagement.repositories)
-            addKotlinMirror(settings.dependencyResolutionManagement.repositories)
+            // Resolve the exact requested Kotlin JVM plugin implementation
+            // directly rather than relying on its separate marker artifact.
+            // Keep the Flutter/Gradle-selected version unchanged.
+            settings.pluginManagement.resolutionStrategy.eachPlugin {
+              if (requested.id.id == 'org.jetbrains.kotlin.jvm' && requested.version) {
+                useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:${requested.version}")
+              }
+            }
+            // Apply to the root and Flutter's included Gradle builds.
+            addKotlinMirrors(settings.pluginManagement.repositories)
+            addKotlinMirrors(settings.dependencyResolutionManagement.repositories)
             settings.pluginManagement.repositories {
               gradlePluginPortal()
               google()
