@@ -418,14 +418,11 @@ jobs:
       - name: Build internal performance-evaluation Release APK
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF" = refs/heads/development ] && [ "$GITHUB_EVENT_NAME" = push ]; then
-            # Stable across retries; strictly increasing for new runs of this workflow.
-            VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))
-            test "$VERSION_CODE" -le 2100000000
-            flutter build apk --release --build-number="$VERSION_CODE"
-          else
-            flutter build apk --release
-          fi
+          # Stable across retries; increasing for new evaluation runs too.
+          # Only development pushes can enter permanent signing.
+          VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))
+          test "$VERSION_CODE" -le 2100000000
+          flutter build apk --release --build-number="$VERSION_CODE"
           test -s build/app/outputs/flutter-apk/app-release.apk
       - name: Validate Release APK integrity, identity and signing
         run: |
@@ -537,6 +534,66 @@ jobs:
           name: docsgrid-android-cold-launch-baseline
           overwrite: true
           path: startup-results/*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  android_upgrade:
+    name: Android in-place upgrade and data retention
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download verified candidate APK
+        uses: actions/download-artifact@v4
+        with:
+          name: docsgrid-android-release-evaluation-apk
+          path: artifacts/release
+      - name: Prepare previous authentic release and disposable upgrade signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/prepare_android_upgrade_apks.py --candidate artifacts/release/app-release.apk --output-dir upgrade-input
+      - name: Enable hardware-accelerated Android virtualization
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          # Hosted runner images do not always run a persistent udev daemon.
+          # These two commands may fail even when /dev/kvm exists and is usable.
+          sudo udevadm control --reload-rules || echo 'udev reload unavailable; checking device directly'
+          sudo udevadm trigger --name-match=kvm || echo 'udev trigger unavailable; checking device directly'
+          if ! test -c /dev/kvm; then
+            echo '::error::This Linux runner does not expose /dev/kvm; emulator benchmark cannot run.'
+            ls -l /dev/kvm || true
+            exit 1
+          fi
+          # Same effective permission as the udev rule, on this disposable CI VM.
+          sudo chmod 0666 /dev/kvm
+          ls -l /dev/kvm
+          if ! test -r /dev/kvm || ! test -w /dev/kvm; then
+            echo '::error::KVM exists, but the CI runner cannot read/write it.'
+            exit 1
+          fi
+      - name: Verify in-place upgrade, permission recovery and force-stop retention
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot -wipe-data
+          script: python3 scripts/smoke_android_upgrade.py --input-dir upgrade-input --output upgrade-results/upgrade.json
+      - name: Upload upgrade evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docsgrid-upgrade-evidence
+          overwrite: true
+          path: upgrade-results/*.json
           if-no-files-found: warn
           retention-days: 14
 
@@ -686,7 +743,7 @@ jobs:
 
   quality_gate:
     name: DocsGrid Quality Gate
-    needs: [android, ios, android_release_startup]
+    needs: [android, ios, android_release_startup, android_upgrade]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -701,6 +758,7 @@ jobs:
           ANDROID_RESULT: ${{ needs.android.result }}
           IOS_RESULT: ${{ needs.ios.result }}
           STARTUP_RESULT: ${{ needs.android_release_startup.result }}
+          UPGRADE_RESULT: ${{ needs.android_upgrade.result }}
         run: |
           set -euo pipefail
           failed=0
@@ -708,7 +766,7 @@ jobs:
             echo '## DocsGrid Quality Gate'
             echo '| Required check | Result |'
             echo '| --- | --- |'
-            for pair in "Android:$ANDROID_RESULT" "iOS:$IOS_RESULT" "Android startup:$STARTUP_RESULT"; do
+            for pair in "Android:$ANDROID_RESULT" "iOS:$IOS_RESULT" "Android startup:$STARTUP_RESULT" "Android upgrade:$UPGRADE_RESULT"; do
               name="${pair%%:*}"
               result="${pair#*:}"
               echo "| $name | $result |"
@@ -742,6 +800,13 @@ jobs:
         with:
           name: docsgrid-android-cold-launch-baseline
           path: quality-collected/startup
+      - name: Download Android upgrade evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: docsgrid-upgrade-evidence
+          path: quality-collected/upgrade
       - name: Enforce required evidence and regression budgets
         id: evidence
         if: steps.enforce.outcome == 'success'

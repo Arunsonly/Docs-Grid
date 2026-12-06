@@ -67,6 +67,7 @@ def main():
     resources = read_json(ROOT / "startup/resources.json")
     full_display = read_json(ROOT / "startup/full-display.json")
     evidence = read_json(ROOT / "required-evidence.json")
+    upgrade = read_json(ROOT / "upgrade/upgrade.json")
     metrics = {"dart_files": source.get("dart_files"), "dart_lines": source.get("dart_lines"),
                "apk_bytes": apk.get("apk_bytes"), "apk_sha256": apk.get("apk_sha256"),
                "android_ttid_p50_ms": cold.get("p50_ms"), "android_ttid_p95_ms": cold.get("p95_ms"),
@@ -151,7 +152,9 @@ def main():
     add("Crash recovery testing", both(suites, "PARTIAL"), "Durable journal fault simulation, not every device crash")
     add("Backward compatibility testing", both(suites, "PARTIAL"), "Schema and legacy backup tests; installed updates separate")
     add("Fresh installation testing", "PASS" if fresh.get("stage") == "passed" and fresh.get("empty_grid_visible") is True else ("FAIL" if fresh.get("error") else "NOT_TESTED"), "Android emulator only")
-    add("Existing installation update testing", "NOT_TESTED", "Requires signed old APK/IPA and retained fixture install")
+    add("Existing installation update testing", "PARTIAL" if upgrade.get("status") == "passed" else ("FAIL" if upgrade.get("error") else "NOT_TESTED"),
+        "Authentic earlier Android APK and candidate re-signed with ephemeral test key; actual install -r and retained PDF. Physical phone and iOS signed upgrade separate")
+    add("Permission revocation and force-stop recovery", "PASS" if upgrade.get("permission_recovery_verified") and upgrade.get("force_stop_relaunch_verified") else "NOT_TESTED", "Android emulator fixture only")
     add("Android cold startup testing", "PASS" if cold.get("iterations") == 7 and cold.get("p50_ms") else "NOT_TESTED", "Seven measured emulator TTID launches, not TTFD")
     add("Android full display testing", "PASS" if full_display.get("iterations") == 7 and full_display.get("p50_ms") else "NOT_TESTED", "Android reportFullyDrawn; core Home readiness, unlocked empty emulator")
     add("Mandatory evidence and regression budgets", "PASS" if evidence.get("status") == "passed" else ("FAIL" if evidence.get("errors") else "NOT_TESTED"), "Coverage/test count, APK identity, fresh Grid, TTID/TTFD and PSS evidence")

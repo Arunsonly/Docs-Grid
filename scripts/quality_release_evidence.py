@@ -60,6 +60,7 @@ def validate(root, commit):
     full = load("startup/full-display.json")
     fresh = load("startup/fresh-grid.json")
     resources = load("startup/resources.json")
+    upgrade = load("upgrade/upgrade.json")
     require(fresh.get("stage") == "passed" and fresh.get("empty_grid_visible") is True
             and fresh.get("grid_screen_seen") is True, "Fresh Grid not verified", errors)
     observed = fresh.get("observed_ms")
@@ -72,6 +73,13 @@ def validate(root, commit):
     for name, data in (("TTID", cold), ("TTFD", full)):
         require(data.get("git_commit") == commit and data.get("apk_sha256") == sha,
                 f"{name}: wrong candidate or commit", errors)
+    require(upgrade.get("status")=="passed" and upgrade.get("candidate_commit")==commit and
+            upgrade.get("candidate_original_sha256")==sha and
+            all(upgrade.get(k) is True for k in ("permanent_baseline_verified","previous_fixture_verified",
+                "in_place_upgrade_verified","permission_recovery_verified","force_stop_relaunch_verified")),
+            "In-place upgrade/permission recovery evidence missing or incorrect", errors)
+    require(type(upgrade.get("previous_version")) is int and type(upgrade.get("candidate_version")) is int
+            and upgrade["previous_version"] < upgrade["candidate_version"], "APK upgrade version did not increase", errors)
     timing(cold, "TTID", MAX_TTID_P50_MS, MAX_TTID_P95_MS)
     require(full.get("metric") == "Android reportFullyDrawn", "TTFD: wrong readiness metric", errors)
     timing(full, "TTFD", MAX_TTFD_P95_MS, MAX_TTFD_P95_MS)

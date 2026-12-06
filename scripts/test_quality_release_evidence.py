@@ -22,6 +22,10 @@ class EvidenceTests(unittest.TestCase):
         write("startup/full-display.json",{**timing,"metric":"Android reportFullyDrawn"})
         write("startup/fresh-grid.json",{"stage":"passed","empty_grid_visible":True,
               "grid_screen_seen":True,"observed_ms":3000})
+        write("upgrade/upgrade.json",{"status":"passed","candidate_commit":"candidate","candidate_original_sha256":sha,
+            "permanent_baseline_verified":True,"previous_fixture_verified":True,"in_place_upgrade_verified":True,
+            "permission_recovery_verified":True,"force_stop_relaunch_verified":True,
+            "previous_version":12014,"candidate_version":12015})
         write("startup/resources.json",{"status":"measured","cycles":15,
               "samples":[{"pss_kib":100000}]*16,"pss_delta_kib":0})
         return write
