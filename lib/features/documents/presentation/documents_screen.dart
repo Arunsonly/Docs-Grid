@@ -19,6 +19,7 @@ import '../data/grid_recent_history.dart';
 import '../data/phone_recent_history.dart';
 import '../data/phone_pdf_move_service.dart';
 import '../data/phone_pdf_delta.dart';
+import '../data/phone_pdf_storage_summary.dart';
 import '../data/phone_refresh_queue.dart';
 import '../data/phone_star_repository.dart';
 import '../data/phone_portable_state.dart';
@@ -84,7 +85,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   bool _liveGridRecentLoaded = false;
   List<String> _cachedGridRecentNames = const [];
   int _starredCount = 0;
-  int? _phoneStorageBytes;
+  PhonePdfStorageSummary? _phonePdfStorage;
   bool? _phoneHasAllFilesAccess;
   bool _phoneScanLoading = false;
   bool _phoneScanCompleted = false;
@@ -114,6 +115,25 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   // Separate from Recent so switching views preserves each selected source.
   String _starredFilter = 'phone';
   List<Map<String, Object?>> _phoneEntries = [];
+
+  // Calculate only when a new index is published, never during widget build.
+  void _publishPhonePdfStorage() {
+    if (_isStartupHome) {
+      _phonePdfStorage = PhonePdfStorageSummary.fromEntries(_phoneEntries);
+    }
+  }
+
+  String get _phonePdfStorageLabel {
+    if (_phoneScanLoading) return 'Checking…';
+    final summary = _phonePdfStorage;
+    if (summary != null) {
+      return summary.complete ? _size(summary.knownBytes) : 'Partial';
+    }
+    if (Platform.isAndroid && _phoneHasAllFilesAccess == false) {
+      return 'Permission needed';
+    }
+    return 'Unavailable';
+  }
   final Set<String> _selectedIds = <String>{};
   bool _selectionMode = false;
   final Set<String> _homeSelectedPhoneUris = <String>{};
@@ -392,7 +412,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       };
       if (!patch.changed &&
           patch.entries.length == _phoneEntries.length) return;
-      setState(() => _phoneEntries = patch.entries);
+      setState(() {
+        _phoneEntries = patch.entries;
+        _publishPhonePdfStorage();
+      });
       // This is a proven complete MediaStore baseline plus scoped changes,
       // not a partial scan; keep Recent discovery and the saved cache in sync.
       final scopes = <String, List<Map<String, Object?>>>{
@@ -841,7 +864,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
     if (_isStartupHome) StartupTimeline.mark('home_phone_scan_start');
     _phoneMediaStoreReady = false;
-    if (mounted) setState(() { _phoneScanLoading = true; _phoneScanCompleted = false; });
+    if (mounted) setState(() { _phoneScanLoading = true; _phoneScanCompleted = false; _phonePdfStorage = null; });
     try {
       // Always resolve the currently selected Grid root before exposing cached
       // or freshly indexed Phone files. This does not move or delete PDFs.
@@ -850,22 +873,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       var hasAllFilesAccess = false;
       if (Platform.isAndroid) {
         try {
-          // The OS permission is the source of truth. StatFs may fail
-          // independently and must never be interpreted as permission denial.
+          // The OS permission remains the source of truth for Phone access.
           hasAllFilesAccess = await storage.hasAllFilesAccess();
           if (mounted) {
             setState(() => _phoneHasAllFilesAccess = hasAllFilesAccess);
           }
         } catch (_) {
           if (mounted) setState(() => _phoneHasAllFilesAccess = null);
-        }
-        if (hasAllFilesAccess) {
-          try {
-            final usage = await storage.phoneStorageUsage();
-            if (mounted) setState(() => _phoneStorageBytes = usage['usedBytes']);
-          } catch (_) {
-            // Storage size is supplementary; granted access remains granted.
-          }
         }
       }
       if (Platform.isAndroid && !hasAllFilesAccess) {
@@ -1089,6 +1103,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       setState(() {
         _phoneEntries=boundary.filterEntries(entries);
         _phoneScanCompleted = true;
+        _publishPhonePdfStorage();
       });
       if (openBrowser && !widget.phoneOnly) {
         await _showRecursiveStoragePdfs(
@@ -2612,6 +2627,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           _phoneEntries = _phoneEntries.where(
               (row) => !movedSources.contains(row['uri']))
               .toList(growable: false);
+          if (_phonePdfStorage != null) _publishPhonePdfStorage();
         });
       }
       try { await _loadPhoneStarred(); } catch (_) {}
@@ -2776,6 +2792,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           _phoneEntries = _phoneEntries.where(
               (row) => !movedSources.contains(row['uri']))
               .toList(growable: false);
+          if (_phonePdfStorage != null) _publishPhonePdfStorage();
           _recentFilter = 'grid';
         });
       }
@@ -2876,6 +2893,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             .toList(growable: false);
         _phoneEntries = _phoneEntries.where((row) => row['uri'] != uri)
             .toList(growable: false);
+        if (_phonePdfStorage != null) _publishPhonePdfStorage();
       });
       // Success is visible immediately in the refreshed Phone list.
     }
@@ -3163,7 +3181,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 children: [
                   const Text('Your library', style: TextStyle(color: Color(0xFF17203D), fontSize: 16)),
                   const SizedBox(height: 2),
-                  Text('$_totalDocumentCount PDFs', style: const TextStyle(
+                  Text('$_totalDocumentCount Grid PDFs', style: const TextStyle(
                     color: Color(0xFF10162C), fontSize: 32, fontWeight: FontWeight.w800,
                   )),
                   if (_showCachedHomeSummary)
@@ -3173,24 +3191,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                   Row(children: [
                     Expanded(child: _dashboardStorageMetric(
                       icon: Icons.phone_android_outlined,
-                      title: 'Phone storage',
-                      value: Platform.isAndroid
-                          ? _phoneHasAllFilesAccess == null
-                              ? (_phoneScanLoading ? 'Checking…' : 'Tap to check')
-                              : !_phoneHasAllFilesAccess!
-                                  ? 'Permission needed'
-                                  : _phoneStorageBytes == null
-                                      ? 'Access granted'
-                                      : _size(_phoneStorageBytes!)
-                          : _phoneStorageBytes == null
-                              ? 'Unavailable'
-                              : _size(_phoneStorageBytes!),
+                      title: 'Phone PDFs',
+                      value: _phonePdfStorageLabel,
                       onTap: _browsePhoneStorage,
                     )),
                     const SizedBox(width: 10),
                     Expanded(child: _dashboardStorageMetric(
                       icon: Icons.folder_outlined,
-                      title: 'Grid storage',
+                      title: 'Grid PDFs',
                       value: _size(_totalStorageBytes),
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute(builder: (_) => const FoldersScreen()),
