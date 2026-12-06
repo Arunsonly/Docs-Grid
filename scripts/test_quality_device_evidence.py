@@ -9,7 +9,7 @@ class DeviceEvidenceTests(unittest.TestCase):
         with TemporaryDirectory() as d:
             report=validate(Path(d),"a"*40,"b"*64,"c"*64,"d"*64)
             self.assertEqual(report["status"],"failed")
-            self.assertEqual(len(report["errors"]),6)
+            self.assertEqual(len(report["errors"]),7)
 
     def test_stale_heap_and_incomplete_biometric_rejected(self):
         with TemporaryDirectory() as d:
