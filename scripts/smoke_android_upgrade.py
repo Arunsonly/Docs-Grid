@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shlex
+import re
 import time
 from tempfile import TemporaryDirectory
 from benchmark_android_cold_launch import ACTIVITY, PACKAGE, adb, file_sha256
@@ -173,6 +174,19 @@ def main():
             if pdf_path()!=path or digest(path)!=expected:
                 raise RuntimeError("PDF lost after force stop/relaunch")
         report["force_stop_relaunch_verified"]=True
+        report["stage"]="memory_trim_relaunch"
+        # Ask Android to dispatch a real trim notification; do not claim this
+        # simulates the full kernel OOM killer or physical low-RAM hardware.
+        adb("shell","input","keyevent","KEYCODE_HOME")
+        time.sleep(2)
+        trim=adb("shell","am","send-trim-memory",PACKAGE,"RUNNING_CRITICAL")
+        if re.search(r"error|exception|unknown|not found|no process",trim,re.I):
+            raise RuntimeError("Memory trim was rejected: "+trim)
+        launch()
+        show_fixture(name)
+        if pdf_path()!=path or digest(path)!=expected:
+            raise RuntimeError("Memory trim changed fixture bytes or identity")
+        report["memory_trim_relaunch_verified"]=True
         report["pdf_sha256"]=expected
         report["status"]="passed"
         report["stage"]="passed"

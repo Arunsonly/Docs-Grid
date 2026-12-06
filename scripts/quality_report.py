@@ -138,7 +138,7 @@ def main():
     add("Memory leakage testing", "PARTIAL" if resources.get("status") == "measured" else "NOT_TESTED", "PSS trend does not prove heap leak absence")
     add("RAM consumption testing", "PARTIAL" if resources.get("status") == "measured" else "NOT_TESTED", "Emulator PSS samples, no real-device baseline")
     add("CPU consumption testing", "PARTIAL" if any(s.get("cpu_percent_sample") is not None for s in resources.get("samples", [])) else "NOT_TESTED", "Emulator CPU samples only")
-    add("Battery consumption testing", "NOT_TESTED", "Requires physical-device energy instrumentation")
+    add("Battery consumption testing", "PARTIAL" if resources.get("emulator_battery_diagnostic_available") else "NOT_TESTED", "Emulator diagnostics only; physical-device energy instrumentation still required")
     add("Mutation testing", result([(android, "Targeted mutation testing"),
         (android, "Major feature targeted mutation testing")], "PARTIAL"),
         "Four folder-validator and four major-feature mutants, not whole codebase")
@@ -154,6 +154,7 @@ def main():
     add("Fresh installation testing", "PASS" if fresh.get("stage") == "passed" and fresh.get("empty_grid_visible") is True else ("FAIL" if fresh.get("error") else "NOT_TESTED"), "Android emulator only")
     add("Existing installation update testing", "PARTIAL" if upgrade.get("status") == "passed" else ("FAIL" if upgrade.get("error") else "NOT_TESTED"),
         "Authentic earlier Android APK and candidate re-signed with ephemeral test key; actual install -r and retained PDF. Physical phone and iOS signed upgrade separate")
+    add("Memory trim and retained PDF", "PASS" if upgrade.get("memory_trim_relaunch_verified") else "NOT_TESTED", "Android OS trim callback and fixture retention, not full physical low-RAM stress")
     add("Permission revocation and force-stop recovery", "PASS" if upgrade.get("permission_recovery_verified") and upgrade.get("force_stop_relaunch_verified") else "NOT_TESTED", "Android emulator fixture only")
     add("Android cold startup testing", "PASS" if cold.get("iterations") == 7 and cold.get("p50_ms") else "NOT_TESTED", "Seven measured emulator TTID launches, not TTFD")
     add("Android full display testing", "PASS" if full_display.get("iterations") == 7 and full_display.get("p50_ms") else "NOT_TESTED", "Android reportFullyDrawn; core Home readiness, unlocked empty emulator")

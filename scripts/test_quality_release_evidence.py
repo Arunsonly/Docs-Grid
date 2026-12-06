@@ -24,10 +24,12 @@ class EvidenceTests(unittest.TestCase):
               "grid_screen_seen":True,"observed_ms":3000})
         write("upgrade/upgrade.json",{"status":"passed","candidate_commit":"candidate","candidate_original_sha256":sha,
             "permanent_baseline_verified":True,"previous_fixture_verified":True,"in_place_upgrade_verified":True,
-            "permission_recovery_verified":True,"force_stop_relaunch_verified":True,
+            "permission_recovery_verified":True,"force_stop_relaunch_verified":True,"memory_trim_relaunch_verified":True,
             "previous_version":12014,"candidate_version":12015})
         write("startup/resources.json",{"status":"measured","cycles":15,
-              "samples":[{"pss_kib":100000}]*16,"pss_delta_kib":0})
+              "samples":[{"pss_kib":100000}]*16,"pss_delta_kib":0,
+              "idle_samples":[{"pss_kib":100000,"cpu_percent_sample":1.0}]*3,
+              "cpu_samples_available":3})
         return write
 
     def test_valid_evidence(self):

@@ -76,7 +76,8 @@ def validate(root, commit):
     require(upgrade.get("status")=="passed" and upgrade.get("candidate_commit")==commit and
             upgrade.get("candidate_original_sha256")==sha and
             all(upgrade.get(k) is True for k in ("permanent_baseline_verified","previous_fixture_verified",
-                "in_place_upgrade_verified","permission_recovery_verified","force_stop_relaunch_verified")),
+                "in_place_upgrade_verified","permission_recovery_verified","force_stop_relaunch_verified",
+                "memory_trim_relaunch_verified")),
             "In-place upgrade/permission recovery evidence missing or incorrect", errors)
     require(type(upgrade.get("previous_version")) is int and type(upgrade.get("candidate_version")) is int
             and upgrade["previous_version"] < upgrade["candidate_version"], "APK upgrade version did not increase", errors)
@@ -94,6 +95,13 @@ def validate(root, commit):
         require(max(values) <= MAX_PSS_KIB and delta <= MAX_PSS_DELTA_KIB,
                 f"PSS regression: peak={max(values)}, delta={delta} KiB", errors)
         require(resources.get("pss_delta_kib") == delta, "Inconsistent PSS delta", errors)
+    idle = resources.get("idle_samples")
+    require(isinstance(idle,list) and len(idle)==3,
+            "Missing three idle resource observations", errors)
+    # No historical CPU baseline exists. Require measurable evidence, without
+    # inventing a baseline or equating emulator counters to physical battery.
+    cpu = resources.get("cpu_samples_available")
+    require(type(cpu) is int and cpu > 0,"CPU measurements unavailable",errors)
     return {"status": "failed" if errors else "passed", "errors": errors,
             "scope": "Measured Dart coverage and Android emulator budgets; not real-device battery or heap-leak certification"}
 

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/features/documents/data/document_profile_repository.dart';
 import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
@@ -100,6 +101,57 @@ void main() {
     await expectLater(pins.folderPath('child'),throwsStateError);
     await pins.unpin(const QuickPin(PinKind.folder,'child'));
     expect((await db.query('folders')).length,2);
+  });
+
+  test('SQLITE_FULL during a notes update preserves prior metadata and PDF identity', () async {
+    await profile.saveNotes('a','Original');
+    final before=(await db.query('documents',where:'id = ?',whereArgs:['a'])).single;
+    final pages=(await db.rawQuery('PRAGMA page_count')).single.values.single as int;
+    await db.rawQuery('PRAGMA max_page_count = $pages');
+    await expectLater(profile.saveNotes('a',List.filled(20000,'x').join()),
+        throwsA(isA<DatabaseException>()));
+    expect((await db.query('documents',where:'id = ?',whereArgs:['a'])).single,before);
+    expect((await profile.read('a')).notes,'Original');
+    await db.rawQuery('PRAGMA max_page_count = 1073741823');
+    await profile.saveNotes('a','Recovered');
+    expect((await profile.read('a')).notes,'Recovered');
+    expect(await db.rawQuery('PRAGMA integrity_check'),[{'integrity_check':'ok'}]);
+  });
+
+  test('mid-version write failure rolls back all group members', () async {
+    await profile.saveNotes('a','Keep');
+    final before=await db.query('documents',orderBy:'id');
+    await db.execute("""CREATE TRIGGER fail_version BEFORE UPDATE OF metadata_json ON documents
+        WHEN OLD.id = 'a' BEGIN SELECT RAISE(ABORT, 'Injected write failure'); END""");
+    await expectLater(profile.addVersion('a','b',newer:true),throwsA(isA<DatabaseException>()));
+    expect(await db.query('documents',orderBy:'id'),before);
+    await db.execute('DROP TRIGGER fail_version');
+    await profile.addVersion('a','b',newer:true);
+    expect((await profile.read('a')).versions,['b','a']);
+    expect((await profile.read('a')).notes,'Keep');
+  });
+
+  test('seeded mixed metadata restore never retains unmapped or self links', () {
+    final random=Random(20261206);
+    for(var n=0;n<300;n++) {
+      final candidates=<Object?>['a','b','c','unknown',null,42,''];
+      final links=List.generate(random.nextInt(30),(_)=>candidates[random.nextInt(candidates.length)]);
+      final raw=jsonEncode({'linked_documents_v1':links,'document_versions_v1':links,
+          'personal_notes_v1':'unchanged','favorite':true});
+      final restored=DocumentProfileRepository.decodeMetadata(
+          DocumentProfileRepository.remapMetadata(raw,{'a':'A','b':'B','c':'C'},'A'));
+      final mappedLinks=DocumentProfileRepository.ids(restored['linked_documents_v1']);
+      expect(mappedLinks.toSet().difference({'B','C'}),isEmpty);
+      expect(mappedLinks.length,mappedLinks.toSet().length);
+      final versions=DocumentProfileRepository.ids(restored['document_versions_v1']);
+      expect(versions.toSet().difference({'A','B','C'}),isEmpty);
+      if(versions.isNotEmpty) {
+        expect(versions,contains('A'));
+        expect(versions.length,greaterThanOrEqualTo(2));
+      }
+      expect(restored['personal_notes_v1'],'unchanged');
+      expect(restored['favorite'],isTrue);
+    }
   });
 
   test('concurrent shortcut writes deduplicate without losing either pin', () async {

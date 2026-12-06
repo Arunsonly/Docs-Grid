@@ -2,6 +2,8 @@
 """Android disposable-emulator resource sampling; not heap-leak proof."""
 import argparse
 import json
+import math
+import statistics
 from pathlib import Path
 import re
 import time
@@ -32,6 +34,8 @@ def sample():
                         cpu_percent = float(fields[index].rstrip("%"))
             except (RuntimeError, ValueError):
                 pass
+    if cpu_percent is not None and (not math.isfinite(cpu_percent) or cpu_percent < 0):
+        raise RuntimeError("Invalid CPU sample")
     return {"pss_kib": int(match.group(1)), "cpu_percent_sample": cpu_percent}
 
 def select(name, ordinal):
@@ -74,6 +78,21 @@ def main():
             if adb("shell", "pidof", PACKAGE) != pid:
                 raise RuntimeError("Application process restarted during navigation")
             report["samples"].append(sample())
+        # Idle observations are separate from transition-heavy tab samples.
+        time.sleep(5)
+        idle = []
+        for _ in range(3):
+            idle.append(sample())
+            time.sleep(2)
+        report["idle_samples"] = idle
+        idle_cpu = [s["cpu_percent_sample"] for s in idle if s["cpu_percent_sample"] is not None]
+        report["idle_cpu_median_percent"] = statistics.median(idle_cpu) if idle_cpu else None
+        report["cpu_samples_available"] = sum(s["cpu_percent_sample"] is not None
+                                              for s in report["samples"] + idle)
+        # Emulator energy counters do not represent physical battery drain.
+        battery = adb("shell", "dumpsys", "batterystats", PACKAGE)
+        report["emulator_battery_diagnostic_available"] = bool(battery.strip())
+        report["battery_scope"] = "emulator diagnostics only; physical energy testing required"
         report["status"] = "measured"
         report["cycles"] = 15
         report["pss_delta_kib"] = report["samples"][-1]["pss_kib"] - report["samples"][0]["pss_kib"]
