@@ -198,10 +198,10 @@ class Session:
         self.request("POST","/appium/device/terminate_app",{"appId":app})
 
 def locked(labels):
-    return "Unlock" in labels and not any("Tab 3 of 3" in s for s in labels)
+    return "Unlock" in labels and not any(s=="Grid" or "Tab 3 of 3" in s or s=="Your library" for s in labels)
 
 def home(labels):
-    return "Unlock" not in labels and any("Grid"==s or "Grid Tab 3 of 3"==s for s in labels)
+    return "Unlock" not in labels and ("Grid Tab 3 of 3" in labels or ("Grid" in labels and "Home" in labels and "Phone" in labels))
 
 def operator(prompt):
     if input(prompt+" Type CONFIRM after completing the stated action: ").strip()!="CONFIRM":
