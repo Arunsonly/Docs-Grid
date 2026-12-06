@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'features/documents/presentation/documents_screen.dart';
+import 'features/documents/presentation/home_customisation_screen.dart';
 import 'features/documents/data/document_repository.dart';
 import 'features/documents/presentation/smart_collections_screen.dart';
 import 'features/categories/presentation/categories_screen.dart';
@@ -889,6 +890,15 @@ class _SettingsScreenState extends State<_SettingsScreen> {
             title: const Text('Dark appearance', style: TextStyle(fontWeight: FontWeight.w600)),
             value: widget.darkMode,
             onChanged: widget.onDarkModeChanged,
+          ),
+          mutedDivider,
+          ListTile(
+            leading: const Icon(Icons.dashboard_customize_outlined),
+            title: const Text('Home Customisation', style: TextStyle(fontWeight: FontWeight.w600)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => const HomeCustomisationScreen(),
+            )),
           ),
         ]),
 

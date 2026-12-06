@@ -1,4 +1,5 @@
 import '../../documents/presentation/pdf_details_dialog.dart';
+import '../../documents/presentation/document_profile_screen.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -2010,6 +2011,10 @@ class _FoldersScreenState extends State<FoldersScreen>
         tooltip: 'PDF actions',
         onSelected: (action) async {
           try {
+            if (action == 'profile') {
+              await DocumentProfileScreen.show(context, document);
+              return;
+            }
             if (action == 'details') {
               await PdfDetailsDialog.showGrid(context, document);
               return;
@@ -2037,6 +2042,7 @@ class _FoldersScreenState extends State<FoldersScreen>
           const PopupMenuItem(value: 'share', child: Text('Share PDF')),
           PopupMenuItem(value: 'favorite',
               child: Text(document.isFavorite ? 'Remove from Star' : 'Add to Star')),
+          const PopupMenuItem(value: 'profile', child: Text('Document Profile')),
           const PopupMenuItem(value: 'category', child: Text('Set category')),
           const PopupMenuItem(value: 'tags', child: Text('Edit tags')),
           const PopupMenuItem(value: 'rename', child: Text('Rename')),

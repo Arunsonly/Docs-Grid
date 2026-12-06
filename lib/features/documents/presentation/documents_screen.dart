@@ -11,6 +11,8 @@ import '../data/document_repository.dart';
 import '../data/home_dashboard_cache.dart';
 import '../data/home_organization_repository.dart';
 import 'home_organization_card.dart';
+import 'home_customisation_screen.dart';
+import 'document_profile_screen.dart';
 import 'organization_browser_screen.dart';
 import '../data/duplicate_index.dart';
 import 'duplicate_files_screen.dart';
@@ -154,7 +156,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   @override
   void initState() {
     super.initState();
-    if (_isStartupHome) StartupTimeline.mark('home_init');
+    if (_isStartupHome) {
+      StartupTimeline.mark('home_init');
+      HomeSections.enabled.addListener(_homeSectionsChanged);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(HomeSections.load().catchError((Object _) {}));
+      });
+    }
     WidgetsBinding.instance.addObserver(this);
     unawaited(_loadPhoneStarred());
     _storageChangesSubscription =
@@ -207,6 +215,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
+
+  void _homeSectionsChanged() { if (mounted) setState(() {}); }
 
   Future<void> _restoreCachedHomeSnapshot() async {
     if (_isStartupHome) StartupTimeline.mark('home_cache_read_start');
@@ -465,6 +475,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   @override
   void dispose() {
+    if (_isStartupHome) HomeSections.enabled.removeListener(_homeSectionsChanged);
     WidgetsBinding.instance.removeObserver(this);
     _storageChangesSubscription?.cancel();
     _libraryChangesSubscription?.cancel();
@@ -1449,6 +1460,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     const PopupMenuItem(value: 'share', child: Text('Share PDF')),
     PopupMenuItem(value: 'favorite',
       child: Text(document.isFavorite ? 'Remove from Star' : 'Add to Star')),
+    const PopupMenuItem(value: 'profile', child: Text('Document Profile')),
     const PopupMenuItem(value: 'category', child: Text('Set category')),
     const PopupMenuItem(value: 'tags', child: Text('Edit tags')),
     const PopupMenuItem(value: 'rename', child: Text('Rename')),
@@ -1458,6 +1470,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   ];
 
   Future<void> _handleRecentAction(DocumentRecord document, String action) async {
+    if (action == 'profile') {
+      await DocumentProfileScreen.show(context, document);
+      return;
+    }
     if (action == 'details') {
       await PdfDetailsDialog.showGrid(context, document);
       return;
@@ -3364,7 +3380,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               ),
             ),
           ),
-        if (_isStartupHome && _search.text.trim().isEmpty)
+        if (_isStartupHome && _search.text.trim().isEmpty &&
+            HomeSections.enabled.value.contains('my_collections'))
           HomeOrganizationCard(
             key: const ValueKey('home-organization-card'),
             active: widget.active,
@@ -3410,7 +3427,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               ),
             ),
           ),
-        if (_isStartupHome && _search.text.trim().isEmpty)
+        if (_isStartupHome && _search.text.trim().isEmpty &&
+            HomeSections.enabled.value.contains('duplicates'))
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Card(
@@ -3928,6 +3946,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               await _relink(document);
             } else if (value == 'trash') {
               await _trash(document);
+            } else if (value == 'profile') {
+              await DocumentProfileScreen.show(context, document);
             } else if (value == 'details') {
               await PdfDetailsDialog.showGrid(context, document);
             }
@@ -3936,6 +3956,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             const PopupMenuItem(value: 'share', child: Text('Share PDF')),
             PopupMenuItem(value: 'favorite',
               child: Text(document.isFavorite ? 'Remove from Star' : 'Add to Star')),
+            const PopupMenuItem(value: 'profile', child: Text('Document Profile')),
             const PopupMenuItem(value: 'category', child: Text('Set category')),
             const PopupMenuItem(value: 'tags', child: Text('Edit tags')),
             const PopupMenuItem(value: 'rename', child: Text('Rename')),

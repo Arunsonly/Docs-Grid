@@ -343,6 +343,7 @@ class _OrganizationResultsState extends State<_OrganizationResults> {
         PopupMenuItem(value: 'share', child: Text('Share PDF')),
         PopupMenuItem(value: 'favorite', child: Text('Toggle Star')),
         PopupMenuItem(value: 'rename', child: Text('Rename')),
+        PopupMenuItem(value: 'profile', child: Text('Document Profile')),
         PopupMenuItem(value: 'category', child: Text('Set category')),
         PopupMenuItem(value: 'tags', child: Text('Edit tags')),
         PopupMenuItem(value: 'reminder', child: Text('Add reminder')),
