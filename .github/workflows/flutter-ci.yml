@@ -481,7 +481,6 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: docsgrid-android-release-evaluation-apk
-          overwrite: true
           path: artifacts/release
       - name: Verify TTID parser and percentile calculations
         run: python3 -m unittest discover -s scripts -p 'test_android_*.py' -v
@@ -738,7 +737,6 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: docsgrid-android-cold-launch-baseline
-          overwrite: true
           path: quality-collected/startup
       - name: Enforce required evidence and regression budgets
         id: evidence
@@ -771,7 +769,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: docsgrid-android-release-evaluation-apk
-          overwrite: true
           path: input
       - name: Sign and verify permanent release certificate
         shell: bash

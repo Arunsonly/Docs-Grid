@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../core/storage/portable_snapshot_events.dart';
+import '../../../core/diagnostics/startup_timeline.dart';
 import '../data/quick_access_repository.dart';
 
 IconData pinIcon(PinKind kind) => switch (kind) {
@@ -42,7 +43,10 @@ class _QuickAccessCardState extends State<QuickAccessCard> {
     final generation = ++_generation;
     try {
       final pins = await _repository.list();
-      if (mounted && generation == _generation) setState(() { _pins = pins; _failed = false; });
+      if (mounted && generation == _generation) {
+        setState(() { _pins = pins; _failed = false; });
+        StartupTimeline.mark('quick_access_ready');
+      }
     } catch (_) {
       if (mounted && generation == _generation) setState(() => _failed = true);
     }

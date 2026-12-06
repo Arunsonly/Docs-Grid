@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../diagnostics/startup_timeline.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -156,10 +157,14 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _lock.addListener(_changed);
+    StartupTimeline.setDisplayUnlocked(!_lock.locked);
     unawaited(_lock.load());
   }
 
-  void _changed() { if (mounted) setState(() {}); }
+  void _changed() {
+    StartupTimeline.setDisplayUnlocked(!_lock.locked);
+    if (mounted) setState(() {});
+  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) => _lock.lifecycle(state);
@@ -168,6 +173,7 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _lock.removeListener(_changed);
+    StartupTimeline.setDisplayUnlocked(false);
     super.dispose();
   }
 

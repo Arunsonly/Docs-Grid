@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/diagnostics/startup_timeline.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Local appearance preferences only; never affect stored PDFs or backup data.
@@ -16,6 +17,7 @@ class HomeSections {
     final prefs = await SharedPreferences.getInstance();
     if (revision != _revision) return;
     enabled.value = {for (final key in keys) if (prefs.getBool(prefix + key) ?? true) key};
+    StartupTimeline.setHomeSections(enabled.value);
   }
 
   static Future<void> setVisible(String key, bool visible) async {
@@ -26,6 +28,7 @@ class HomeSections {
     final next = {...enabled.value};
     if (visible) { next.add(key); } else { next.remove(key); }
     enabled.value = next;
+    StartupTimeline.setHomeSections(next);
   }
 }
 

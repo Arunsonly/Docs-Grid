@@ -161,6 +161,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     super.initState();
     if (_isStartupHome) {
       StartupTimeline.mark('home_init');
+      StartupTimeline.setHomeVisible(widget.active);
       HomeSections.enabled.addListener(_homeSectionsChanged);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(HomeSections.load().catchError((Object _) {}));
@@ -206,6 +207,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   @override
   void didUpdateWidget(covariant DocumentsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_isStartupHome) StartupTimeline.setHomeVisible(widget.active);
     if (!oldWidget.active && widget.active &&
         _phoneRefreshPendingWhileHidden) {
       _phoneRefreshPendingWhileHidden = false;
@@ -478,7 +480,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   @override
   void dispose() {
-    if (_isStartupHome) HomeSections.enabled.removeListener(_homeSectionsChanged);
+    if (_isStartupHome) {
+      HomeSections.enabled.removeListener(_homeSectionsChanged);
+      StartupTimeline.setHomeVisible(false);
+    }
     WidgetsBinding.instance.removeObserver(this);
     _storageChangesSubscription?.cancel();
     _libraryChangesSubscription?.cancel();

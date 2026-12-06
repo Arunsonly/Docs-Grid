@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../core/storage/portable_snapshot_events.dart';
+import '../../../core/diagnostics/startup_timeline.dart';
 import '../data/document_profile_repository.dart';
 import 'document_expiry_screen.dart';
 
@@ -32,7 +33,10 @@ class _UpcomingExpiryCardState extends State<UpcomingExpiryCard> {
     final generation = ++_generation;
     try {
       final count = await DocumentProfileRepository().upcomingCount(DateTime.now());
-      if (mounted && generation == _generation) setState(() => _count = count);
+      if (mounted && generation == _generation) {
+        setState(() => _count = count);
+        StartupTimeline.mark('upcoming_expiry_ready');
+      }
     } catch (_) {
       if (mounted && generation == _generation) setState(() => _count = null);
     }

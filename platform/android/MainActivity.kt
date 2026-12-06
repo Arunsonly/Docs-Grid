@@ -388,6 +388,13 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "docsgrid/app_lifecycle")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "reportFullDisplay" -> {
+                        // Called after Flutter's authoritative Home state is
+                        // rendered, not on first frame or a cached summary.
+                        android.util.Log.i("DocsGridFullDisplay", "core_home_ready")
+                        reportFullyDrawn()
+                        result.success(null)
+                    }
                     "moveTaskToBack" -> {
                         // Match the Android Home gesture at DocsGrid's tab root.
                         // This keeps the Activity, SQLite handle and tab state
