@@ -1017,6 +1017,46 @@ void main() {
     expect((await db.query('documents')).length,3);
   });
 
+  test('production full export and ZIP restore round trip preserves major feature metadata and PDF hashes', () async {
+    SharedPreferences.setMockInitialValues({});
+    final first = await _makeBackup(temp, withFolder: true, documentCount: 2);
+    expect(await service.restoreBackup(first, confirm: (_) async => true),2);
+    final database = AppDatabase.forTesting(() async => db);
+    final profile = DocumentProfileRepository(database: database);
+    final pins = QuickAccessRepository(database: database);
+    await profile.saveNotes('document-1','Persist this note');
+    await profile.saveExpiry('document-1',DateTime(2035,2,10));
+    await profile.setLink('document-1','large-document-1',linked:true);
+    await profile.addVersion('document-1','large-document-1',newer:false);
+    await pins.pin(const QuickPin(PinKind.folder,'folder-1'));
+    final hashes = {for (final row in await db.query('documents'))
+      row['id']: row['sha256']};
+    final exported = await service.createBackup();
+    expect(await exported.exists(),isTrue);
+    final targetDir = await Directory('${temp.path}/second_database').create();
+    final target = await _openV7Database(targetDir);
+    try {
+      final targetDb = AppDatabase.forTesting(() async => target);
+      final targetService = DocumentToolsService(database: targetDb);
+      // Fresh target database with the existing host fixture root: the restore
+      // must verify/reuse matching payloads rather than duplicate or overwrite.
+      expect(await targetService.restoreBackup(exported,confirm: (_) async => true),2);
+      final recovered = await DocumentProfileRepository(database: targetDb).read('document-1');
+      expect(recovered.notes,'Persist this note');
+      expect(recovered.expiry,DateTime(2035,2,10));
+      expect(recovered.links,['large-document-1']);
+      expect(recovered.versions,['document-1','large-document-1']);
+      expect((await QuickAccessRepository(database: targetDb).list()).single.id,'folder-1');
+      for (final row in await target.query('documents')) {
+        expect(row['sha256'],hashes[row['id']]);
+        final raw = row['storage_uri'] as String;
+        final file = raw.startsWith('file:') ? File.fromUri(Uri.parse(raw)) : File(raw);
+        expect((await sha256.bind(file.openRead()).first).toString(),hashes[row['id']]);
+      }
+      expect(await target.rawQuery('PRAGMA foreign_key_check'),isEmpty);
+    } finally { await target.close(); }
+  });
+
   test('Merge remaps a folder ID already owned by a soft-deleted folder', () async {
     await db.insert('folders', {
       'id': 'folder-1', 'name': 'Old folder',

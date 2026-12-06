@@ -387,6 +387,10 @@ jobs:
         if: ${{ !cancelled() && steps.test_suite.outcome == 'success' && steps.analyzer.outcome == 'success' }}
         timeout-minutes: 15
         run: python3 scripts/quality_mutation.py
+      - name: Major feature targeted mutation testing
+        if: ${{ !cancelled() && steps.test_suite.outcome == 'success' && steps.analyzer.outcome == 'success' }}
+        timeout-minutes: 15
+        run: python3 scripts/quality_major_mutation.py
       - name: Build debug APK
         run: |
           for attempt in 1 2 3; do

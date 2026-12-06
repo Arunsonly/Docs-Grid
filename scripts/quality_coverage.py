@@ -31,6 +31,8 @@ REQUIRED_TESTS = (
     "scripts/benchmark_android_full_display.py",
     "scripts/test_android_full_display.py",
     "scripts/test_quality_emulator_health.py",
+    "scripts/quality_major_mutation.py",
+    "test/performance/major_feature_scale_test.dart",
 )
 
 def coverage(text):

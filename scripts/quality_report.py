@@ -138,7 +138,9 @@ def main():
     add("RAM consumption testing", "PARTIAL" if resources.get("status") == "measured" else "NOT_TESTED", "Emulator PSS samples, no real-device baseline")
     add("CPU consumption testing", "PARTIAL" if any(s.get("cpu_percent_sample") is not None for s in resources.get("samples", [])) else "NOT_TESTED", "Emulator CPU samples only")
     add("Battery consumption testing", "NOT_TESTED", "Requires physical-device energy instrumentation")
-    add("Mutation testing", result([(android, "Targeted mutation testing")], "PARTIAL"), "Four validator mutants, not whole codebase")
+    add("Mutation testing", result([(android, "Targeted mutation testing"),
+        (android, "Major feature targeted mutation testing")], "PARTIAL"),
+        "Four folder-validator and four major-feature mutants, not whole codebase")
     add("Fuzz testing", both(fuzz, "PARTIAL"), "Seeded folder graph and malformed ZIP scope")
     add("Fault injection testing", both(fuzz, "PARTIAL"), "ZIP truncation and existing durable-operation fault tests")
     add("Stress testing", both(perf, "PARTIAL"), "10k/100k database records; not 100k physical PDFs")
