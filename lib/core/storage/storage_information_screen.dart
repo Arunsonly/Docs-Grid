@@ -173,39 +173,271 @@ class _StorageInformationScreenState extends State<StorageInformationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final d=_data;
-    return Scaffold(appBar:AppBar(title:const Text('Storage Information'),actions:[
-      IconButton(onPressed:_loading||_clearing?null:_load,icon:const Icon(Icons.refresh),tooltip:'Refresh')
-    ]),body:_loading?const Center(child:CircularProgressIndicator()):
-      _error!=null||d==null?Center(child:TextButton(onPressed:_load,child:const Text('Could not read storage. Retry'))):
-      ListView(padding:const EdgeInsets.all(16),children:[
-        Text('DOCSGRID STORAGE USAGE',style:Theme.of(context).textTheme.labelLarge),
-        if (d['backupBytes'] is num) ...[
-          Text(_size((d['pdfBytes'] as num)+(d['backupBytes'] as num)+(d['cache'] as num)+(d['db'] as num)), style:Theme.of(context).textTheme.headlineMedium),
-          const Text('Accounted usage (registered PDFs + measured storage)'),
-        ],
-        Card(child:Column(children:[
-          ListTile(leading:const Icon(Icons.picture_as_pdf_outlined),title:const Text('PDF Documents'),subtitle:const Text('Registered active Grid PDFs'),trailing:Text(_size(d['pdfBytes']))),
-          const Divider(height:1),
-          ListTile(leading:const Icon(Icons.archive_outlined),title:const Text('Backup & Recovery'),trailing:Text(_size(d['backupBytes']))),
-          const Divider(height:1),
-          ListTile(leading:const Icon(Icons.image_outlined),title:const Text('Cache & Thumbnails'),subtitle:const Text('Clearable preview files'),trailing:Text(_size(d['cache']))),
-          const Divider(height:1),
-          ListTile(leading:const Icon(Icons.storage_outlined),title:const Text('Database'),trailing:Text(_size(d['db']))),
+    final d = _data;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Storage'), actions: [
+        IconButton(
+          onPressed: _loading || _clearing ? null : _load,
+          icon: const Icon(Icons.refresh),
+          tooltip: 'Refresh',
+        ),
+      ]),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null || d == null
+              ? Center(child: TextButton(
+                  onPressed: _load,
+                  child: const Text('Could not read storage. Retry'),
+                ))
+              : StorageInformationContent(
+                  data: d,
+                  formatSize: _size,
+                  onClearCache: _clearing || d['cache'] == 0
+                      ? null : _clearCache,
+                ),
+    );
+  }
+}
+
+/// Presentation only. The existing measurement and cache-deletion methods
+/// remain in StorageInformationScreen; this widget performs no storage reads.
+class StorageInformationContent extends StatelessWidget {
+  const StorageInformationContent({
+    super.key,
+    required this.data,
+    required this.formatSize,
+    required this.onClearCache,
+  });
+
+  final Map<String, Object?> data;
+  final String Function(Object?) formatSize;
+  final VoidCallback? onClearCache;
+
+  String? get _storagePath {
+    final raw = data['root'];
+    if (raw is! String || raw.isEmpty) return null;
+    final uri = Uri.tryParse(raw);
+    if (uri?.scheme == 'file') {
+      try {
+        return uri!.toFilePath();
+      } catch (_) {
+        // Keep opaque provider or malformed paths intact for copying.
+      }
+    }
+    return raw;
+  }
+
+  Widget _heading(BuildContext context, String label) => Padding(
+    padding: const EdgeInsets.only(top: 20, bottom: 8),
+    child: Text(label, style: Theme.of(context).textTheme.titleMedium),
+  );
+
+  Widget _storageRow(BuildContext context, IconData icon, Color color,
+      String label, String description, Object? bytes) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+        Container(
+          width: 38, height: 38,
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: .13),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(icon, color: color, size: 21),
+        ),
+        const SizedBox(width: 10),
+        Expanded(flex: 3, child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: theme.textTheme.titleSmall),
+            const SizedBox(height: 3),
+            Text(description, style: theme.textTheme.bodySmall),
+          ],
+        )),
+        const SizedBox(width: 8),
+        Flexible(flex: 2, child: Align(
+          alignment: Alignment.centerRight,
+          child: Text(formatSize(bytes), textAlign: TextAlign.end,
+              style: theme.textTheme.titleSmall),
+        )),
+      ]),
+    );
+  }
+
+  Widget _stat(BuildContext context, IconData icon, String label, Object? value) {
+    final theme = Theme.of(context);
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 14),
+        child: Column(children: [
+          Icon(icon, color: theme.colorScheme.primary),
+          const SizedBox(height: 8),
+          Text(value?.toString() ?? 'Unavailable',
+              textAlign: TextAlign.center, style: theme.textTheme.titleLarge),
+          const SizedBox(height: 4),
+          Text(label, textAlign: TextAlign.center, style: theme.textTheme.bodySmall),
+        ]),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final colors = [
+      scheme.primary,
+      dark ? const Color(0xFFFFC875) : const Color(0xFF936316),
+      dark ? const Color(0xFF80D4B9) : const Color(0xFF267D67),
+      dark ? const Color(0xFFC8B6F5) : const Color(0xFF7962B2),
+    ];
+    final values = [data['pdfBytes'], data['backupBytes'], data['cache'], data['db']];
+    // Preserve the original total: no total is claimed if backup size is unknown.
+    final total = data['backupBytes'] is num
+        ? (data['pdfBytes'] as num) + (data['backupBytes'] as num) +
+          (data['cache'] as num) + (data['db'] as num)
+        : null;
+    final path = _storagePath;
+    const internalPrefix = '/storage/emulated/0';
+    final internal = path == internalPrefix ||
+        (path?.startsWith('$internalPrefix/') ?? false);
+    final locationLabel = internal ? 'Internal storage' :
+        path == null ? 'App-managed storage' : 'Selected storage location';
+    final locationDescription = internal
+        ? (path == internalPrefix ? 'Internal storage' : path!.substring(internalPrefix.length + 1))
+        : 'DocsGrid';
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          margin: EdgeInsets.zero,
+          color: scheme.surfaceContainerHighest,
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('DocsGrid storage usage', style: theme.textTheme.titleSmall),
+              const SizedBox(height: 6),
+              if (total != null) ...[
+                Text(formatSize(total), style: theme.textTheme.headlineMedium,
+                    key: const ValueKey('storage-usage-total')),
+                const SizedBox(height: 5),
+                Text('Documents and measured app data', style: theme.textTheme.bodySmall),
+                if (total > 0) ...[
+                  const SizedBox(height: 14),
+                  Semantics(
+                    label: 'Storage breakdown by category',
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: SizedBox(
+                        height: 10,
+                        child: Row(children: [
+                          for (var i = 0; i < values.length; i++)
+                            if (values[i] is num && (values[i] as num) > 0)
+                              Expanded(
+                                flex: ((values[i] as num) / total * 10000)
+                                    .round().clamp(1, 10000).toInt(),
+                                child: ColoredBox(color: colors[i]),
+                              ),
+                        ]),
+                      ),
+                    ),
+                  ),
+                ],
+              ] else
+                const Text('Total unavailable. Some storage details could not be read.'),
+              const SizedBox(height: 14),
+              const Divider(height: 1),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 12, runSpacing: 4,
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  const Text('Available device storage'),
+                  Text(formatSize(data['free']), style: theme.textTheme.titleSmall),
+                ],
+              ),
+            ]),
+          ),
+        ),
+        _heading(context, 'Storage breakdown'),
+        Card(margin: EdgeInsets.zero, child: Column(children: [
+          _storageRow(context, Icons.picture_as_pdf_outlined, colors[0],
+              'PDF documents', 'Your active Grid documents', data['pdfBytes']),
+          const Divider(height: 1),
+          _storageRow(context, Icons.archive_outlined, colors[1],
+              'Backups & recovery', 'Saved backups and recovery data', data['backupBytes']),
+          const Divider(height: 1),
+          _storageRow(context, Icons.image_outlined, colors[2],
+              'Preview cache', 'Document and folder previews', data['cache']),
+          const Divider(height: 1),
+          _storageRow(context, Icons.storage_outlined, colors[3],
+              'Database', 'App records and settings', data['db']),
         ])),
-        const SizedBox(height:16),
-        Text('LIBRARY INFORMATION',style:Theme.of(context).textTheme.labelLarge),
-        Card(child:Column(children:[
-          ListTile(title:const Text('Total PDFs'),trailing:Text(d['docs'].toString())),
-          ListTile(title:const Text('Total folders'),trailing:Text(d['folders'].toString())),
-          ListTile(title:const Text('Backup ZIP files'),trailing:Text(d['backupCount']?.toString()??'Unavailable')),
-          ListTile(title:const Text('Free device storage'),trailing:Text(_size(d['free']))),
-          ListTile(title:const Text('Storage location'),subtitle:Text(d['root']?.toString()??'App-managed storage')),
-        ])),
-        const SizedBox(height:16),
-        OutlinedButton.icon(onPressed:_clearing||d['cache']==0?null:_clearCache,
-          icon:const Icon(Icons.delete_outline),label:const Text('Clear Cache')),
-        const Text('Only preview files are cleared. Temporary imports, exports, PDFs, backups and database are not touched. Values describe registered PDFs and measured folders; they are not the total Android/iOS application size.'),
-      ]));
+        _heading(context, 'Your library'),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: _stat(context, Icons.picture_as_pdf_outlined, 'PDFs', data['docs'])),
+          const SizedBox(width: 8),
+          Expanded(child: _stat(context, Icons.folder_outlined, 'Folders', data['folders'])),
+          const SizedBox(width: 8),
+          Expanded(child: _stat(context, Icons.archive_outlined, 'ZIP backups', data['backupCount'])),
+        ]),
+        _heading(context, 'Storage location'),
+        Card(margin: EdgeInsets.zero, child: ListTile(
+          leading: const Icon(Icons.sd_storage_outlined),
+          title: Text(locationLabel),
+          subtitle: Text(locationDescription),
+          trailing: path == null ? null : IconButton(
+            tooltip: 'Copy storage location',
+            icon: const Icon(Icons.copy_outlined),
+            onPressed: () async {
+              try {
+                await Clipboard.setData(ClipboardData(text: path));
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Storage location copied.')));
+                }
+              } catch (_) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Could not copy storage location.')));
+                }
+              }
+            },
+          ),
+        )),
+        _heading(context, 'Manage storage'),
+        Card(margin: EdgeInsets.zero, child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Clear preview cache', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(data['cache'] is num && (data['cache'] as num) > 0
+                ? 'Free up to ${formatSize(data['cache'])}'
+                : 'No preview files to clear'),
+            const SizedBox(height: 12),
+            SizedBox(width: double.infinity, child: OutlinedButton.icon(
+              onPressed: onClearCache,
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Clear cache'),
+            )),
+            const SizedBox(height: 8),
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Icon(Icons.verified_user_outlined, size: 19, color: scheme.primary),
+              const SizedBox(width: 8),
+              Expanded(child: Text(
+                'Only preview files are cleared. Your documents, backups, imports, exports and database are not touched.',
+                style: theme.textTheme.bodySmall,
+              )),
+            ]),
+          ]),
+        )),
+        const SizedBox(height: 16),
+        Text('Storage usage includes registered active Grid documents, backups, recovery data, preview files and database. App installation size, Recycle Bin PDFs and other unmeasured files are not included.',
+            style: theme.textTheme.bodySmall),
+      ],
+    );
   }
 }
