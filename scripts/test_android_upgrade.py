@@ -1,7 +1,7 @@
 import re
 import unittest
 import xml.etree.ElementTree as ET
-from smoke_android_upgrade import fixture_pdf, unique_node, credential_screen
+from smoke_android_upgrade import fixture_pdf, unique_node, credential_screen, folder_name_field
 from unittest.mock import patch
 from prepare_android_upgrade_apks import fingerprint, version
 
@@ -26,6 +26,18 @@ class UpgradeTests(unittest.TestCase):
         self.assertIsNone(unique_node([a,b],"Folder"))
         self.assertIs(unique_node([a,c],"Folder"),a)
         self.assertIsNone(unique_node([node(text="FolderOther")],"Folder",prefix=True))
+
+    def test_folder_field_requires_create_dialog_and_app_editable(self):
+        create=node(text="Create",enabled="true")
+        field=node(package="com.docsgrid.mobile",enabled="true",
+                   focused="true",**{"class":"android.widget.EditText"})
+        pdf=node(package="com.docsgrid.mobile",enabled="true",
+                 focused="false",text="PDF name",**{"class":"android.widget.EditText"})
+        self.assertIs(folder_name_field([create,field,pdf]),field)
+        self.assertIsNone(folder_name_field([field,pdf]))
+        self.assertIsNone(folder_name_field([create,field,node(**field.attrib)]))
+        self.assertIsNone(folder_name_field([create,node(package="com.android.systemui",
+            focused="true",**{"class":"android.widget.EditText"})]))
 
     def test_only_native_credential_fields(self):
         fake=node(package="com.docsgrid.mobile",password="true")

@@ -72,6 +72,13 @@ def recover_launcher(current):
     return True
 
 
+def home_display_ready():
+    """Wait for authoritative Home before measuring the separate Grid transition."""
+    output = adb("logcat", "-d", "-v", "brief", "DocsGridFullDisplay:I", "*:S")
+    return any("DocsGridFullDisplay" in line and "core_home_ready" in line
+               for line in output.splitlines())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", required=True)
@@ -83,6 +90,7 @@ def main():
         raise RuntimeError("Fresh-install smoke requires a previously uninstalled app")
     adb("install", args.apk, timeout=240)
     adb("shell", "appops", "set", PACKAGE, "MANAGE_EXTERNAL_STORAGE", "allow")
+    adb("logcat", "-c")
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
     # Save evidence on failures too, so a navigation failure is distinguishable
     # from a real Grid query timeout. Keep the original 18-second acceptance
@@ -112,11 +120,13 @@ def main():
                 tap(fresh)
                 continue
             grid = find_grid_tab(current)
-            if grid is not None:
+            if grid is not None and home_display_ready():
+                report["home_display_ready"] = True
                 break
+            grid = None
             time.sleep(0.3)
         if grid is None:
-            raise RuntimeError("Actual Grid navigation tab not found: " +
+            raise RuntimeError("Home readiness or actual Grid navigation tab not found: " +
                                repr(report["last_labels"]))
         report["navigation_label"] = label(grid)
         report["navigation_bounds"] = grid.get("bounds")
@@ -134,7 +144,7 @@ def main():
                 report["stage"] = "grid_content"
             if any("Could not load folders" in x or "Could not load PDFs" in x for x in last):
                 raise RuntimeError("Empty Grid reported a loading error: " + repr(last))
-            if any("All Your Docs. One Smart Place." in x for x in last):
+            if any("All Your Docs. One Smart Place." in " ".join(x.split()) for x in last):
                 report["empty_grid_visible"] = True
                 report["grid_screen_seen"] = True
                 report["stage"] = "passed"
@@ -148,6 +158,10 @@ def main():
                            repr(report["last_labels"]))
     except Exception as error:
         report["error"] = str(error)
+        try:
+            report["last_ui_nodes"] = [dict(n.attrib) for n in nodes()]
+        except Exception as diagnostic_error:
+            report["diagnostic_error"] = str(diagnostic_error)
         raise
     finally:
         if start is not None:

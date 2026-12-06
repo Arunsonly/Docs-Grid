@@ -46,12 +46,49 @@ def unique_node(current, text, prefix=False):
 
 def wait_node(text, timeout=40, prefix=False):
     end=time.monotonic()+timeout
+    current=[]
     while time.monotonic()<end:
-        item=unique_node(nodes(),text,prefix)
+        current=nodes()
+        item=unique_node(current,text,prefix)
         if item is not None:
             return item
         time.sleep(.35)
-    raise RuntimeError("Expected unique UI control not found: "+text)
+    raise RuntimeError("Expected unique UI control not found: "+text+
+                       "; last UI labels: "+repr([label(n) for n in current if label(n)]))
+
+def folder_name_field(current):
+    # Flutter exposes an editable field with either its hint or a focused
+    # EditText without hint. Only accept it in the actual Create dialog,
+    # not the PDF rename field of the underlying import dialog.
+    if unique_node(current,"Create") is None:
+        return None
+    candidates=[n for n in current if n.get("package")==PACKAGE
+                and n.get("class")=="android.widget.EditText"
+                and n.get("enabled","true")=="true"]
+    named=[n for n in candidates if normalized(n)=="folder name"
+           or normalized(n).startswith("folder name ")]
+    if len(named)==1:
+        return named[0]
+    if named:
+        return None
+    focused=[n for n in candidates if n.get("focused")=="true"]
+    return focused[0] if len(focused)==1 else None
+
+def enter_folder_name():
+    deadline=time.monotonic()+40
+    current=[]
+    while time.monotonic()<deadline:
+        current=nodes()
+        field=folder_name_field(current)
+        if field is not None:
+            tap(field)
+            adb("shell","input","text",FOLDER)
+            # Confirm the actual entered value before committing the fixture.
+            wait_node(FOLDER,prefix=True)
+            return
+        time.sleep(.35)
+    raise RuntimeError("Create folder dialog has no unique editable field: "+
+                       repr([dict(n.attrib) for n in current]))
 
 def click(text,timeout=40,prefix=False):
     tap(wait_node(text,timeout,prefix))
@@ -209,8 +246,7 @@ def main():
             "--eu","android.intent.extra.STREAM","file://"+SOURCE,"-n",ACTIVITY)
         wait_node("Save to DocsGrid")
         click("Create folder")
-        wait_node("Folder name",prefix=True)
-        adb("shell","input","text",FOLDER)
+        enter_folder_name()
         click("Create")
         click("Save PDF")
         home_ready()
@@ -282,6 +318,10 @@ def main():
         report["stage"]="passed"
     except Exception as error:
         report["error"]=str(error)
+        try:
+            report["last_ui_nodes"]=[dict(n.attrib) for n in nodes()]
+        except Exception as diagnostic_error:
+            report["diagnostic_error"]=str(diagnostic_error)
         raise
     finally:
         a.output.write_text(json.dumps(report,indent=2)+"\n")
