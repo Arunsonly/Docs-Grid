@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Disposable Android emulator: actual install -r, file hash and UI retention."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -14,7 +13,8 @@ from smoke_android_fresh_grid import nodes, label, tap, find_grid_tab, recover_l
 from profile_android_resources import select
 
 FOLDER = "DocsGridUpgradeFixtureFolder"
-SOURCE = "/sdcard/Download/DocsGridUpgradeFixture.pdf"
+FIXTURE_NAME = "DocsGridUpgradeFixture.pdf"
+DOWNLOADS = "content://media/external_primary/downloads"
 ROOT = "/sdcard/DocsGrid/My Files/Folders/" + FOLDER
 
 def fixture_pdf():
@@ -112,6 +112,36 @@ def launch():
     adb("shell","am","start","-W","-n",ACTIVITY)
     home_ready()
 
+def publish_fixture(fixture, expected_hash):
+    # Share a readable MediaStore item with a display name, as an Android
+    # sender would. The shell's temporary copy is outside DocsGrid's library.
+    staged = "/data/local/tmp/" + FIXTURE_NAME
+    adb("push", str(fixture), staged)
+    adb("shell", "content", "insert", "--uri", DOWNLOADS,
+        "--bind", "_display_name:s:" + FIXTURE_NAME, "--bind", "mime_type:s:application/pdf",
+        "--bind", "relative_path:s:Download/")
+    selection = shlex.quote(f"_display_name='{FIXTURE_NAME}' AND relative_path='Download/'")
+    rows = adb("shell", "content", "query", "--uri", DOWNLOADS,
+               "--projection", "_id", "--where", selection)
+    row = re.fullmatch(r"Row:\s*0\s+_id=(\d+)", rows)
+    if row is None:
+        raise RuntimeError(f"Expected one Downloads row for {FIXTURE_NAME}: {rows}")
+    uri = f"{DOWNLOADS}/{row[1]}"
+    adb("shell", f"content write --uri {uri} < {staged}")
+    checksum = adb("shell", f"content read --uri {uri} | sha256sum")
+    if checksum.split()[:1] != [expected_hash]:
+        raise RuntimeError(f"Downloads provider returned the wrong bytes for {uri}: {checksum}")
+    return uri
+
+def start_fixture_share(uri):
+    # Deliver SEND as the launch intent. Sending to an already resumed copy
+    # of the previous release could leave it on Home with no import dialog.
+    result = adb("shell", "am", "start", "-S", "-W", "-n", ACTIVITY,
+                 "-a", "android.intent.action.SEND", "-t", "application/pdf",
+                 "--grant-read-uri-permission", "--eu", "android.intent.extra.STREAM", uri)
+    if "Status: ok" not in result.splitlines():
+        raise RuntimeError(f"Android did not launch the PDF share: {result}")
+
 def pdf_path():
     values=adb("shell","find "+shlex.quote(ROOT)+" -type f -name '*.pdf'").splitlines()
     if len(values)!=1 or not values[0].startswith(ROOT+"/"):
@@ -123,8 +153,23 @@ def digest(path):
 
 def show_fixture(name):
     select("Grid",3)
-    click(FOLDER,prefix=True)
-    wait_node(name,prefix=True)
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        current = nodes()
+        # A warm resume can retain the open folder and both its title and
+        # breadcrumb. Neither of those controls is a folder row.
+        if any(normalized(n) == FOLDER.casefold() for n in current):
+            if unique_node(current, name, prefix=True) is not None:
+                return
+        rows = [n for n in current if n.get("long-clickable") == "true"
+                or normalized(n).startswith(FOLDER.casefold() + " folder · ")]
+        folder = unique_node(rows, FOLDER, prefix=True)
+        if folder is not None:
+            tap(folder)
+            wait_node(name, prefix=True)
+            return
+        time.sleep(.35)
+    raise RuntimeError(f"Grid did not show {FOLDER}/{name}: {[label(n) for n in current if label(n)]}")
 
 def grant():
     adb("shell","appops","set",PACKAGE,"MANAGE_EXTERNAL_STORAGE","allow")
@@ -235,16 +280,16 @@ def main():
     try:
         adb("install",str(old),timeout=240)
         grant()
-        launch()
-        report["stage"]="create_fixture_in_previous_release"
+        report["stage"]="publish_fixture_to_downloads"
         with TemporaryDirectory() as d:
-            fixture=Path(d)/"fixture.pdf"
+            fixture=Path(d)/FIXTURE_NAME
             fixture.write_bytes(fixture_pdf())
-            expected=hashlib.sha256(fixture.read_bytes()).hexdigest()
-            adb("push",str(fixture),SOURCE)
-        adb("shell","am","start","-W","-a","android.intent.action.SEND","-t","application/pdf",
-            "--eu","android.intent.extra.STREAM","file://"+SOURCE,"-n",ACTIVITY)
+            expected=file_sha256(fixture)
+            uri=publish_fixture(fixture,expected)
+        report["stage"]="open_share_in_previous_release"
+        start_fixture_share(uri)
         wait_node("Save to DocsGrid")
+        report["stage"]="create_fixture_in_previous_release"
         click("Create folder")
         enter_folder_name()
         click("Create")

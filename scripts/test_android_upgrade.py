@@ -1,7 +1,10 @@
 import re
 import unittest
 import xml.etree.ElementTree as ET
-from smoke_android_upgrade import fixture_pdf, unique_node, credential_screen, folder_name_field
+from smoke_android_upgrade import (
+    ACTIVITY, DOWNLOADS, FOLDER, credential_screen, fixture_pdf, folder_name_field,
+    publish_fixture, show_fixture, start_fixture_share, unique_node,
+)
 from unittest.mock import patch
 from prepare_android_upgrade_apks import fingerprint, version
 
@@ -9,6 +12,48 @@ def node(**attrs):
     return ET.Element("node",attrs)
 
 class UpgradeTests(unittest.TestCase):
+    def test_share_launch_uses_verified_download_and_read_grant(self):
+        digest = "ab" * 32
+        uri = DOWNLOADS + "/42"
+        with patch("smoke_android_upgrade.adb", side_effect=[
+            "", "", "Row: 0 _id=42", "", digest + "  -", "Status: ok\nComplete",
+        ]) as adb:
+            self.assertEqual(publish_fixture("fixture.pdf", digest), uri)
+            start_fixture_share(uri)
+            adb.assert_called_with(
+                "shell", "am", "start", "-S", "-W", "-n", ACTIVITY,
+                "-a", "android.intent.action.SEND", "-t", "application/pdf",
+                "--grant-read-uri-permission", "--eu", "android.intent.extra.STREAM", uri,
+            )
+
+    def test_share_rejects_missing_ambiguous_or_unreadable_download(self):
+        for output in ("No result found.", "Row: 0 _id=1\nRow: 1 _id=2"):
+            with self.subTest(output=output), patch("smoke_android_upgrade.adb",
+                    side_effect=["", "", output]), self.assertRaisesRegex(RuntimeError, "one Downloads row"):
+                publish_fixture("fixture.pdf", "ab" * 32)
+        with patch("smoke_android_upgrade.adb", side_effect=["", "", "Row: 0 _id=42", "", "cd" * 32]), \
+                self.assertRaisesRegex(RuntimeError, "wrong bytes"):
+            publish_fixture("fixture.pdf", "ab" * 32)
+        with patch("smoke_android_upgrade.adb", return_value="Error: activity not started"), \
+                self.assertRaisesRegex(RuntimeError, "did not launch"):
+            start_fixture_share(DOWNLOADS + "/42")
+
+    def test_open_folder_only_from_grid_root(self):
+        folder = node(text=FOLDER + "\nFolder · 1 PDFs")
+        with patch("smoke_android_upgrade.select"), patch("smoke_android_upgrade.nodes",
+                return_value=[node(text="Folders"), folder]), patch("smoke_android_upgrade.tap") as tap, \
+                patch("smoke_android_upgrade.wait_node") as wait:
+            show_fixture("sample.pdf")
+            tap.assert_called_once_with(folder)
+            wait.assert_called_once_with("sample.pdf", prefix=True)
+
+        inside = [node(text=FOLDER), node(text="Folders"), node(text=FOLDER)]
+        with patch("smoke_android_upgrade.select"), patch("smoke_android_upgrade.nodes",
+                side_effect=[inside, inside + [node(text="sample.pdf\n1 KB")]]), \
+                patch("smoke_android_upgrade.time.sleep"), patch("smoke_android_upgrade.tap") as tap:
+            show_fixture("sample.pdf")
+            tap.assert_not_called()
+
     def test_pdf_xref_points_to_actual_objects(self):
         data=fixture_pdf()
         self.assertTrue(data.startswith(b"%PDF-1.4"))
