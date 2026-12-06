@@ -40,6 +40,9 @@ REQUIRED_TESTS = (
     "scripts/native_dependency_inventory.gradle",
     "scripts/quality_native_security.py",
     "scripts/test_quality_native_security.py",
+    "test/major_feature_heap_leak_test.dart",
+    "scripts/quality_repository_protection.py",
+    "scripts/test_quality_repository_protection.py",
 )
 
 def coverage(text):

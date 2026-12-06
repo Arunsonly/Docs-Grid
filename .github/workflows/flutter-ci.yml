@@ -762,6 +762,8 @@ jobs:
 
   quality_gate:
     name: DocsGrid Quality Gate
+    outputs:
+      candidate_sha256: ${{ steps.candidate_identity.outputs.sha256 }}
     needs: [android, ios, android_release_startup, android_upgrade]
     if: ${{ always() }}
     runs-on: ubuntu-latest
@@ -830,6 +832,25 @@ jobs:
         id: evidence
         if: steps.enforce.outcome == 'success'
         run: python3 scripts/quality_release_evidence.py --root quality-collected --commit "$GITHUB_SHA" --output quality-collected/required-evidence.json
+      - name: Verify exact candidate identity for downstream signing
+        id: candidate_identity
+        if: steps.evidence.outcome == 'success'
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          evidence = json.loads(Path('quality-collected/docsgrid-quality-evidence-Linux/apk-audit.json').read_text())
+          digest = evidence['apk_sha256']
+          if not re.fullmatch('[a-f0-9]{64}', digest):
+              raise SystemExit('Missing candidate SHA256')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write('sha256=' + digest + '\n')
+          PY
+      - name: Read actual repository protection evidence
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/quality_repository_protection.py --output quality-collected/repository-protection.json
       - name: Generate detailed quality report (including not tested)
         if: always()
         env:
@@ -858,6 +879,13 @@ jobs:
         with:
           name: docsgrid-android-release-evaluation-apk
           path: input
+      - name: Check signing input against the passed Quality Gate
+        env:
+          EXPECTED_SHA256: ${{ needs.quality_gate.outputs.candidate_sha256 }}
+        run: |
+          set -euo pipefail
+          test "${#EXPECTED_SHA256}" -eq 64
+          printf '%s  %s\n' "$EXPECTED_SHA256" input/app-release.apk | sha256sum --check
       - name: Sign and verify permanent release certificate
         shell: bash
         env:

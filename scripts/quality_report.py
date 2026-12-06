@@ -171,8 +171,10 @@ def main():
     outcome = os.getenv("GATE_OUTCOME")
     add("Permanent automated quality gate", {"success":"PASS","failure":"FAIL","cancelled":"BLOCKED","skipped":"BLOCKED"}.get(outcome,"NOT_TESTED"), "Configured CI jobs only")
     add("Release APK compilation", result([(android, android_build)]), "Internal candidate, not production publication")
-    add("Automatic merge protection", "NOT_TESTED", "Repository branch protection separately configured and verified")
-    add("Production release protection", "NOT_TESTED", "Signing and release approval separate")
+    protection=read_json(ROOT/"repository-protection.json")
+    add("Automatic merge protection", "PASS" if all(protection.get("branches",{}).get(b,{}).get("verified") is True for b in ("main","development")) else "NOT_TESTED", "Actual read-only branch protection/ruleset evidence; admin setup separate")
+    add("Production release protection", "PARTIAL" if evidence.get("status")=="passed" else "NOT_TESTED", "Candidate hash bound to successful automated gate; signing environment reviewer verification remains separate")
+    add("Tracked Dart heap object leaks", both(suites,"PARTIAL"), "Flutter leak tracker on repeated major-feature lifecycle; native and whole-app physical retained heap are separate")
     if resources.get("error"):
         add("Emulator navigation/resource sampling", "FAIL", resources["error"])
     else:
