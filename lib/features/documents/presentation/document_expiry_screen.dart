@@ -6,13 +6,15 @@ import 'profile_document_picker.dart';
 import 'pdf_details_dialog.dart';
 
 class DocumentExpiryScreen extends StatefulWidget {
-  const DocumentExpiryScreen({super.key});
+  const DocumentExpiryScreen({super.key, this.repository, this.clock});
+  final DocumentProfileRepository? repository;
+  final DateTime Function()? clock;
   @override
   State<DocumentExpiryScreen> createState() => _DocumentExpiryScreenState();
 }
 
 class _DocumentExpiryScreenState extends State<DocumentExpiryScreen> {
-  final _repository = DocumentProfileRepository();
+  late final _repository = widget.repository ?? DocumentProfileRepository();
   List<Map<String, Object?>> _rows = [];
   String _filter = 'all';
   bool _loading = true, _error = false;
@@ -45,19 +47,13 @@ class _DocumentExpiryScreenState extends State<DocumentExpiryScreen> {
     }
   }
 
-  int? _days(Map<String, Object?> row) {
-    final date = DateTime.tryParse(row['expiry_date'] as String? ?? '');
-    if (date == null) return null;
-    final now = DateTime.now();
-    return DateTime.utc(date.year, date.month, date.day)
-        .difference(DateTime.utc(now.year, now.month, now.day)).inDays;
-  }
+  DateTime get _now => widget.clock?.call() ?? DateTime.now();
 
-  String _status(Map<String, Object?> row) {
-    final days = _days(row);
-    if (days == null) return 'unknown';
-    return days < 0 ? 'expired' : days <= 30 ? 'soon' : 'active';
-  }
+  int? _days(Map<String, Object?> row) =>
+      DocumentProfileRepository.daysUntil(row['expiry_date'], _now);
+
+  String _status(Map<String, Object?> row) =>
+      DocumentProfileRepository.expiryStatus(row['expiry_date'], _now);
 
   @override
   Widget build(BuildContext context) => Scaffold(

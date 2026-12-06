@@ -12,14 +12,15 @@ IconData pinIcon(PinKind kind) => switch (kind) {
 };
 
 class QuickAccessCard extends StatefulWidget {
-  const QuickAccessCard({super.key, required this.onOpen});
+  const QuickAccessCard({super.key, required this.onOpen, this.repository});
   final Future<void> Function(QuickPin) onOpen;
+  final QuickAccessRepository? repository;
   @override
   State<QuickAccessCard> createState() => _QuickAccessCardState();
 }
 
 class _QuickAccessCardState extends State<QuickAccessCard> {
-  final _repository = QuickAccessRepository();
+  late final _repository = widget.repository ?? QuickAccessRepository();
   List<QuickPin> _pins = [];
   StreamSubscription<void>? _changes;
   Timer? _debounce;

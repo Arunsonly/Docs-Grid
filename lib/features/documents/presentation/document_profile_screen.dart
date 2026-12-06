@@ -7,8 +7,9 @@ import 'profile_document_picker.dart';
 import '../../reminders/data/reminder_repository.dart';
 
 class DocumentProfileScreen extends StatefulWidget {
-  const DocumentProfileScreen({super.key, required this.document});
+  const DocumentProfileScreen({super.key, required this.document, this.repository});
   final DocumentRecord document;
+  final DocumentProfileRepository? repository;
 
   static Future<void> show(BuildContext context, DocumentRecord document) =>
       Navigator.of(context).push(MaterialPageRoute<void>(
@@ -19,7 +20,7 @@ class DocumentProfileScreen extends StatefulWidget {
 }
 
 class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
-  final _repository = DocumentProfileRepository();
+  late final _repository = widget.repository ?? DocumentProfileRepository();
   String _notes = '';
   DateTime? _expiry;
   List<String> _linkIds = [], _versionIds = [];
@@ -92,8 +93,8 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
       ],
     ));
     if (lead == null || !mounted) return;
-    final when = DateTime(expiry.year, expiry.month, expiry.day - lead, 9);
-    if (!when.isAfter(DateTime.now())) {
+    final when = DocumentProfileRepository.reminderDate(expiry, lead, DateTime.now());
+    if (when == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('That reminder date is already past. Choose a later date.')));
       return;

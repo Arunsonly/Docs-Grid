@@ -6,6 +6,8 @@ import 'package:crypto/crypto.dart';
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
+import 'package:docs_grid/features/documents/data/document_profile_repository.dart';
+import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
 import 'package:docs_grid/features/documents/data/home_dashboard_cache.dart';
 import 'package:docs_grid/features/documents/data/phone_recent_history.dart';
 import 'package:docs_grid/features/documents/data/phone_trash_origin.dart';
@@ -62,7 +64,8 @@ Map<String, List<Map<String, Object?>>> _backupRows({
   }] : <Map<String, Object?>>[],
 };
 
-Future<File> _makeBackup(Directory directory, {bool withReminder = false, bool withFolder = false, bool withCollection = false, bool deletedFolder = false, int documentCount = 1, bool identicalPayloads = false}) async {
+Future<File> _makeBackup(Directory directory, {bool withReminder = false, bool withFolder = false, bool withCollection = false, bool deletedFolder = false, int documentCount = 1, bool identicalPayloads = false,
+  void Function(Map<String, List<Map<String, Object?>>>)? configureRows}) async {
   final archive = Archive();
   final rows = _backupRows(withReminder: withReminder, withFolder: withFolder, withCollection: withCollection);
   if (deletedFolder) {
@@ -78,6 +81,7 @@ Future<File> _makeBackup(Directory directory, {bool withReminder = false, bool w
     return {...documentTemplate, 'id': id, 'sha256': sha256.convert(bytes).toString(),
       'size_bytes': bytes.length};
   });
+  configureRows?.call(rows);
   final metadataFiles = <Map<String, Object?>>[];
   for (final entry in rows.entries) {
     final bytes = Uint8List.fromList(utf8.encode(jsonEncode(entry.value)));
@@ -966,6 +970,51 @@ void main() {
       await sha256.bind(restoredFile.openRead()).first.then((digest) => digest.toString()),
       _pdfHash,
     );
+  });
+
+  test('major features survive real ZIP merge with colliding document identity', () async {
+    final existing = await _makeExistingPdf(temp);
+    await _insertExistingDocument(db, pdfFile: existing);
+    final oldHash = (await sha256.bind(existing.openRead()).first).toString();
+    final backup = await _makeBackup(temp, withFolder: true, withReminder: true,
+        documentCount: 2, configureRows: (rows) {
+      final documents = rows['documents']!;
+      documents[0]['metadata_json'] = jsonEncode({
+        'personal_notes_v1':'Policy note',
+        'linked_documents_v1':['large-document-1'],
+        'document_versions_v1':['document-1','large-document-1'],
+      });
+      documents[0]['expiry_date'] = '2035-01-10';
+      documents[1]['metadata_json'] = jsonEncode({
+        'document_versions_v1':['document-1','large-document-1'],
+      });
+      rows['settings']!.add({'key':QuickAccessRepository.settingsKey,
+        'value_json':jsonEncode([{'kind':'folder','id':'folder-1'}]),
+        'updated_at':'2026-01-01T00:00:00Z'});
+    });
+    expect(await service.restoreBackup(backup, confirm: (_) async => true,
+        mode: BackupRestoreMode.merge),2);
+    final records = await db.query('documents');
+    expect(records,hasLength(3));
+    final imported = records.singleWhere((r) => r['sha256'] == _pdfHash);
+    final id = imported['id'] as String;
+    expect(id,isNot('document-1'));
+    final profile = DocumentProfileRepository(database: AppDatabase.forTesting(() async => db));
+    final current = await profile.read(id);
+    expect(current.notes,'Policy note');
+    expect(current.expiry,DateTime(2035,1,10));
+    expect(current.links,['large-document-1']);
+    expect(current.versions,[id,'large-document-1']);
+    expect((await profile.read('large-document-1')).versions,[id,'large-document-1']);
+    final pins = await QuickAccessRepository(database: AppDatabase.forTesting(() async => db)).list();
+    expect(pins.single.name,'Insurance');
+    expect(pins.single.available,isTrue);
+    expect((await db.query('reminders',where:'id = ?',whereArgs:['reminder-1'])).single['document_id'],id);
+    expect((await sha256.bind(existing.openRead()).first).toString(),oldHash);
+    expect(await db.rawQuery('PRAGMA foreign_key_check'),isEmpty);
+    expect(await service.restoreBackup(backup, confirm: (_) async => true,
+        mode: BackupRestoreMode.merge),0);
+    expect((await db.query('documents')).length,3);
   });
 
   test('Merge remaps a folder ID already owned by a soft-deleted folder', () async {

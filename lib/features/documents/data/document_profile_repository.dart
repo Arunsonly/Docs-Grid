@@ -201,11 +201,37 @@ class DocumentProfileRepository {
     PortableSnapshotEvents.notifyDataChanged(affectedFolderIds: const <String?>{});
   }
 
+  static int? daysUntil(Object? raw, DateTime today) {
+    if (raw is! String) return null;
+    // Preserve the calendar date represented by the source, not its UTC offset.
+    final value = DateTime.tryParse(raw);
+    if (value == null || raw.length < 10) return null;
+    final day = DateTime.tryParse(raw.substring(0, 10));
+    if (day == null || dateKey(day) != raw.substring(0, 10)) return null;
+    return DateTime.utc(day.year, day.month, day.day)
+        .difference(DateTime.utc(today.year, today.month, today.day)).inDays;
+  }
+
+  static String expiryStatus(Object? raw, DateTime today) {
+    final days = daysUntil(raw, today);
+    if (days == null) return 'unknown';
+    return days < 0 ? 'expired' : days <= 30 ? 'soon' : 'active';
+  }
+
+  static DateTime? reminderDate(DateTime expiry, int leadDays, DateTime now) {
+    if (!const [0, 7, 15, 30].contains(leadDays)) {
+      throw ArgumentError.value(leadDays, 'leadDays');
+    }
+    final when = DateTime(expiry.year, expiry.month, expiry.day - leadDays, 9);
+    return when.isAfter(now) ? when : null;
+  }
+
   Future<int> upcomingCount(DateTime today) async {
     final db = await _database.database;
-    final end = DateTime(today.year, today.month, today.day + 30);
+    // Exclusive upper bound includes legacy ISO timestamps on day 30.
+    final end = DateTime(today.year, today.month, today.day + 31);
     final rows = await db.rawQuery(
-        'SELECT COUNT(*) AS total FROM documents WHERE deleted_at IS NULL AND expiry_date >= ? AND expiry_date <= ?',
+        'SELECT COUNT(*) AS total FROM documents WHERE deleted_at IS NULL AND expiry_date >= ? AND expiry_date < ?',
         [dateKey(today), dateKey(end)]);
     return (rows.single['total'] as int?) ?? 0;
   }

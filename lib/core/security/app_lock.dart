@@ -21,6 +21,8 @@ class AppLockController extends ChangeNotifier {
   bool _ready = false, _enabled = false, _locked = true, _authenticating = false;
   bool _backgrounded = false, _pendingUnlock = false;
   bool _readFailed = false;
+  bool _configurationBusy = false;
+  DateTime? _authenticatedAt;
   int _timeout = 0;
   DateTime? _backgroundAt;
   Future<void>? _loading;
@@ -78,6 +80,8 @@ class AppLockController extends ChangeNotifier {
       if (!_backgrounded) {
         _backgrounded = true;
         _backgroundAt = time;
+        _pendingUnlock = false;
+        _authenticatedAt = null;
         if (_enabled && _timeout == 0) _locked = true;
         notifyListeners();
       }
@@ -85,23 +89,28 @@ class AppLockController extends ChangeNotifier {
     }
     if (state != AppLifecycleState.resumed || !_backgrounded) return;
     _backgrounded = false;
-    if (_enabled && !_authenticating &&
-        shouldLock(_backgroundAt, time, _timeout)) {
+    if (_enabled && shouldLock(_backgroundAt, time, _timeout)) {
       _locked = true;
     }
-    if (_enabled && _pendingUnlock) {
+    if (_enabled && _pendingUnlock && _authenticatedAt != null &&
+        !time.isBefore(_authenticatedAt!) &&
+        time.difference(_authenticatedAt!) <= const Duration(seconds: 10)) {
+      // Permit the immediate return from a successful system credential
+      // activity; a stale result cannot unlock a much later resume.
       _locked = false;
-      _pendingUnlock = false;
     }
+    _pendingUnlock = false;
+    _authenticatedAt = null;
     _backgroundAt = null;
     notifyListeners();
   }
 
   Future<bool> unlock() async {
-    if (!_ready || !_enabled || !_locked || _authenticating) return false;
+    if (!_ready || !_enabled || !_locked || _authenticating || _configurationBusy) return false;
     if (!await _authenticate()) return false;
     if (_backgrounded) {
       _pendingUnlock = true;
+      _authenticatedAt = DateTime.now();
     } else {
       _locked = false;
     }
@@ -110,30 +119,43 @@ class AppLockController extends ChangeNotifier {
   }
 
   Future<bool> setEnabled(bool value) async {
-    if (!_ready || _authenticating || locked) return false;
+    if (!_ready || _authenticating || locked || _configurationBusy) return false;
     if (value == _enabled) return true;
-    if (value && !await available()) return false;
-    if (!await _authenticate()) return false;
-    final prefs = await _preferences();
-    if (!await prefs.setBool(enabledKey, value)) {
-      throw StateError('Could not save App Lock');
+    _configurationBusy = true;
+    try {
+      if (value && !await available()) return false;
+      if (!await _authenticate()) return false;
+      final prefs = await _preferences();
+      if (!await prefs.setBool(enabledKey, value)) {
+        throw StateError('Could not save App Lock');
+      }
+      _enabled = value;
+      _pendingUnlock = value && _backgrounded;
+      _authenticatedAt = _pendingUnlock ? DateTime.now() : null;
+      _locked = value && _backgrounded;
+      notifyListeners();
+      return true;
+    } finally {
+      _configurationBusy = false;
     }
-    _enabled = value;
-    _pendingUnlock = value && _backgrounded;
-    _locked = value && _backgrounded;
-    notifyListeners();
-    return true;
   }
 
   Future<void> setTimeout(int seconds) async {
-    if (!_ready || !_enabled || locked || !choices.contains(seconds)) {
+    if (!_ready || !_enabled || locked || _authenticating || _configurationBusy ||
+        !choices.contains(seconds)) {
       throw StateError('Invalid App Lock setting');
     }
-    final prefs = await _preferences();
-    if (!await prefs.setInt(timeoutKey, seconds)) throw StateError('Could not save lock timeout');
-    _timeout = seconds;
-    notifyListeners();
+    _configurationBusy = true;
+    try {
+      final prefs = await _preferences();
+      if (!await prefs.setInt(timeoutKey, seconds)) throw StateError('Could not save lock timeout');
+      _timeout = seconds;
+      notifyListeners();
+    } finally {
+      _configurationBusy = false;
+    }
   }
+
 }
 
 /// Wrap the entire Navigator, not only Home. Routes remain mounted, so a
