@@ -1,4 +1,5 @@
 import 'core/storage/storage_information_screen.dart';
+import 'core/security/app_lock.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
@@ -105,6 +106,7 @@ class _DocsGridAppState extends State<DocsGridApp> {
           brightness: Brightness.dark,
         ),
       ),
+      builder: (context, child) => AppLockGate(child: child ?? const SizedBox.shrink()),
       home: DocsGridHome(
         darkMode: _themeMode == ThemeMode.dark,
         onDarkModeChanged: _setDarkMode,
@@ -883,7 +885,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
       children: [
-        _sectionTitle('PREFERENCES'),
+        _sectionTitle('APPEARANCE'),
         _settingsCard([
           SwitchListTile(
             secondary: const Icon(Icons.dark_mode_outlined),
@@ -939,7 +941,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
             onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HistoryScreen())),
           ),
         ]),
-        _sectionTitle('DATA & STORAGE'),
+        _sectionTitle('STORAGE & SECURITY'),
         _settingsCard([
           ListTile(
             leading: const Icon(Icons.backup_outlined),
@@ -958,6 +960,16 @@ class _SettingsScreenState extends State<_SettingsScreen> {
             subtitle: const Text('Storage usage · Cache management'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StorageInformationScreen())),
+          ),
+          mutedDivider,
+          ListTile(
+            leading: const Icon(Icons.lock_outline),
+            title: const Text('App Lock', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: const Text('Device authentication'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => const AppLockScreen(),
+            )),
           ),
         ]),
       ],

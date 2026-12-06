@@ -3,10 +3,12 @@ import Flutter
 import UniformTypeIdentifiers
 import CryptoKit
 import UserNotifications
+import LocalAuthentication
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, UIDocumentPickerDelegate, UIDocumentInteractionControllerDelegate {
     private let channelName = "docsgrid/storage"
+    private var appLockContext: LAContext?
     private let currentBookmarkKey = "docsgrid_storage_bookmark"
     private let bookmarkListKey = "docsgrid_storage_bookmarks"
     private let phoneFolderBookmarkKey = "docsgrid_phone_browse_bookmark"
@@ -30,6 +32,35 @@ import UserNotifications
     ) -> Bool {
         GeneratedPluginRegistrant.register(with: self)
         if let controller = window?.rootViewController as? FlutterViewController {
+            let lockChannel = FlutterMethodChannel(name: "docsgrid/app_lock",
+                binaryMessenger: controller.binaryMessenger)
+            lockChannel.setMethodCallHandler { [weak self] call, result in
+                guard let self else { result(false); return }
+                let context = LAContext()
+                var error: NSError?
+                switch call.method {
+                case "available":
+                    result(context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error))
+                case "authenticate":
+                    guard self.appLockContext == nil else {
+                        result(FlutterError(code: "BUSY", message: "Authentication is already in progress.", details: nil))
+                        return
+                    }
+                    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+                        result(false)
+                        return
+                    }
+                    self.appLockContext = context
+                    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock DocsGrid") { success, _ in
+                        DispatchQueue.main.async {
+                            self.appLockContext = nil
+                            context.invalidate()
+                            result(success)
+                        }
+                    }
+                default: result(FlutterMethodNotImplemented)
+                }
+            }
             let channel = FlutterMethodChannel(name: channelName, binaryMessenger: controller.binaryMessenger)
             channel.setMethodCallHandler { [weak self] call, result in
                 guard let self else {

@@ -6,7 +6,7 @@ concurrency:
 
 on:
   push:
-    branches: [development, main, feature/complete-ten-features, fix/crop-ocr-performance, feature/docsgrid-document-engine-upgrade, feature/docsgrid-completion-pr19, fix/grid-ui-selection-search-import]
+    branches: [development, main, feature/complete-ten-features, fix/crop-ocr-performance, feature/docsgrid-document-engine-upgrade, feature/docsgrid-completion-pr19, fix/grid-ui-selection-search-import, feature/document-management-major]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -241,7 +241,7 @@ jobs:
           p = Path('android/app/src/main/AndroidManifest.xml')
           s = p.read_text()
           marker = '<application'
-          permissions = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n    '
+          permissions = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    '
           s = s.replace(marker, permissions + marker, 1)
           receivers = '''\n    <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"/>\n    <receiver android:enabled="true" android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">\n        <intent-filter>\n            <action android:name="android.intent.action.BOOT_COMPLETED"/>\n            <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>\n            <action android:name="android.intent.action.QUICKBOOT_POWERON"/>\n        </intent-filter>\n    </receiver>\n    '''
           if 'ScheduledNotificationReceiver' not in s:
@@ -546,6 +546,8 @@ jobs:
           from pathlib import Path
           p = Path('ios/Runner/Info.plist')
           s = p.read_text()
+          if '<key>NSFaceIDUsageDescription</key>' not in s:
+              s = s.replace('<dict>', '<dict>\n\t<key>NSFaceIDUsageDescription</key>\n\t<string>Authenticate to unlock DocsGrid.</string>', 1)
           if '<key>CFBundleDocumentTypes</key>' not in s:
               document_types = '''
               <key>CFBundleDocumentTypes</key>

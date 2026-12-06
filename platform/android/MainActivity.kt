@@ -45,6 +45,9 @@ class MainActivity : FlutterActivity() {
     private val channelName = "docsgrid/storage"
     private val requestChooseFolder = 4817
     private val requestMediaStoreRename = 4818
+    private val requestAppLockCredential = 4819
+    private var appLockResult: MethodChannel.Result? = null
+    private var appLockCancellation: android.os.CancellationSignal? = null
     private data class PendingMediaRename(
         val uri: Uri,
         val name: String,
@@ -317,8 +320,71 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) { return unknown }
     }
 
+    private fun finishAppLock(success: Boolean) {
+        val result = appLockResult
+        appLockResult = null
+        appLockCancellation = null
+        result?.success(success)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun authenticateAppLock(result: MethodChannel.Result) {
+        if (appLockResult != null) {
+            result.error("BUSY", "Authentication is already in progress.", null)
+            return
+        }
+        val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+        if (keyguard == null || !keyguard.isDeviceSecure) {
+            result.success(false)
+            return
+        }
+        appLockResult = result
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val allowed = android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                val biometric = getSystemService(android.hardware.biometrics.BiometricManager::class.java)
+                if (biometric != null && biometric.canAuthenticate(allowed) ==
+                    android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS) {
+                    val cancellation = android.os.CancellationSignal()
+                    appLockCancellation = cancellation
+                    val prompt = android.hardware.biometrics.BiometricPrompt.Builder(this)
+                        .setTitle("Unlock DocsGrid")
+                        .setSubtitle("Use your device authentication")
+                        .setAllowedAuthenticators(allowed)
+                        .build()
+                    prompt.authenticate(cancellation, mainExecutor,
+                        object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                            override fun onAuthenticationSucceeded(value: android.hardware.biometrics.BiometricPrompt.AuthenticationResult) {
+                                if (appLockCancellation === cancellation) finishAppLock(true)
+                            }
+                            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                                if (appLockCancellation === cancellation) finishAppLock(false)
+                            }
+                        })
+                    return
+                }
+            }
+            // Older Android releases use the system credential confirmation
+            // activity; never substitute a custom PIN or bypass authentication.
+            val credential = keyguard.createConfirmDeviceCredentialIntent("Unlock DocsGrid", "Confirm your screen lock")
+            if (credential == null) finishAppLock(false)
+            else startActivityForResult(credential, requestAppLockCredential)
+        } catch (_: Exception) {
+            finishAppLock(false)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "docsgrid/app_lock")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "available" -> result.success(getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure == true)
+                    "authenticate" -> authenticateAppLock(result)
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "docsgrid/app_lifecycle")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -1684,6 +1750,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        appLockCancellation?.cancel()
+        finishAppLock(false)
         gridWatchSink = null
         stopGridWatches()
         storageObservationForeground = false
@@ -2550,6 +2618,10 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Android API; retained for broad device compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestAppLockCredential) {
+            finishAppLock(resultCode == Activity.RESULT_OK)
+            return
+        }
         if (requestCode == requestMediaStoreRename) {
             val pending = pendingMediaRename
             pendingMediaRename = null
