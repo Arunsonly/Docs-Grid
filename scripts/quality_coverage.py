@@ -37,6 +37,9 @@ REQUIRED_TESTS = (
     "scripts/smoke_android_upgrade.py",
     "scripts/test_android_upgrade.py",
     "docs/QUALITY_PHYSICAL_DEVICE_ACCEPTANCE.md",
+    "scripts/native_dependency_inventory.gradle",
+    "scripts/quality_native_security.py",
+    "scripts/test_quality_native_security.py",
 )
 
 def coverage(text):

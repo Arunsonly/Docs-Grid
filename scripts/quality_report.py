@@ -147,6 +147,11 @@ def main():
     add("Stress testing", both(perf, "PARTIAL"), "10k/100k database records; not 100k physical PDFs")
     add("Performance testing", both(perf), "Defined repository benchmarks; device performance separate")
     add("Security testing", result([(android, "OSV dependency scan (resolved Dart packages)"), (android, "Retired feature APK binary audit")], "PARTIAL"), "Dart known vulnerabilities and scoped APK audit")
+    for platform,folder in (("Android",a),("iOS",i)):
+        native=read_json(folder/"native-security.json")
+        add(platform+" native dependency and manifest audit",
+            {"passed":"PASS","partial":"PARTIAL","failed":"FAIL"}.get(native.get("status"),"NOT_TESTED"),
+            "Resolved dependencies and supported OSV advisory coverage; unscanned dependencies remain explicitly listed")
     add("Data integrity testing", both(suites, "PARTIAL"), "Defined database, file and checksum tests")
     add("Backup and restore testing", both(suites), "Defined host-side backup/restore suite; devices separate")
     add("Crash recovery testing", both(suites, "PARTIAL"), "Durable journal fault simulation, not every device crash")

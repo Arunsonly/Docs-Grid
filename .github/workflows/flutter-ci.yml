@@ -452,6 +452,19 @@ jobs:
           mkdir -p quality-reports
           "$AAPT" dump permissions "$APK" > quality-reports/apk-permissions.txt
           python3 scripts/audit_retired_features.py --apk "$APK" --permissions quality-reports/apk-permissions.txt --output quality-reports/apk-audit.json
+      - name: Resolved Android native dependency and manifest audit
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          export DOCSGRID_NATIVE_INVENTORY="$PWD/quality-reports/android-native-inventory.json"
+          cd android
+          ./gradlew --no-daemon -I ../scripts/native_dependency_inventory.gradle :app:docsGridNativeInventory
+          cd ..
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          APKANALYZER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools" -name apkanalyzer -type f | sort -V | tail -n 1)"
+          test -x "$APKANALYZER"
+          "$APKANALYZER" manifest print "$APK" > quality-reports/android-release-manifest.xml
+          python3 scripts/quality_native_security.py --platform android --inventory quality-reports/android-native-inventory.json --manifest quality-reports/android-release-manifest.xml --output quality-reports/native-security.json
       - name: Upload verified Release APK
         uses: actions/upload-artifact@v4
         with:
@@ -731,6 +744,12 @@ jobs:
           flutter test test/quality_fault_fuzz_test.dart --reporter expanded 2>&1 | tee quality-reports/fuzz-fault.txt
       - name: Build iOS without code signing
         run: flutter build ios --no-codesign
+      - name: Resolved iOS native dependency and plist audit
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          python3 scripts/quality_native_security.py --platform ios --root ios --plist build/ios/iphoneos/Runner.app/Info.plist --output quality-reports/native-security.json
+          if test -f ios/Podfile.lock; then cp ios/Podfile.lock quality-reports/Podfile.lock; fi
       - name: Upload detailed quality evidence
         if: always()
         uses: actions/upload-artifact@v4
