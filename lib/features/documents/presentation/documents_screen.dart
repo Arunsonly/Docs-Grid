@@ -3302,7 +3302,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           ),
         if (_isStartupHome && _search.text.trim().isEmpty &&
             HomeSections.enabled.value.contains('quick_access'))
-          QuickAccessCard(onOpen: _openQuickPin),
+          QuickAccessCard(onOpen: _openQuickPin, active: widget.active),
         if (!widget.favoritesOnly && !widget.recentOnly &&
             _search.text.trim().isEmpty)
           Padding(
@@ -3470,7 +3470,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           ),
         if (_isStartupHome && _search.text.trim().isEmpty &&
             HomeSections.enabled.value.contains('upcoming_expiry'))
-          const UpcomingExpiryCard(),
+          UpcomingExpiryCard(active: widget.active),
         if (_isStartupHome && _search.text.trim().isEmpty &&
             HomeSections.enabled.value.contains('duplicates'))
           Padding(

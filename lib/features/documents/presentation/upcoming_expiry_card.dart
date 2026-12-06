@@ -6,7 +6,8 @@ import '../data/document_profile_repository.dart';
 import 'document_expiry_screen.dart';
 
 class UpcomingExpiryCard extends StatefulWidget {
-  const UpcomingExpiryCard({super.key});
+  const UpcomingExpiryCard({super.key, this.active = true});
+  final bool active;
   @override
   State<UpcomingExpiryCard> createState() => _UpcomingExpiryCardState();
 }
@@ -16,20 +17,35 @@ class _UpcomingExpiryCardState extends State<UpcomingExpiryCard> {
   StreamSubscription<void>? _changes;
   Timer? _debounce;
   int _generation = 0;
+  bool _dirty = true;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _load();
+      if (mounted && widget.active) _load();
     });
     _changes = PortableSnapshotEvents.changes.listen((_) {
+      _dirty = true;
+      if (!widget.active) return;
       _debounce?.cancel();
       _debounce = Timer(const Duration(milliseconds: 400), _load);
     });
   }
 
+  @override
+  void didUpdateWidget(covariant UpcomingExpiryCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.active && oldWidget.active) {
+      _debounce?.cancel(); _generation++; _dirty = true;
+    } else if (widget.active && !oldWidget.active && _dirty) {
+      unawaited(_load());
+    }
+  }
+
   Future<void> _load() async {
+    if (!mounted || !widget.active) { _dirty = true; return; }
+    _dirty = false;
     final generation = ++_generation;
     try {
       final count = await DocumentProfileRepository().upcomingCount(DateTime.now());

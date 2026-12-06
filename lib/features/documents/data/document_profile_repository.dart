@@ -164,8 +164,11 @@ class DocumentProfileRepository {
     final row = rows.single;
     final metadata = decodeMetadata(row['metadata_json']);
     final notes = metadata[notesKey];
+    final expiryRaw = row['expiry_date'];
+    final expiry = daysUntil(expiryRaw, DateTime(2000)) == null ? null
+        : DateTime.parse((expiryRaw as String).substring(0, 10));
     return (notes: notes is String ? notes : '',
-        expiry: DateTime.tryParse(row['expiry_date'] as String? ?? ''),
+        expiry: expiry,
         links: ids(metadata[linksKey]), versions: ids(metadata[versionsKey]));
   }
 
@@ -231,7 +234,9 @@ class DocumentProfileRepository {
     // Exclusive upper bound includes legacy ISO timestamps on day 30.
     final end = DateTime(today.year, today.month, today.day + 31);
     final rows = await db.rawQuery(
-        'SELECT COUNT(*) AS total FROM documents WHERE deleted_at IS NULL AND expiry_date >= ? AND expiry_date < ?',
+        '''SELECT COUNT(*) AS total FROM documents
+        WHERE deleted_at IS NULL AND expiry_date >= ? AND expiry_date < ?
+        AND date(substr(expiry_date,1,10), '+0 days') = substr(expiry_date,1,10)''',
         [dateKey(today), dateKey(end)]);
     return (rows.single['total'] as int?) ?? 0;
   }

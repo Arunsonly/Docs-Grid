@@ -12,7 +12,8 @@ IconData pinIcon(PinKind kind) => switch (kind) {
 };
 
 class QuickAccessCard extends StatefulWidget {
-  const QuickAccessCard({super.key, required this.onOpen, this.repository});
+  const QuickAccessCard({super.key, required this.onOpen, this.repository, this.active = true});
+  final bool active;
   final Future<void> Function(QuickPin) onOpen;
   final QuickAccessRepository? repository;
   @override
@@ -25,22 +26,36 @@ class _QuickAccessCardState extends State<QuickAccessCard> {
   StreamSubscription<void>? _changes;
   Timer? _debounce;
   int _generation = 0;
-  bool _failed = false;
+  bool _failed = false, _dirty = true;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _load(); });
+    WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && widget.active) _load(); });
     _changes = PortableSnapshotEvents.changes.listen((_) {
+      _dirty = true;
+      if (!widget.active) return;
       _debounce?.cancel();
       _debounce = Timer(const Duration(milliseconds: 400), _load);
     });
   }
 
   @override
+  void didUpdateWidget(covariant QuickAccessCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.active && oldWidget.active) {
+      _debounce?.cancel(); _generation++; _dirty = true;
+    } else if (widget.active && !oldWidget.active && _dirty) {
+      unawaited(_load());
+    }
+  }
+
+  @override
   void dispose() { _debounce?.cancel(); _changes?.cancel(); super.dispose(); }
 
   Future<void> _load() async {
+    if (!mounted || !widget.active) { _dirty = true; return; }
+    _dirty = false;
     final generation = ++_generation;
     try {
       final pins = await _repository.list();
