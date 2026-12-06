@@ -44,6 +44,30 @@ void main() {
     lock.dispose(); restart.dispose();
   });
 
+  testWidgets('locked gate hides document UI until successful device authentication', (tester) async {
+    SharedPreferences.setMockInitialValues({AppLockController.enabledKey:true});
+    final lock = AppLockController(channel: channel);
+    await tester.runAsync(lock.load);
+    await tester.pumpWidget(MaterialApp(home: AppLockGate(controller: lock,
+      child: const Text('Private document contents'))));
+    expect(find.text('Private document contents'), findsNothing);
+    expect(find.text('Unlock'), findsOneWidget);
+    authenticated = false;
+    await tester.tap(find.text('Unlock'));
+    await tester.pump();
+    await tester.pump();
+    expect(lock.locked, isTrue);
+    expect(find.text('Private document contents'), findsNothing);
+    authenticated = true;
+    await tester.tap(find.text('Unlock'));
+    await tester.pump();
+    await tester.pump();
+    expect(lock.locked, isFalse);
+    expect(find.text('Private document contents'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    lock.dispose();
+  });
+
   test('delay uses actual elapsed background time and rejects clock rollback', () async {
     final lock = AppLockController(channel: channel);
     await lock.load();

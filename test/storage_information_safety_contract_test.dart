@@ -11,7 +11,9 @@ void main() {
     expect(source,contains("entry['size']"));
     final settings=File('lib/main.dart').readAsStringSync();
     expect(settings,contains("_sectionTitle('DOCUMENT MANAGEMENT')"));
-    expect(settings,contains("_sectionTitle('DATA & STORAGE')"));
+    expect(settings,contains("_sectionTitle('STORAGE & SECURITY')"));
+    expect(settings,contains("Text('App Lock'"));
+    expect(settings,contains("Text('Backup & Recovery'"));
     expect(settings,contains("Text('Storage Information'"));
   });
 }

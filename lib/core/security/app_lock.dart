@@ -182,7 +182,8 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final blocked = _lock.locked;
     return Stack(fit: StackFit.expand, children: [
-      Offstage(offstage: blocked, child: ExcludeFocus(excluding: blocked, child: widget.child)),
+      Offstage(offstage: blocked, child: TickerMode(enabled: !blocked,
+        child: ExcludeFocus(excluding: blocked, child: widget.child))),
       if (blocked) Material(
         color: Theme.of(context).scaffoldBackgroundColor,
         child: SafeArea(child: Center(child: SingleChildScrollView(

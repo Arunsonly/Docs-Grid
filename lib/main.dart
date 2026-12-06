@@ -54,7 +54,8 @@ void main() {
 }
 
 class DocsGridApp extends StatefulWidget {
-  const DocsGridApp({super.key});
+  const DocsGridApp({super.key, this.appLockController});
+  final AppLockController? appLockController;
 
   @override
   State<DocsGridApp> createState() => _DocsGridAppState();
@@ -106,7 +107,8 @@ class _DocsGridAppState extends State<DocsGridApp> {
           brightness: Brightness.dark,
         ),
       ),
-      builder: (context, child) => AppLockGate(child: child ?? const SizedBox.shrink()),
+      builder: (context, child) => AppLockGate(
+        controller: widget.appLockController, child: child ?? const SizedBox.shrink()),
       home: DocsGridHome(
         darkMode: _themeMode == ThemeMode.dark,
         onDarkModeChanged: _setDarkMode,

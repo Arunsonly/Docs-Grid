@@ -1,10 +1,23 @@
 import 'dart:ui' show Size;
 
 import 'package:docs_grid/main.dart';
+import 'package:docs_grid/core/security/app_lock.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:docs_grid/features/folders/presentation/folders_screen.dart';
 import 'package:docs_grid/features/documents/presentation/phone_storage_browser_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+Future<void> pumpUnlockedApp(WidgetTester tester) async {
+  SharedPreferences.setMockInitialValues({});
+  final lock = AppLockController();
+  await tester.runAsync(lock.load);
+  expect(lock.ready, isTrue);
+  expect(lock.locked, isFalse);
+  await tester.pumpWidget(DocsGridApp(appLockController: lock));
+  await tester.pump();
+  addTearDown(lock.dispose);
+}
 
 void main() {
   testWidgets('DocsGrid Dashboard home scaffold renders', (tester) async {
@@ -12,7 +25,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(const DocsGridApp());
+    await pumpUnlockedApp(tester);
 
     expect(find.text('DocsGrid'), findsOneWidget);
     expect(find.text('Home'), findsOneWidget);
@@ -27,7 +40,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const DocsGridApp());
+    await pumpUnlockedApp(tester);
     await tester.tap(find.text('Grid').last);
     await tester.pump();
 
@@ -63,7 +76,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const DocsGridApp());
+    await pumpUnlockedApp(tester);
     await tester.tap(find.text('Grid').last);
     await tester.pump();
     final gridState = tester.state(find.byType(FoldersScreen));
