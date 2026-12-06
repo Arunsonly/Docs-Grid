@@ -31,6 +31,39 @@ void main() {
     } finally { await db.close(); }
   });
 
+  test('relationship remapping drops unmapped and self links and preserves notes', () {
+    final input = jsonEncode({'favorite':true,'personal_notes_v1':'keep',
+      'linked_documents_v1':['oldA','oldB','missing'],
+      'document_versions_v1':['oldB','oldA','missing']});
+    final result = DocumentProfileRepository.remapMetadata(input,
+        {'oldA':'newA','oldB':'newB'},'newA') as String;
+    expect(jsonDecode(result), {'favorite':true,'personal_notes_v1':'keep',
+      'linked_documents_v1':['newB'],'document_versions_v1':['newB','newA']});
+  });
+
+  test('version order and link edits do not delete files or overwrite notes', () async {
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    try {
+      await db.execute('CREATE TABLE documents (id TEXT PRIMARY KEY, name TEXT, deleted_at TEXT, metadata_json TEXT, expiry_date TEXT)');
+      for (final id in ['a','b','c']) {
+        await db.insert('documents',{'id':id,'name':id,'metadata_json':'{"favorite":true}'});
+      }
+      final repository = DocumentProfileRepository(database: AppDatabase.forTesting(() async => db));
+      await repository.saveNotes('a','keep');
+      await repository.setLink('a','b',linked:true);
+      await repository.addVersion('a','b',newer:true);
+      await repository.addVersion('a','c',newer:false);
+      expect((await repository.read('a')).versions,['b','a','c']);
+      expect((await repository.read('c')).versions,['b','a','c']);
+      expect((await repository.read('a')).links,['b']);
+      await repository.removeVersion('a','b');
+      expect((await repository.read('b')).versions,isEmpty);
+      expect((await repository.read('a')).versions,['a','c']);
+      expect((await repository.read('a')).notes,'keep');
+      expect((await db.query('documents')).length,3);
+    } finally { await db.close(); }
+  });
+
   test('invalid legacy metadata cannot silently be replaced', () {
     expect(() => DocumentProfileRepository.decodeMetadata('{broken'),throwsFormatException);
     expect(() => DocumentProfileRepository.decodeMetadata('[]'),throwsFormatException);

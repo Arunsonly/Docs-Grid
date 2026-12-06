@@ -20,6 +20,7 @@ import '../../core/storage/storage_location_service.dart';
 import '../../core/storage/storage_migration_gate.dart';
 import '../../core/storage/portable_snapshot_events.dart';
 import '../documents/data/document_repository.dart';
+import '../documents/data/document_profile_repository.dart';
 import '../documents/data/smart_collection_selection.dart';
 import '../documents/data/phone_portable_state.dart';
 import '../folders/data/folder_repository.dart';
@@ -2344,6 +2345,8 @@ Future<int?> _restoreBackupLocked(
           if (duplicateDocumentIds.contains(oldId)) continue;
           final copy = Map<String, Object?>.from(row);
           copy['id'] = documentIdMap[oldId];
+          copy['metadata_json'] = DocumentProfileRepository.remapMetadata(
+              copy['metadata_json'], documentIdMap, documentIdMap[oldId]!);
           final oldFolderId = row['folder_id'] as String?;
           copy['folder_id'] = oldFolderId == null ? null : folderIdMap[oldFolderId];
           final oldCategoryId = row['category_id'] as String?;
@@ -3474,6 +3477,8 @@ Future<int?> _restoreBackupLocked(
           ..['folder_id'] = row['folder_id'] == null ? null : folderIdMap[row['folder_id']]
           ..['category_id'] = row['category_id'] == null ? null : categoryIdMap[row['category_id']]
           ..['storage_uri'] = linkedUri;
+        copy['metadata_json'] = DocumentProfileRepository.remapMetadata(
+            copy['metadata_json'], documentIdMap, newId);
         if (linkedUri == null) {
           missingPdfs++;
           final metadata = <String, dynamic>{};

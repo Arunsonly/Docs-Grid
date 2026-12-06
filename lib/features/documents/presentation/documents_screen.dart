@@ -12,6 +12,7 @@ import '../data/home_dashboard_cache.dart';
 import '../data/home_organization_repository.dart';
 import 'home_organization_card.dart';
 import 'home_customisation_screen.dart';
+import 'upcoming_expiry_card.dart';
 import 'document_profile_screen.dart';
 import 'organization_browser_screen.dart';
 import '../data/duplicate_index.dart';
@@ -3427,6 +3428,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               ),
             ),
           ),
+        if (_isStartupHome && _search.text.trim().isEmpty &&
+            HomeSections.enabled.value.contains('upcoming_expiry'))
+          const UpcomingExpiryCard(),
         if (_isStartupHome && _search.text.trim().isEmpty &&
             HomeSections.enabled.value.contains('duplicates'))
           Padding(
