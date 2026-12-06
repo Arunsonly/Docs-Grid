@@ -144,4 +144,24 @@ void main() {
     expect(managed, [OrganizationSection.collections, OrganizationSection.tags]);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('View all browses; long press still manages', (tester) async {
+    final repository = _ProbeRepository();
+    final browsed = <OrganizationSection>[];
+    final managed = <OrganizationSection>[];
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: HomeOrganizationCard(
+      active:true, repository:repository, onOpen: (_) async {},
+      onManage:(section) async {managed.add(section);},
+      onViewAll:(section) async {browsed.add(section);},
+    ))));
+    await tester.tap(find.byKey(const ValueKey('home-organize-categories')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('View all'));
+    await tester.pumpAndSettle();
+    expect(browsed,[OrganizationSection.categories]);
+    expect(managed,isEmpty);
+    await tester.longPress(find.byKey(const ValueKey('home-organize-categories')));
+    await tester.pumpAndSettle();
+    expect(managed,[OrganizationSection.categories]);
+  });
 }

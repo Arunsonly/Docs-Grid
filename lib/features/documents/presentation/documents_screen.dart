@@ -11,6 +11,7 @@ import '../data/document_repository.dart';
 import '../data/home_dashboard_cache.dart';
 import '../data/home_organization_repository.dart';
 import 'home_organization_card.dart';
+import 'organization_browser_screen.dart';
 import '../data/duplicate_index.dart';
 import 'duplicate_files_screen.dart';
 import 'smart_collections_screen.dart';
@@ -2187,6 +2188,42 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
+  Future<void> _browseOrganization(OrganizationSection section) async {
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => OrganizationBrowserScreen(
+        section: section, onManage: _openOrganizationManager,
+        onOpen: _openOrganizationDocument,
+        onAction: (id, action) async {
+          final document = await _repository.getById(id);
+          if (!mounted || document == null) return;
+          if (action == 'reminder') {
+            await _addReminder(document);
+          } else {
+            await _handleRecentAction(document, action);
+          }
+        },
+        onBulkAction: (ids, action) async {
+          final documents = <DocumentRecord>[];
+          for (final id in ids) {
+            final document = await _repository.getById(id);
+            if (document != null) documents.add(document);
+          }
+          if (!mounted || documents.isEmpty) return;
+          if (action == 'share') {
+            await _bulkShareDocuments(documents);
+          } else if (action == 'move') {
+            await _bulkMoveDocuments(documents);
+          } else if (action == 'copy') {
+            await _bulkCopyDocuments(documents);
+          } else if (action == 'trash') {
+            await _bulkDeleteDocuments(documents);
+          }
+        },
+      ),
+    ));
+  }
+
   Future<void> _openOrganizationManager(OrganizationSection section) async {
     if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) {
@@ -3332,6 +3369,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             key: const ValueKey('home-organization-card'),
             active: widget.active,
             onManage: _openOrganizationManager,
+            onViewAll: _browseOrganization,
             onOpen: _openOrganizationDocument,
           ),
         if (!widget.favoritesOnly && !widget.recentOnly &&

@@ -80,4 +80,35 @@ void main() {
     expect(groups.any((g)=>g.id=='builtin-collection-untagged'), isFalse);
     expect(groups.any((g)=>g.id=='custom'), isTrue);
   });
+
+  test('All smart collections deduplicates across visible definitions and paginates', () async {
+    await add('one', category:null);
+    await add('two', category:null, tag:false);
+    await add('three', trashed:true, category:null);
+    await add('four', missing:true, category:null);
+    final groups = await repository.groups(OrganizationSection.collections);
+    expect(groups.first.id, '');
+    final pending = groups.firstWhere((g) => g.name == 'Pending Work');
+    expect(pending.count, 1);
+    expect((await repository.preview(OrganizationSection.collections, pending)).single.id, 'one');
+    final first = await repository.page(OrganizationSection.collections, groups.first, limit:1);
+    final second = await repository.page(OrganizationSection.collections, groups.first, after:first.last, limit:1);
+    expect([...first,...second].map((p)=>p.id).toSet(), {'one','two'});
+    expect(await repository.page(OrganizationSection.collections, groups.first, after:second.last, limit:1), isEmpty);
+    expect(await repository.count(OrganizationSection.collections, groups.first), 2);
+    expect((await repository.page(OrganizationSection.collections, groups.first, search:'two')).single.id, 'two');
+  });
+
+  test('folder results are not limited to twelve Home previews', () async {
+    for (var i=0; i<125; i++) {
+      await add('p${i.toString().padLeft(3,'0')}');
+    }
+    final group = (await repository.groups(OrganizationSection.categories)).last;
+    expect(group.count,125);
+    final first = await repository.page(OrganizationSection.categories, group);
+    final second = await repository.page(OrganizationSection.categories, group, after:first.last);
+    final third = await repository.page(OrganizationSection.categories, group, after:second.last);
+    expect([first.length,second.length,third.length],[60,60,5]);
+    expect([...first,...second,...third].map((p)=>p.id).toSet().length,125);
+  });
 }

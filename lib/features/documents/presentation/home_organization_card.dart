@@ -9,10 +9,11 @@ import 'document_thumbnail.dart';
 class HomeOrganizationCard extends StatefulWidget {
   const HomeOrganizationCard({
     super.key, required this.active, required this.onManage,
-    required this.onOpen, this.repository,
+    required this.onOpen, this.repository, this.onViewAll,
   });
   final bool active;
   final Future<void> Function(OrganizationSection section) onManage;
+  final Future<void> Function(OrganizationSection section)? onViewAll;
   final Future<void> Function(String documentId) onOpen;
   final HomeOrganizationRepository? repository;
 
@@ -128,8 +129,8 @@ class _HomeOrganizationCardState extends State<HomeOrganizationCard> {
     }
   }
 
-  Future<void> _manage(OrganizationSection section) async {
-    await widget.onManage(section);
+  Future<void> _manage(OrganizationSection section, {bool browse = false}) async {
+    await (browse ? widget.onViewAll ?? widget.onManage : widget.onManage)(section);
     if (mounted && widget.active && _section == section) {
       await _loadSection(section, preferredId: _group?.id);
     }
@@ -202,7 +203,7 @@ class _HomeOrganizationCardState extends State<HomeOrganizationCard> {
             Row(children: [
               Expanded(child: Text(_labels[section.index],
                   style: theme.textTheme.titleSmall)),
-              TextButton(onPressed: () => _manage(section),
+              TextButton(onPressed: () => _manage(section, browse: true),
                   child: const Text('View all')),
             ]),
             if (_groups.isNotEmpty)
@@ -212,7 +213,7 @@ class _HomeOrganizationCardState extends State<HomeOrganizationCard> {
                 separatorBuilder: (_, _) => const SizedBox(width: 6),
                 itemBuilder: (_, index) {
                   final group = _groups[index];
-                  return ChoiceChip(label: Text(group.name),
+                  return ChoiceChip(label: Text(group.count == null ? group.name : '${group.name} (${group.count})'),
                       selected: _group?.id == group.id,
                       onSelected: (_) => _choose(group));
                 },
@@ -238,7 +239,7 @@ class _HomeOrganizationCardState extends State<HomeOrganizationCard> {
                         documentId: row.id, storagePath: row.uri,
                         sizeBytes: row.sizeBytes)),
                     const SizedBox(height: 4),
-                    Text('${row.name}.pdf', maxLines: 2, overflow: TextOverflow.ellipsis,
+                    Text(row.name.toLowerCase().endsWith('.pdf') ? row.name : '${row.name}.pdf', maxLines: 2, overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelSmall),
                   ]),
                 ));
