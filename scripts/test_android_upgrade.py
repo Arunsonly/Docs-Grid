@@ -38,5 +38,17 @@ class UpgradeTests(unittest.TestCase):
         with patch("prepare_android_upgrade_apks.run",return_value="package: name='other' versionCode='12015'"):
             with self.assertRaises(RuntimeError):
                 version("aapt","apk")
-        with patch("prepare_android_upgrade_apks.run",return_value="Signer #1 certificate SHA-256 digest: "+"ab"*32):
+        with patch("prepare_android_upgrade_apks.run",return_value="Number of signers: 1\nSigner #1 certificate SHA-256 digest: "+"ab"*32):
             self.assertEqual(fingerprint("apksigner","apk"),"ab"*32)
+
+    def test_actual_apksigner_v3_output_and_reject_conflicts(self):
+        digest="ab"*32
+        report="Number of signers: 1\nV3.0 Signer: certificate SHA-256 digest: "+digest
+        with patch("prepare_android_upgrade_apks.run",return_value=report):
+            self.assertEqual(fingerprint("apksigner","apk"),digest)
+        with patch("prepare_android_upgrade_apks.run",return_value=report+"\nV2 Signer: certificate SHA-256 digest: "+digest):
+            self.assertEqual(fingerprint("apksigner","apk"),digest)
+        for bad in (report.replace("signers: 1","signers: 2"),report+"\nV2 Signer: certificate SHA-256 digest: "+"cd"*32,report.replace(digest,"ab"),report.split("\n")[1]):
+            with patch("prepare_android_upgrade_apks.run",return_value=bad):
+                with self.assertRaises(RuntimeError):
+                    fingerprint("apksigner","apk")

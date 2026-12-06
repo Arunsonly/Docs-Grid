@@ -49,10 +49,12 @@ def version(aapt, apk):
 
 def fingerprint(signer,apk):
     result=run(signer,"verify","--verbose","--print-certs",str(apk))
-    values=re.findall(r"^Signer #\d+ certificate SHA-256 digest:\s*([a-fA-F0-9:]+)",result,re.M)
-    if len(values)!=1:
-        raise RuntimeError("Expected one verified APK certificate")
-    return values[0].replace(":","").lower()
+    counts=re.findall(r"^Number of signers: *([0-9]+) *$",result,re.M)
+    values=re.findall(r"^(?:Signer #1|V[0-9]+(?:\.[0-9]+)* Signer): certificate SHA-256 digest: *([0-9a-fA-F:]+) *$",result,re.M)
+    digests={v.replace(":","").lower() for v in values}
+    if counts!=["1"] or len(digests)!=1 or not all(re.fullmatch("[a-f0-9]{64}",v) for v in digests):
+        raise RuntimeError("Expected one verified APK certificate with matching scheme digests")
+    return next(iter(digests))
 
 def main():
     p=argparse.ArgumentParser()
