@@ -4,8 +4,11 @@ import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.result.UnresolvedDependencyResult
 
 gradle.projectsEvaluated {
+    // Init scripts also run in Flutter's included plugin build, which
+    // deliberately has no :app. Register only in the requested main build.
+    if (gradle.parent != null) return
     def app = gradle.rootProject.findProject(':app')
-    if (app == null) throw new GradleException('Missing Android application project')
+    if (app == null) throw new GradleException('Missing Android application project in root build')
     app.tasks.register('docsGridNativeInventory') {
         doLast {
             def runtime = app.configurations.getByName('releaseRuntimeClasspath')
