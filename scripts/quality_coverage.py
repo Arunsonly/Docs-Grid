@@ -20,6 +20,17 @@ REQUIRED_TESTS = (
     "test/ios_recovery_parity_contract_test.dart",
     "scripts/smoke_android_fresh_grid.py",
     "scripts/benchmark_android_cold_launch.py",
+    "test/app_lock_test.dart",
+    "test/document_profile_repository_test.dart",
+    "test/quick_access_repository_test.dart",
+    "test/major_feature_regression_test.dart",
+    "test/major_feature_ui_test.dart",
+    "test/major_feature_security_contract_test.dart",
+    "scripts/quality_release_evidence.py",
+    "scripts/test_quality_release_evidence.py",
+    "scripts/benchmark_android_full_display.py",
+    "scripts/test_android_full_display.py",
+    "scripts/test_quality_emulator_health.py",
 )
 
 def coverage(text):
@@ -63,7 +74,10 @@ def main():
         if not args.lcov:
             parser.error("LCOV file is required")
         hit, total = coverage(args.lcov.read_text())
-        report = f"Application line coverage: {hit}/{total} ({100 * hit / total:.2f}%). Measured lines only; no threshold yet."
+        percent = 100 * hit / total
+        if percent < 50.0:
+            raise SystemExit(f"Coverage regression: {percent:.2f}% < 50.0%")
+        report = f"Application line coverage: {hit}/{total} ({percent:.2f}%). Minimum measured Dart line coverage: 50.0%."
         print(report)
         if os.getenv("GITHUB_STEP_SUMMARY"):
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as out:

@@ -1,0 +1,53 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from quality_release_evidence import validate
+
+class EvidenceTests(unittest.TestCase):
+    def fixture(self, root):
+        def write(name, value):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(value) if isinstance(value, dict) else value)
+        for system in ("Linux", "macOS"):
+            write(f"docsgrid-coverage-{system}/lcov.info", "SF:lib/a.dart\nDA:1,1\nDA:2,0\nend_of_record\n")
+            write(f"docsgrid-quality-evidence-{system}/tests.txt", "00:00 +635: All tests passed!\n")
+            write(f"docsgrid-quality-evidence-{system}/analyzer.txt", "No issues found!\n")
+        sha = "a" * 64
+        write("docsgrid-quality-evidence-Linux/apk-audit.json", {"apk_sha256":sha,"apk_bytes":66983747})
+        timing = {"git_commit":"candidate","apk_sha256":sha,"iterations":7,
+                  "samples_ms":[3000]*7,"p50_ms":3000,"p95_ms":3000}
+        write("startup/cold-launch.json",timing)
+        write("startup/full-display.json",{**timing,"metric":"Android reportFullyDrawn"})
+        write("startup/fresh-grid.json",{"stage":"passed","empty_grid_visible":True,
+              "grid_screen_seen":True,"observed_ms":3000})
+        write("startup/resources.json",{"status":"measured","cycles":15,
+              "samples":[{"pss_kib":100000}]*16,"pss_delta_kib":0})
+        return write
+
+    def test_valid_evidence(self):
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            self.fixture(root)
+            self.assertEqual(validate(root,"candidate")["status"],"passed")
+
+    def test_stale_and_missing_evidence_fails(self):
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            self.fixture(root)
+            self.assertEqual(validate(root,"different")["status"],"failed")
+            (root/"startup/full-display.json").unlink()
+            self.assertEqual(validate(root,"candidate")["status"],"failed")
+
+    def test_regression_and_empty_coverage_fail(self):
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            write=self.fixture(root)
+            write("startup/cold-launch.json",{"git_commit":"candidate","apk_sha256":"a"*64,
+                  "iterations":7,"samples_ms":[9000]*7,"p50_ms":9000,"p95_ms":9000})
+            write("docsgrid-coverage-Linux/lcov.info","SF:lib/a.dart\nDA:1,0\nend_of_record\n")
+            result=validate(root,"candidate")
+            self.assertEqual(result["status"],"failed")
+            self.assertTrue(any("TTID regression" in e for e in result["errors"]))
+            self.assertTrue(any("Linux" in e for e in result["errors"]))

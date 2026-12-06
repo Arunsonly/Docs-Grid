@@ -308,12 +308,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: docsgrid-osv-dependency-scan
+          overwrite: true
           path: quality-reports/osv.json
           if-no-files-found: warn
           retention-days: 14
       - name: Check regression inventory and quality tooling
         run: |
-          python3 -m unittest discover -s scripts -p 'test_quality_coverage.py' -v
+          python3 -m unittest discover -s scripts -p 'test_quality_*.py' -v
           python3 scripts/quality_coverage.py --inventory
       - name: Retired feature source and dependency audit
         run: python3 scripts/audit_retired_features.py --output quality-reports/source-audit.json
@@ -360,6 +361,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: docsgrid-coverage-${{ runner.os }}
+          overwrite: true
           path: coverage/lcov.info
           if-no-files-found: error
           retention-days: 14
@@ -401,6 +403,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: docsgrid-android-debug-apk
+          overwrite: true
           path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
           retention-days: 14
@@ -452,6 +455,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: docsgrid-android-release-evaluation-apk
+          overwrite: true
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
@@ -460,6 +464,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: docsgrid-quality-evidence-Linux
+          overwrite: true
           path: quality-reports/
           if-no-files-found: warn
           retention-days: 14
@@ -476,9 +481,10 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: docsgrid-android-release-evaluation-apk
+          overwrite: true
           path: artifacts/release
       - name: Verify TTID parser and percentile calculations
-        run: python3 -m unittest discover -s scripts -p 'test_android_cold_launch.py' -v
+        run: python3 -m unittest discover -s scripts -p 'test_android_*.py' -v
       - name: Enable hardware-accelerated Android virtualization
         run: |
           set -euo pipefail
@@ -519,12 +525,14 @@ jobs:
           script: |
             python3 scripts/smoke_android_fresh_grid.py --apk artifacts/release/app-release.apk --output startup-results/fresh-grid.json
             python3 scripts/benchmark_android_cold_launch.py --apk artifacts/release/app-release.apk --output startup-results/cold-launch.json --iterations 7 --warmups 1
+            python3 scripts/benchmark_android_full_display.py --apk artifacts/release/app-release.apk --output startup-results/full-display.json
             python3 scripts/profile_android_resources.py --output startup-results/resources.json
       - name: Upload startup timing baseline and sample data
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: docsgrid-android-cold-launch-baseline
+          overwrite: true
           path: startup-results/*.json
           if-no-files-found: warn
           retention-days: 14
@@ -639,6 +647,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: docsgrid-coverage-${{ runner.os }}
+          overwrite: true
           path: coverage/lcov.info
           if-no-files-found: error
           retention-days: 14
@@ -667,6 +676,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: docsgrid-quality-evidence-macOS
+          overwrite: true
           path: quality-reports/
           if-no-files-found: warn
           retention-days: 14
@@ -728,18 +738,24 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: docsgrid-android-cold-launch-baseline
+          overwrite: true
           path: quality-collected/startup
+      - name: Enforce required evidence and regression budgets
+        id: evidence
+        if: steps.enforce.outcome == 'success'
+        run: python3 scripts/quality_release_evidence.py --root quality-collected --commit "$GITHUB_SHA" --output quality-collected/required-evidence.json
       - name: Generate detailed quality report (including not tested)
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-          GATE_OUTCOME: ${{ steps.enforce.outcome }}
+          GATE_OUTCOME: ${{ steps.enforce.outcome == 'success' && steps.evidence.outcome == 'success' && 'success' || 'failure' }}
         run: python3 scripts/quality_report.py
       - name: Upload detailed quality report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: docsgrid-complete-quality-report
+          overwrite: true
           path: quality-report/
           if-no-files-found: error
           retention-days: 14
@@ -755,6 +771,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: docsgrid-android-release-evaluation-apk
+          overwrite: true
           path: input
       - name: Sign and verify permanent release certificate
         shell: bash

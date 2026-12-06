@@ -7,11 +7,13 @@ import re
 import urllib.request
 from quality_coverage import coverage
 
-BASELINE = {"commit": "49393e0753b548e87f926210790360d3a42e5721",
-            "run_id": 45389313055, "dart_files": 61, "apk_bytes": 97601715,
-            "android_coverage_percent": 48.25, "ios_coverage_percent": 48.24,
-            "android_analyzer_infos": 232, "ios_analyzer_infos": 232,
-            "android_tests": 561, "ios_tests": 561, "android_ttid_p50_ms": 3225}
+# CI #2014 verified passing artifacts, not the failed attempt.
+BASELINE = {"commit": "a1aef1187be56df023deb19defdd897384d1cbb1",
+            "run_id": 47630108504, "dart_files": 79, "apk_bytes": 66983747,
+            "android_coverage_percent": 51.4, "ios_coverage_percent": 51.4,
+            "android_analyzer_infos": 252, "ios_analyzer_infos": 252,
+            "android_tests": 635, "ios_tests": 635, "android_ttid_p50_ms": 3376,
+            "android_ttid_p95_ms": 3839, "android_pss_delta_kib": 1500}
 ROOT = Path("quality-collected")
 
 def read_json(path):
@@ -32,8 +34,8 @@ def metric_count(text, pattern):
 
 def fetch_jobs():
     url = (os.environ["GITHUB_API_URL"] + "/repos/" + os.environ["GITHUB_REPOSITORY"]
-           + "/actions/runs/" + os.environ["GITHUB_RUN_ID"] + "/attempts/"
-           + os.environ["GITHUB_RUN_ATTEMPT"] + "/jobs?per_page=100")
+           + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]
+           + "/jobs?filter=latest&per_page=100")
     request = urllib.request.Request(url, headers={
         "Authorization": "Bearer " + os.environ["GH_TOKEN"],
         "Accept": "application/vnd.github+json",
@@ -63,9 +65,13 @@ def main():
     cold = read_json(ROOT / "startup/cold-launch.json")
     fresh = read_json(ROOT / "startup/fresh-grid.json")
     resources = read_json(ROOT / "startup/resources.json")
+    full_display = read_json(ROOT / "startup/full-display.json")
+    evidence = read_json(ROOT / "required-evidence.json")
     metrics = {"dart_files": source.get("dart_files"), "dart_lines": source.get("dart_lines"),
                "apk_bytes": apk.get("apk_bytes"), "apk_sha256": apk.get("apk_sha256"),
                "android_ttid_p50_ms": cold.get("p50_ms"), "android_ttid_p95_ms": cold.get("p95_ms"),
+               "android_ttfd_p50_ms": full_display.get("p50_ms"),
+               "android_ttfd_p95_ms": full_display.get("p95_ms"),
                "android_resource_samples": resources.get("samples"),
                "android_pss_delta_kib": resources.get("pss_delta_kib"),
                "mutation": mutation.get("mutants"), "source_audit": source,
@@ -125,7 +131,7 @@ def main():
     add("Regression testing", both(suites, "PARTIAL"), "Existing contracts and tested active features")
     add("Android functionality testing", result([(android, suites)], "PARTIAL"), "Host-side plus fresh Grid emulator evidence")
     add("iOS functionality testing", result([(ios, suites)], "PARTIAL"), "macOS host tests, not physical iPhone")
-    add("Code coverage", both("Validate and summarize coverage", "PARTIAL"), "Measured Dart lines; no full active-code or native threshold")
+    add("Code coverage", both("Validate and summarize coverage", "PARTIAL"), "50% minimum measured Dart line coverage; native coverage remains unmeasured")
     add("Dead code re-audit", result([(android, "Retired feature source and dependency audit")], "PARTIAL"), "Known retired symbols and import reachability only")
     add("Unused dependency re-audit", result([(android, "Retired feature source and dependency audit")], "PARTIAL"), "Retired ML Kit only; complete dependency utilization not proven")
     add("Memory leakage testing", "PARTIAL" if resources.get("status") == "measured" else "NOT_TESTED", "PSS trend does not prove heap leak absence")
@@ -145,6 +151,8 @@ def main():
     add("Fresh installation testing", "PASS" if fresh.get("stage") == "passed" and fresh.get("empty_grid_visible") is True else ("FAIL" if fresh.get("error") else "NOT_TESTED"), "Android emulator only")
     add("Existing installation update testing", "NOT_TESTED", "Requires signed old APK/IPA and retained fixture install")
     add("Android cold startup testing", "PASS" if cold.get("iterations") == 7 and cold.get("p50_ms") else "NOT_TESTED", "Seven measured emulator TTID launches, not TTFD")
+    add("Android full display testing", "PASS" if full_display.get("iterations") == 7 and full_display.get("p50_ms") else "NOT_TESTED", "Android reportFullyDrawn; core Home readiness, unlocked empty emulator")
+    add("Mandatory evidence and regression budgets", "PASS" if evidence.get("status") == "passed" else ("FAIL" if evidence.get("errors") else "NOT_TESTED"), "Coverage/test count, APK identity, fresh Grid, TTID/TTFD and PSS evidence")
     add("APK integrity testing", result([(android, "Validate Release APK integrity, identity and signing"), (android, "Retired feature APK binary audit")]), "Internal evaluation signing and retired OCR fingerprints")
     add("iOS build testing", result([(ios, ios_build)]), "Unsigned build, not signed IPA")
     add("Android-iOS feature parity testing", both(suites, "PARTIAL"), "Shared host suites, native device parity not certified")
@@ -156,7 +164,7 @@ def main():
     if resources.get("error"):
         add("Emulator navigation/resource sampling", "FAIL", resources["error"])
     else:
-        add("Emulator navigation/resource sampling", "PARTIAL" if resources.get("status") == "measured" else "NOT_TESTED", "Five repeated tab-navigation cycles")
+        add("Emulator navigation/resource sampling", "PARTIAL" if resources.get("status") == "measured" else "NOT_TESTED", "Fifteen repeated tab-navigation cycles; bounded resource sampling")
     step_evidence = [
         {"job": job["name"], "step": step["name"], "conclusion": step.get("conclusion")}
         for job in jobs for step in job.get("steps", [])

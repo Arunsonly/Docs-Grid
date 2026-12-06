@@ -16,8 +16,23 @@ def sample():
     if not match:
         raise RuntimeError("Could not read application PSS")
     cpu = adb("shell", "dumpsys", "cpuinfo")
-    match_cpu = re.search(r"([\d.]+)%\s+\d+/" + re.escape(PACKAGE) + r":", cpu)
-    return {"pss_kib": int(match.group(1)), "cpu_percent_sample": float(match_cpu.group(1)) if match_cpu else None}
+    match_cpu = re.search(r"([\d.]+)%\s+\d+/" + re.escape(PACKAGE) + r"(?:\s*:|\s)", cpu)
+    cpu_percent = float(match_cpu.group(1)) if match_cpu else None
+    if cpu_percent is None:
+        pid = adb("shell", "pidof", PACKAGE).split()
+        if len(pid) == 1:
+            try:
+                top = adb("shell", "top", "-b", "-n", "2", "-d", "1", "-p", pid[0], timeout=15)
+                index = None
+                for line in top.splitlines():
+                    fields = line.split()
+                    if fields and fields[0] == "PID":
+                        index = next((i for i, f in enumerate(fields) if f in ("%CPU", "CPU%")), None)
+                    elif fields and fields[0] == pid[0] and index is not None and len(fields) > index:
+                        cpu_percent = float(fields[index].rstrip("%"))
+            except (RuntimeError, ValueError):
+                pass
+    return {"pss_kib": int(match.group(1)), "cpu_percent_sample": cpu_percent}
 
 def select(name, ordinal):
     target = f"{name} Tab {ordinal} of 3"
@@ -52,7 +67,7 @@ def main():
             raise RuntimeError("Application process is missing")
         select("Home", 2)
         report["samples"].append(sample())
-        for cycle in range(5):
+        for cycle in range(15):
             select("Phone", 1)
             select("Grid", 3)
             select("Home", 2)
@@ -60,6 +75,7 @@ def main():
                 raise RuntimeError("Application process restarted during navigation")
             report["samples"].append(sample())
         report["status"] = "measured"
+        report["cycles"] = 15
         report["pss_delta_kib"] = report["samples"][-1]["pss_kib"] - report["samples"][0]["pss_kib"]
     except Exception as error:
         report["error"] = str(error)
