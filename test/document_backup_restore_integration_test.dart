@@ -1034,12 +1034,14 @@ void main() {
     final exported = await service.createBackup();
     expect(await exported.exists(),isTrue);
     final targetDir = await Directory('${temp.path}/second_database').create();
+    final originalDocuments = appDocuments;
+    final originalPaths = {for (final row in await db.query('documents')) row['storage_uri']};
+    appDocuments = await Directory('${temp.path}/restored_app_documents').create();
     final target = await _openV7Database(targetDir);
     try {
       final targetDb = AppDatabase.forTesting(() async => target);
       final targetService = DocumentToolsService(database: targetDb);
-      // Fresh target database with the existing host fixture root: the restore
-      // must verify/reuse matching payloads rather than duplicate or overwrite.
+      // Fresh target database AND distinct physical root: require actual restore.
       expect(await targetService.restoreBackup(exported,confirm: (_) async => true),2);
       final recovered = await DocumentProfileRepository(database: targetDb).read('document-1');
       expect(recovered.notes,'Persist this note');
@@ -1050,11 +1052,15 @@ void main() {
       for (final row in await target.query('documents')) {
         expect(row['sha256'],hashes[row['id']]);
         final raw = row['storage_uri'] as String;
+        expect(originalPaths, isNot(contains(raw)));
         final file = raw.startsWith('file:') ? File.fromUri(Uri.parse(raw)) : File(raw);
         expect((await sha256.bind(file.openRead()).first).toString(),hashes[row['id']]);
       }
       expect(await target.rawQuery('PRAGMA foreign_key_check'),isEmpty);
-    } finally { await target.close(); }
+    } finally {
+      appDocuments = originalDocuments;
+      await target.close();
+    }
   });
 
   test('Merge remaps a folder ID already owned by a soft-deleted folder', () async {

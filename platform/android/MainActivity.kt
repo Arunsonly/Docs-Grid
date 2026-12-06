@@ -33,6 +33,15 @@ import java.util.concurrent.TimeUnit
 private class MissingStorageChildException(message: String) : IllegalStateException(message)
 
 class MainActivity : FlutterActivity() {
+    private var fullDisplayReported = false
+
+    // FlutterActivity normally reports fully drawn on its first Flutter frame.
+    // DocsGrid reports it only after the authoritative Home readiness handshake.
+    // Do not invoke the base implementation: that would measure TTID as TTFD.
+    override fun onFlutterUiDisplayed() {
+        // Rendering/first-frame dispatch remains owned by Flutter's delegate.
+    }
+
     // Storage providers may perform a remote query for every directory.
     // A small bounded pool keeps scans responsive without creating unbounded IO.
     private val storageExecutor = ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(64))
@@ -391,8 +400,11 @@ class MainActivity : FlutterActivity() {
                     "reportFullDisplay" -> {
                         // Called after Flutter's authoritative Home state is
                         // rendered, not on first frame or a cached summary.
-                        android.util.Log.i("DocsGridFullDisplay", "core_home_ready")
-                        reportFullyDrawn()
+                        if (!fullDisplayReported) {
+                            fullDisplayReported = true
+                            android.util.Log.i("DocsGridFullDisplay", "core_home_ready")
+                            reportFullyDrawn()
+                        }
                         result.success(null)
                     }
                     "moveTaskToBack" -> {

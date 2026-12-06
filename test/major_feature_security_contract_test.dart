@@ -24,9 +24,14 @@ void main() {
   test('canceled native authentication cannot bypass elapsed background timeout', () async {
     SharedPreferences.setMockInitialValues({});
     Completer<bool>? result;
+    final authenticationEntered=Completer<void>();
     messenger.setMockMethodCallHandler(channel,(call) async {
       if(call.method=='available') return true;
-      if(call.method=='authenticate') return result==null ? true : await result!.future;
+      if(call.method=='authenticate') {
+        if(result==null) return true;
+        authenticationEntered.complete();
+        return await result!.future;
+      }
       return null;
     });
     final lock=AppLockController(channel:channel);
@@ -35,7 +40,7 @@ void main() {
     await lock.setTimeout(30);
     result=Completer<bool>();
     final disabling=lock.setEnabled(false);
-    await Future<void>.delayed(Duration.zero);
+    await authenticationEntered.future;
     final at=DateTime(2030,1,1);
     lock.lifecycle(AppLifecycleState.paused,now:at);
     lock.lifecycle(AppLifecycleState.resumed,now:at.add(const Duration(seconds:31)));
@@ -50,6 +55,9 @@ void main() {
     final android=File('platform/android/MainActivity.kt').readAsStringSync();
     final ios=File('platform/ios/AppDelegate.swift').readAsStringSync();
     final workflow=File('.github/workflows/flutter-ci.yml').readAsStringSync();
+    expect(android,contains('override fun onFlutterUiDisplayed()'));
+    expect(android,isNot(contains('super.onFlutterUiDisplayed()')));
+    expect(android,contains('if (!fullDisplayReported)'));
     expect(android,contains('keyguard.isDeviceSecure'));
     expect(android,contains('BIOMETRIC_STRONG'));
     expect(android,contains('DEVICE_CREDENTIAL'));

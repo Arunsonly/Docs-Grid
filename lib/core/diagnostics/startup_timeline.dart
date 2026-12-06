@@ -3,8 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-/// Diagnostic markers only: compiled out of ordinary APKs.
-/// Emits timing and stage names, never user data or paths.
+/// Android full-display readiness and opt-in diagnostic timing markers.
+/// Detailed diagnostic logging is disabled in ordinary APKs; no user data or paths.
 class StartupTimeline {
   StartupTimeline._();
 
