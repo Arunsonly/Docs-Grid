@@ -25,6 +25,7 @@ class EvidenceTests(unittest.TestCase):
         write("upgrade/upgrade.json",{"status":"passed","candidate_commit":"candidate","candidate_original_sha256":sha,
             "permanent_baseline_verified":True,"previous_fixture_verified":True,"in_place_upgrade_verified":True,
             "permission_recovery_verified":True,"force_stop_relaunch_verified":True,"memory_trim_relaunch_verified":True,
+            "native_lock_enable_verified":True,"native_lock_cancel_verified":True,"native_lock_unlock_verified":True,
             "previous_version":12014,"candidate_version":12015})
         write("startup/resources.json",{"status":"measured","cycles":15,
               "samples":[{"pss_kib":100000}]*16,"pss_delta_kib":0,

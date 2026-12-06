@@ -92,6 +92,94 @@ def show_fixture(name):
 def grant():
     adb("shell","appops","set",PACKAGE,"MANAGE_EXTERNAL_STORAGE","allow")
 
+def scroll_settings_to_lock():
+    deadline=time.monotonic()+25
+    while time.monotonic()<deadline:
+        current=nodes()
+        item=unique_node(current,"App Lock",prefix=True)
+        if item is not None:
+            tap(item)
+            return
+        size=adb("shell","wm","size")
+        matches=re.findall(r"(\d+)x(\d+)",size)
+        if not matches:
+            raise RuntimeError("Cannot determine disposable emulator display size")
+        width,height=map(int,matches[-1])
+        adb("shell","input","swipe",str(width//2),str(height*3//4),
+            str(width//2),str(height//4),"350")
+        time.sleep(.4)
+    raise RuntimeError("App Lock setting not visible")
+
+def credential_screen(current):
+    return [n for n in current if
+            n.get("package","") in ("com.android.systemui","com.android.settings")
+            and (n.get("password")=="true" or
+                 n.get("resource-id","").split("/")[-1] in ("pinEntry","lockPassword","passwordEntry"))]
+
+def wait_credential():
+    deadline=time.monotonic()+25
+    while time.monotonic()<deadline:
+        current=nodes()
+        fields=credential_screen(current)
+        if fields:
+            return fields[0]
+        for title in ("Use PIN","Use password","Use screen lock","Use device credential"):
+            item=unique_node(current,title)
+            if item is not None and item.get("package") in ("com.android.systemui","com.android.settings"):
+                tap(item)
+                break
+        time.sleep(.4)
+    raise RuntimeError("Android system credential screen did not appear")
+
+def enter_test_pin(pin):
+    # This is a disposable emulator's own newly configured credential,
+    # never a user's actual PIN or an app authentication bypass.
+    field=wait_credential()
+    tap(field)
+    for digit in pin:
+        adb("shell","input","keyevent","KEYCODE_"+digit)
+    time.sleep(.5)
+    if credential_screen(nodes()):
+        adb("shell","input","keyevent","KEYCODE_ENTER")
+
+def locked_view():
+    current=nodes()
+    return unique_node(current,"Unlock") is not None and find_grid_tab(current) is None
+
+def test_native_lock(name, path, expected, report):
+    if os.environ.get("GITHUB_ACTIONS")!="true" or adb("shell","getprop","ro.kernel.qemu")!="1":
+        raise RuntimeError("Native PIN test requires disposable CI emulator")
+    pin="2468"
+    configured=adb("shell","locksettings","set-pin",pin)
+    if "set to" not in configured.lower():
+        raise RuntimeError("Could not configure disposable device credential")
+    select("Home",2)
+    click("Settings")
+    scroll_settings_to_lock()
+    click("Enable App Lock",prefix=True)
+    enter_test_pin(pin)
+    wait_node("Authentication",prefix=True)
+    report["native_lock_enable_verified"]=True
+    adb("shell","am","force-stop",PACKAGE)
+    adb("shell","am","start","-W","-n",ACTIVITY)
+    wait_node("Unlock")
+    if not locked_view():
+        raise RuntimeError("Locked app exposes navigation")
+    click("Unlock")
+    wait_credential()
+    adb("shell","input","keyevent","KEYCODE_BACK")
+    wait_node("Unlock")
+    if not locked_view():
+        raise RuntimeError("Canceled authentication exposed library")
+    report["native_lock_cancel_verified"]=True
+    click("Unlock")
+    enter_test_pin(pin)
+    home_ready()
+    show_fixture(name)
+    if pdf_path()!=path or digest(path)!=expected:
+        raise RuntimeError("Authentication changed or lost fixture")
+    report["native_lock_unlock_verified"]=True
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--input-dir",type=Path,required=True)
@@ -179,7 +267,7 @@ def main():
         # simulates the full kernel OOM killer or physical low-RAM hardware.
         adb("shell","input","keyevent","KEYCODE_HOME")
         time.sleep(2)
-        trim=adb("shell","am","send-trim-memory",PACKAGE,"RUNNING_CRITICAL")
+        trim=adb("shell","am","send-trim-memory",PACKAGE,"COMPLETE")
         if re.search(r"error|exception|unknown|not found|no process",trim,re.I):
             raise RuntimeError("Memory trim was rejected: "+trim)
         launch()
@@ -187,6 +275,8 @@ def main():
         if pdf_path()!=path or digest(path)!=expected:
             raise RuntimeError("Memory trim changed fixture bytes or identity")
         report["memory_trim_relaunch_verified"]=True
+        report["stage"]="native_device_credential"
+        test_native_lock(name,path,expected,report)
         report["pdf_sha256"]=expected
         report["status"]="passed"
         report["stage"]="passed"

@@ -154,6 +154,7 @@ def main():
     add("Fresh installation testing", "PASS" if fresh.get("stage") == "passed" and fresh.get("empty_grid_visible") is True else ("FAIL" if fresh.get("error") else "NOT_TESTED"), "Android emulator only")
     add("Existing installation update testing", "PARTIAL" if upgrade.get("status") == "passed" else ("FAIL" if upgrade.get("error") else "NOT_TESTED"),
         "Authentic earlier Android APK and candidate re-signed with ephemeral test key; actual install -r and retained PDF. Physical phone and iOS signed upgrade separate")
+    add("Native Android device credential testing", "PASS" if all(upgrade.get(k) is True for k in ("native_lock_enable_verified","native_lock_cancel_verified","native_lock_unlock_verified")) else "NOT_TESTED", "Disposable emulator PIN enable, canceled prompt and correct unlock; physical biometrics and iOS separate")
     add("Memory trim and retained PDF", "PASS" if upgrade.get("memory_trim_relaunch_verified") else "NOT_TESTED", "Android OS trim callback and fixture retention, not full physical low-RAM stress")
     add("Permission revocation and force-stop recovery", "PASS" if upgrade.get("permission_recovery_verified") and upgrade.get("force_stop_relaunch_verified") else "NOT_TESTED", "Android emulator fixture only")
     add("Android cold startup testing", "PASS" if cold.get("iterations") == 7 and cold.get("p50_ms") else "NOT_TESTED", "Seven measured emulator TTID launches, not TTFD")

@@ -35,6 +35,8 @@ REQUIRED_TESTS = (
     "test/performance/major_feature_scale_test.dart",
     "scripts/prepare_android_upgrade_apks.py",
     "scripts/smoke_android_upgrade.py",
+    "scripts/test_android_upgrade.py",
+    "docs/QUALITY_PHYSICAL_DEVICE_ACCEPTANCE.md",
 )
 
 def coverage(text):

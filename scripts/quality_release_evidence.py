@@ -77,7 +77,8 @@ def validate(root, commit):
             upgrade.get("candidate_original_sha256")==sha and
             all(upgrade.get(k) is True for k in ("permanent_baseline_verified","previous_fixture_verified",
                 "in_place_upgrade_verified","permission_recovery_verified","force_stop_relaunch_verified",
-                "memory_trim_relaunch_verified")),
+                "memory_trim_relaunch_verified","native_lock_enable_verified",
+                "native_lock_cancel_verified","native_lock_unlock_verified")),
             "In-place upgrade/permission recovery evidence missing or incorrect", errors)
     require(type(upgrade.get("previous_version")) is int and type(upgrade.get("candidate_version")) is int
             and upgrade["previous_version"] < upgrade["candidate_version"], "APK upgrade version did not increase", errors)
