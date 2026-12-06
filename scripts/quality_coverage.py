@@ -43,6 +43,8 @@ REQUIRED_TESTS = (
     "test/major_feature_heap_leak_test.dart",
     "scripts/quality_repository_protection.py",
     "scripts/test_quality_repository_protection.py",
+    "scripts/physical_android_resources.py",
+    "scripts/test_quality_physical_resources.py",
 )
 
 def coverage(text):
