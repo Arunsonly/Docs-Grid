@@ -853,6 +853,27 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    // Lightweight invalidation token, no PDF row query or filesystem walk.
+    private fun phonePdfVolumeSnapshot(): Map<String, Any> {
+        if (android.os.Build.VERSION.SDK_INT < 30 ||
+            !Environment.isExternalStorageManager()) return mapOf("complete" to false)
+        return try {
+            val volumes = MediaStore.getExternalVolumeNames(this).toList().sorted()
+            val states = linkedMapOf<String, Map<String, Any>>()
+            volumes.forEachIndexed { index, volume ->
+                states[volume] = mapOf(
+                    "version" to MediaStore.getVersion(this, volume),
+                    "generation" to MediaStore.getGeneration(this, volume),
+                    "label" to if (volume == MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                        "Internal" else "External storage $index"
+                )
+            }
+            mapOf("complete" to volumes.isNotEmpty(), "volumes" to states)
+        } catch (_: Exception) {
+            mapOf("complete" to false)
+        }
+    }
+
     private fun queryPhonePdfIndex(
         scopedSelections: Map<String, Pair<String, List<String>>>? = null
     ): Map<String, Any> {
@@ -1323,6 +1344,7 @@ class MainActivity : FlutterActivity() {
                                     mapOf("uri" to it, "name" to if (hasAllFiles) "Internal storage" else "DocsGrid/Folders")
                                 })
                             }
+                            "phonePdfVolumeSnapshot" -> result.success(phonePdfVolumeSnapshot())
                             "queryPhonePdfIndex" -> result.success(queryPhonePdfIndex())
                             "queryPhonePdfChanges" -> {
                                 val mediaUris = call.argument<List<String>>("mediaUris") ?: emptyList()

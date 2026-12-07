@@ -50,6 +50,29 @@ class PhonePdfDelta {
     return true;
   }
 
+  /// Reuse only a recent full baseline with identical volume tokens.
+  static bool canReuseBaseline({
+    required Map<String, Object?> baseline,
+    required Map<String, Object?> current,
+    required DateTime? verifiedAt,
+    required DateTime now,
+  }) {
+    if (verifiedAt == null || now.isBefore(verifiedAt) ||
+        now.difference(verifiedAt) >= const Duration(minutes: 5) ||
+        baseline.isEmpty || baseline.length != current.length) return false;
+    for (final entry in baseline.entries) {
+      final old = entry.value;
+      final fresh = current[entry.key];
+      if (old is! Map || fresh is! Map ||
+          old['version'] is! String || (old['version'] as String).isEmpty ||
+          old['version'] == 'legacy' || old['version'] != fresh['version'] ||
+          old['generation'] is! int || (old['generation'] as int) < 0 ||
+          old['generation'] != fresh['generation'] ||
+          old['label'] != fresh['label']) return false;
+    }
+    return true;
+  }
+
   static PhonePdfDeltaResult apply({
     required List<Map<String, Object?>> existing,
     required List<Map<String, Object?>> updates,
@@ -69,6 +92,8 @@ class PhonePdfDelta {
     final merged = <Map<String, Object?>>[];
     final seen = <String>{};
     var changed = false;
+    final removed = <Map<String, Object?>>[];
+    final added = <Map<String, Object?>>[];
     for (final old in existing) {
       final uri = old['uri'] as String?;
       final oldPath = _localPathKey(old);
@@ -82,10 +107,12 @@ class PhonePdfDelta {
       }
       final next = uri == null ? null : updatedByUri[uri];
       if (next == null) {
+        removed.add(old);
         changed = true;
         continue;
       }
       if (!seen.add(uri!)) {
+        removed.add(old);
         changed = true;
         continue;
       }
@@ -93,6 +120,8 @@ class PhonePdfDelta {
         merged.add(old); // Preserve unchanged object/widget identity.
       } else {
         merged.add(next);
+        removed.add(old);
+        added.add(next);
         changed = true;
       }
     }
@@ -100,18 +129,24 @@ class PhonePdfDelta {
       final uri = next['uri'] as String;
       if (seen.add(uri)) {
         merged.add(next);
+        added.add(next);
         changed = true;
       }
     }
     return PhonePdfDeltaResult(
       entries: changed ? List<Map<String, Object?>>.unmodifiable(merged) : existing,
       changed: changed,
+      removed: removed,
+      added: added,
     );
   }
 }
 
 class PhonePdfDeltaResult {
-  const PhonePdfDeltaResult({required this.entries, required this.changed});
+  const PhonePdfDeltaResult({required this.entries, required this.changed,
+    this.removed = const [], this.added = const []});
   final List<Map<String, Object?>> entries;
   final bool changed;
+  final List<Map<String, Object?>> removed;
+  final List<Map<String, Object?>> added;
 }

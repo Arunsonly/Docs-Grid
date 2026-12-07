@@ -58,6 +58,28 @@ void main() {
     expect(patch.changed, isTrue);
   });
 
+  test('incremental size summary applies only removed and added rows', () {
+    final a = pdf('A.pdf', 10);
+    final b = pdf('B.pdf', 20);
+    final c = pdf('C.pdf', 30);
+    final patch = PhonePdfDelta.apply(
+      existing: [a, b], updates: [pdf('A.pdf', 15), c],
+      touchedMediaUris: [a['uri'] as String, b['uri'] as String, c['uri'] as String],
+      touchedLocalPaths: [],
+    );
+    final next = PhonePdfStorageSummary.fromEntries([a, b]).applyChanges(
+      removed: patch.removed, added: patch.added, allEntries: patch.entries,
+    );
+    expect(next.knownBytes, 45);
+    expect(next.complete, isTrue);
+    final unknown = {...pdf('unknown.pdf', 0), 'sizeKnown': false};
+    final partial = next.applyChanges(
+      removed: [], added: [unknown], allEntries: [...patch.entries, unknown],
+    );
+    expect(partial.knownBytes, 45);
+    expect(partial.complete, isFalse);
+  });
+
   test('large existing index sums without storage calls or folder double counting', () {
     final entries = List.generate(10000, (i) => pdf('$i.pdf', 1024));
     expect(PhonePdfStorageSummary.fromEntries(entries).knownBytes, 10240000);

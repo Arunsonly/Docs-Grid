@@ -163,6 +163,25 @@ void main() {
     ), isFalse);
   });
 
+  test('resume reuses only an exact recent complete generation baseline', () {
+    final now = DateTime.utc(2026, 12, 7, 12);
+    Map<String, Object?> state(int generation, {String version = 'v1'}) => {
+      'external_primary': {'version': version, 'generation': generation, 'label': 'Internal'}
+    };
+    bool reuse(Map<String, Object?> current, DateTime? at) =>
+      PhonePdfDelta.canReuseBaseline(baseline: state(15),
+        current: current, verifiedAt: at, now: now);
+    expect(reuse(state(15), now.subtract(const Duration(seconds: 3))), isTrue);
+    expect(reuse(state(16), now), isFalse);
+    expect(reuse(state(14), now), isFalse);
+    expect(reuse(state(15, version: 'v2'), now), isFalse);
+    expect(reuse({}, now), isFalse);
+    expect(reuse({...state(15), 'sd': {}}, now), isFalse);
+    expect(reuse(state(15), null), isFalse);
+    expect(reuse(state(15), now.add(const Duration(seconds: 1))), isFalse);
+    expect(reuse(state(15), now.subtract(const Duration(minutes: 5))), isFalse);
+  });
+
   test('unknown or legacy events force full reconciliation', () {
     expect(StorageChangeNotice.fromPlatform(null).requiresFullRefresh, isTrue);
     expect(StorageChangeNotice.fromPlatform({

@@ -9,6 +9,21 @@ class PhonePdfStorageSummary {
   final int knownBytes;
   final bool complete;
 
+  /// O(changed rows) for complete totals; fail safely for unknown sizes.
+  PhonePdfStorageSummary applyChanges({
+    required Iterable<Map<String, Object?>> removed,
+    required Iterable<Map<String, Object?>> added,
+    required Iterable<Map<String, Object?>> allEntries,
+  }) {
+    final before = PhonePdfStorageSummary.fromEntries(removed);
+    final after = PhonePdfStorageSummary.fromEntries(added);
+    final bytes = knownBytes - before.knownBytes + after.knownBytes;
+    if (!complete || !before.complete || !after.complete || bytes < 0) {
+      return PhonePdfStorageSummary.fromEntries(allEntries);
+    }
+    return PhonePdfStorageSummary(knownBytes: bytes, complete: true);
+  }
+
   factory PhonePdfStorageSummary.fromEntries(
       Iterable<Map<String, Object?>> entries) {
     var bytes = 0;

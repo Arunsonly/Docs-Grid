@@ -222,6 +222,18 @@ class StorageLocationService {
     }
   }
 
+  /// Read only MediaStore version/generation tokens, never PDF rows.
+  Future<Map<String, Object?>> phonePdfVolumeSnapshot() async {
+    if (!Platform.isAndroid) return const {};
+    final raw = await _channel.invokeMapMethod<String, dynamic>(
+      'phonePdfVolumeSnapshot',
+    );
+    if (raw == null || raw['complete'] != true || raw['volumes'] is! Map) {
+      return const {};
+    }
+    return Map<String, Object?>.from(raw['volumes'] as Map);
+  }
+
   /// Queries the Android MediaStore index over mounted shared-storage volumes.
   Future<Map<String, Object?>> queryPhonePdfIndex() async {
     if (!Platform.isAndroid) {

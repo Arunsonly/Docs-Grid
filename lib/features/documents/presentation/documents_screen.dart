@@ -100,6 +100,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   bool _phoneScanPending = false;
   bool _phonePatchInFlight = false;
   bool _phoneRefreshAfterBusy = false;
+  bool _phoneResumeCheckPending = false;
+  DateTime? _phoneFullVerifiedAt;
+  Map<String, Object?> _phoneFullVerifiedVolumes = const {};
+  String? _phoneFullVerifiedBoundary;
+  String? _phoneSummaryBoundary;
   bool _phoneMediaStoreReady = false;
   final PhoneRefreshQueue _phoneChangeQueue = PhoneRefreshQueue();
   StreamSubscription<void>? _libraryChangesSubscription;
@@ -126,15 +131,16 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   void _publishPhonePdfStorage() {
     if (_isStartupHome) {
       _phonePdfStorage = PhonePdfStorageSummary.fromEntries(_phoneEntries);
+      _phoneSummaryBoundary = _gridBoundary.signature;
     }
   }
 
   String get _phonePdfStorageLabel {
-    if (_phoneScanLoading) return 'Checking…';
     final summary = _phonePdfStorage;
     if (summary != null) {
       return summary.complete ? _size(summary.knownBytes) : 'Partial';
     }
+    if (_phoneScanLoading) return 'Checking…';
     if (Platform.isAndroid && _phoneHasAllFilesAccess == false) {
       return 'Permission needed';
     }
@@ -345,8 +351,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _schedulePhoneStorageRefresh();
+    if (state == AppLifecycleState.resumed &&
+        !widget.favoritesOnly && !widget.recentOnly) {
+      _phoneResumeCheckPending = true;
+      if (!widget.active) {
+        _phoneRefreshPendingWhileHidden = true;
+      } else {
+        _queuePhoneChangeRefresh();
+      }
     }
   }
 
@@ -361,15 +373,55 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   void _queuePhoneChangeRefresh() {
-    if (!mounted || !_phoneChangeQueue.hasPending) return;
+    if (!mounted || (!_phoneChangeQueue.hasPending && !_phoneResumeCheckPending)) return;
     _phoneRefreshDebounce?.cancel();
     _phoneRefreshDebounce = Timer(const Duration(milliseconds: 450), () {
       if (mounted) unawaited(_refreshPhoneStorageFromChanges());
     });
   }
 
+  Future<bool> _canReusePhoneFullBaseline() async {
+    if (!Platform.isAndroid || !_phoneScanCompleted || !_phoneMediaStoreReady ||
+        _phoneFullVerifiedAt == null || _phoneLastRoots.isEmpty ||
+        _phoneLastRoots.any((root) => !(root['uri'] ?? '').startsWith('file://'))) {
+      return false;
+    }
+    final storage = StorageLocationService.instance;
+    try {
+      final permitted = await storage.hasAllFilesAccess();
+      if (!permitted) {
+        if (mounted) setState(() {
+          _phoneHasAllFilesAccess = false;
+          _phonePdfStorage = null;
+        });
+        return false;
+      }
+      final roots = await storage.accessibleStorageRoots();
+      final boundary = await storage.gridStorageBoundary();
+      if (roots.map((root) => root['uri']).join('|') !=
+              _phoneLastRoots.map((root) => root['uri']).join('|') ||
+          boundary.signature != _phoneFullVerifiedBoundary) {
+        if (mounted) setState(() => _phonePdfStorage = null);
+        return false;
+      }
+      final current = await storage.phonePdfVolumeSnapshot();
+      return mounted && PhonePdfDelta.canReuseBaseline(
+        baseline: _phoneFullVerifiedVolumes,
+        current: current,
+        verifiedAt: _phoneFullVerifiedAt,
+        now: DateTime.now(),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _refreshPhoneStorageFromChanges() async {
     if (!mounted) return;
+    if (!widget.active) {
+      _phoneRefreshPendingWhileHidden = true;
+      return;
+    }
     if (_phoneScanLoading || _phonePatchInFlight) {
       // Do not convert a precise event into an unconditional full scan just
       // because another query has the Phone index temporarily busy.
@@ -377,6 +429,21 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       return;
     }
     final batch = _phoneChangeQueue.take();
+    final resumeCheck = _phoneResumeCheckPending;
+    _phoneResumeCheckPending = false;
+    if (resumeCheck) {
+      // Observers pause in the background. Unknown changes must reconcile.
+      _phonePatchInFlight = true;
+      try {
+        if (batch.hasChanges || !await _canReusePhoneFullBaseline()) {
+          if (mounted) await _scanPhoneStorage(openBrowser: false);
+        }
+      } finally {
+        _phonePatchInFlight = false;
+        if (mounted) _queuePhoneChangeRefresh();
+      }
+      return;
+    }
     if (!batch.hasChanges) return;
     final requiresFull = batch.requiresFullRefresh || !_phoneMediaStoreReady ||
         !_phoneScanCompleted || _phoneLastRoots.isEmpty;
@@ -415,8 +482,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         return;
       }
       final updated = change['entries'] as List<Map<String, Object?>>;
+      final filteredExisting = _gridBoundary.filterEntries(_phoneEntries);
       final patch = PhonePdfDelta.apply(
-        existing: _gridBoundary.filterEntries(_phoneEntries),
+        existing: filteredExisting,
         updates: _gridBoundary.filterEntries(updated),
         touchedMediaUris: change['touchedMediaUris'] as List<String>,
         touchedLocalPaths: change['touchedLocalPaths'] as List<String>,
@@ -429,8 +497,19 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (!patch.changed &&
           patch.entries.length == _phoneEntries.length) return;
       setState(() {
+        final priorSummary = _phonePdfStorage;
+        final previousLength = _phoneEntries.length;
         _phoneEntries = patch.entries;
-        _publishPhonePdfStorage();
+        if (_isStartupHome && priorSummary != null &&
+            _phoneSummaryBoundary == _gridBoundary.signature &&
+            filteredExisting.length == previousLength) {
+          _phonePdfStorage = priorSummary.applyChanges(
+            removed: patch.removed, added: patch.added,
+            allEntries: patch.entries,
+          );
+        } else {
+          _publishPhonePdfStorage();
+        }
       });
       // This is a proven complete MediaStore baseline plus scoped changes,
       // not a partial scan; keep Recent discovery and the saved cache in sync.
@@ -469,7 +548,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (mounted) await _scanPhoneStorage(openBrowser: false);
     } finally {
       _phonePatchInFlight = false;
-      if (mounted && (_phoneRefreshAfterBusy || _phoneChangeQueue.hasPending)) {
+      if (mounted && (_phoneRefreshAfterBusy || _phoneChangeQueue.hasPending || _phoneResumeCheckPending)) {
         _phoneRefreshAfterBusy = false;
         // Preserve the exact queued URI/path hints; do not call the no-arg
         // scheduler, which deliberately requests a full resume scan.
@@ -747,7 +826,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           (decoded['entries'] as List).whereType<Map>()
               .map((entry) => Map<String, Object?>.from(entry)));
       if (!mounted) return false;
-      setState(() { _phoneEntries = cached; _phoneScanCompleted = true; });
+      setState(() {
+        _phoneEntries = cached;
+        _phoneScanCompleted = true;
+        _publishPhonePdfStorage();
+      });
       return true;
     } catch (_) {
       return false;
@@ -884,11 +967,17 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
     if (_isStartupHome) StartupTimeline.mark('home_phone_scan_start');
     _phoneMediaStoreReady = false;
-    if (mounted) setState(() { _phoneScanLoading = true; _phoneScanCompleted = false; _phonePdfStorage = null; });
+    _phoneFullVerifiedAt = null;
+    _phoneFullVerifiedVolumes = const {};
+    _phoneFullVerifiedBoundary = null;
+    if (mounted) setState(() { _phoneScanLoading = true; _phoneScanCompleted = false; });
     try {
       // Always resolve the currently selected Grid root before exposing cached
       // or freshly indexed Phone files. This does not move or delete PDFs.
       final boundary = await storage.gridStorageBoundary();
+      if (_phoneSummaryBoundary != boundary.signature && mounted) {
+        setState(() => _phonePdfStorage = null);
+      }
       _gridBoundary = boundary;
       var hasAllFilesAccess = false;
       if (Platform.isAndroid) {
@@ -896,10 +985,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           // The OS permission remains the source of truth for Phone access.
           hasAllFilesAccess = await storage.hasAllFilesAccess();
           if (mounted) {
-            setState(() => _phoneHasAllFilesAccess = hasAllFilesAccess);
+            setState(() {
+              if (_phoneHasAllFilesAccess != hasAllFilesAccess) _phonePdfStorage = null;
+              _phoneHasAllFilesAccess = hasAllFilesAccess;
+            });
           }
         } catch (_) {
-          if (mounted) setState(() => _phoneHasAllFilesAccess = null);
+          if (mounted) setState(() { _phoneHasAllFilesAccess = null; _phonePdfStorage = null; });
         }
       }
       if (Platform.isAndroid && !hasAllFilesAccess) {
@@ -907,6 +999,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         if (granted.isEmpty) {
           if (mounted) setState(() {
             _phoneEntries = [];
+            _phonePdfStorage = null;
             _phoneScanCompleted = false;
           });
           if (openBrowser && mounted) {
@@ -929,6 +1022,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (roots.isEmpty) {
         if (mounted) setState(() {
           _phoneEntries = [];
+          _phonePdfStorage = null;
           _phoneScanCompleted = true;
         });
         return;
@@ -936,8 +1030,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
       // The cached tree is rendered immediately. MediaStore then supplies a
       // fast current index for shared volumes, including removable volumes.
-      final cacheRestored =
-          await _restorePhoneStorageIndexCache(roots, boundary);
+      final sameRoots = roots.map((root) => root['uri']).join('|') ==
+          _phoneLastRoots.map((root) => root['uri']).join('|');
+      if (!sameRoots && mounted) setState(() => _phonePdfStorage = null);
+      final cacheRestored = sameRoots && _phonePdfStorage != null
+          ? true : await _restorePhoneStorageIndexCache(roots, boundary);
       var mediaStoreComplete = false;
       var mediaStoreVolumes = <String, Object?>{};
       final entries = <Map<String, Object?>>[];
@@ -1120,6 +1217,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       _phoneMediaStoreReady = mediaStoreComplete;
       _phoneLastMediaVolumes = mediaStoreVolumes;
       _phoneLastRoots = roots;
+      if (mediaStoreComplete && inaccessibleRoots == 0 &&
+          roots.every((root) => (root['uri'] ?? '').startsWith('file://'))) {
+        _phoneFullVerifiedAt = DateTime.now();
+        _phoneFullVerifiedVolumes = Map<String, Object?>.from(mediaStoreVolumes);
+        _phoneFullVerifiedBoundary = boundary.signature;
+      }
       setState(() {
         _phoneEntries=boundary.filterEntries(entries);
         _phoneScanCompleted = true;
@@ -1147,7 +1250,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           // A second explicit scan request is still a real full refresh.
           _phoneChangeQueue.add(null);
         }
-        if (_phoneRefreshAfterBusy || _phoneChangeQueue.hasPending) {
+        if (_phoneRefreshAfterBusy || _phoneChangeQueue.hasPending || _phoneResumeCheckPending) {
           _phoneRefreshAfterBusy = false;
           _queuePhoneChangeRefresh();
         }
