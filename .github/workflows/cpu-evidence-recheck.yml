@@ -1,0 +1,79 @@
+name: DocsGrid CPU evidence and Quality Gate recheck
+on:
+  push:
+    branches: [quality/cpu-evidence-recheck-20261207]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  targeted_gate:
+    name: CPU evidence and unchanged Quality Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ORIGINAL_COMMIT: 7bc5b1c6c47a873fad31e8e1ad62aeca1789cd0d
+      ORIGINAL_RUN: '47731029763'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download exact previously tested platform and coverage evidence
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47731029763
+          pattern: docsgrid-*
+          path: original-artifacts
+      - name: Prepare immutable prior evidence and verify candidate APK
+        run: |
+          set -euo pipefail
+          mkdir -p quality-collected/startup quality-collected/upgrade
+          cp -a original-artifacts/docsgrid-quality-evidence-* original-artifacts/docsgrid-coverage-* quality-collected/
+          cp -a original-artifacts/docsgrid-android-cold-launch-baseline/. quality-collected/startup/
+          cp -a original-artifacts/docsgrid-upgrade-evidence/. quality-collected/upgrade/
+          cp quality-collected/startup/resources.json original-resources.json
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path('quality-collected')
+          apk = Path('original-artifacts/docsgrid-android-release-evaluation-apk/app-release.apk')
+          digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+          assert digest == json.loads((root/'docsgrid-quality-evidence-Linux/apk-audit.json').read_text())['apk_sha256']
+          for filename in ('cold-launch.json','full-display.json'):
+              evidence = json.loads((root/'startup'/filename).read_text())
+              assert evidence['git_commit'] == os.environ['ORIGINAL_COMMIT']
+              assert evidence['apk_sha256'] == digest
+          print('Exact original APK and commit verified:', digest)
+          PY
+          python3 -m py_compile scripts/profile_android_resources.py
+          python3 -m unittest discover -s scripts -p 'test_android_*.py' -v
+      - name: Enable disposable emulator acceleration
+        run: |
+          test -c /dev/kvm
+          sudo chmod 0666 /dev/kvm
+      - name: Measure actual CPU and PSS on the same APK
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          script: |
+            adb root
+            adb wait-for-device
+            adb shell id
+            python3 scripts/smoke_android_fresh_grid.py --apk original-artifacts/docsgrid-android-release-evaluation-apk/app-release.apk --output recheck-fresh-grid.json
+            python3 scripts/profile_android_resources.py --output quality-collected/startup/resources.json
+      - name: Enforce original Quality Gate without changing budgets
+        run: python3 scripts/quality_release_evidence.py --root quality-collected --commit "$ORIGINAL_COMMIT" --output quality-collected/required-evidence.json
+      - name: Upload targeted evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docsgrid-targeted-quality-evidence
+          path: |
+            quality-collected/startup/resources.json
+            quality-collected/required-evidence.json
+            original-resources.json
+            recheck-fresh-grid.json
+          if-no-files-found: warn

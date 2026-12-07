@@ -10,6 +10,43 @@ import time
 from benchmark_android_cold_launch import adb, PACKAGE, ACTIVITY
 from smoke_android_fresh_grid import nodes, label, tap
 
+def proc_cpu_snapshot(pid):
+    # /proc counters are measured only on the disposable emulator.
+    # Parse after the final ')' because the comm field may contain spaces.
+    raw = adb("shell", "cat", f"/proc/{pid}/stat")
+    close = raw.rfind(")")
+    if close < 0 or raw.split(" ", 1)[0] != pid:
+        raise ValueError("Unexpected process stat")
+    fields = raw[close+1:].split()
+    process_ticks = int(fields[11]) + int(fields[12])
+    start_ticks = int(fields[19])
+    rows = adb("shell", "cat", "/proc/stat").splitlines()
+    total = next(row.split()[1:9] for row in rows if row.startswith("cpu "))
+    cores = sum(bool(re.match(r"^cpu\d+\s", row)) for row in rows)
+    if len(total) != 8 or cores < 1:
+        raise ValueError("Incomplete system CPU counters")
+    return process_ticks, start_ticks, sum(map(int, total)), cores
+
+def measure_proc_cpu():
+    pid = adb("shell", "pidof", PACKAGE).split()
+    if len(pid) != 1:
+        return None
+    try:
+        first = proc_cpu_snapshot(pid[0])
+        time.sleep(1)
+        second = proc_cpu_snapshot(pid[0])
+        if adb("shell", "pidof", PACKAGE).split() != pid:
+            return None
+        if first[1] != second[1] or first[3] != second[3]:
+            return None
+        process_delta = second[0] - first[0]
+        total_delta = second[2] - first[2]
+        if process_delta < 0 or total_delta <= 0 or process_delta > total_delta:
+            return None
+        return 100.0 * first[3] * process_delta / total_delta
+    except (RuntimeError, ValueError, IndexError, StopIteration):
+        return None
+
 def sample():
     memory = adb("shell", "dumpsys", "meminfo", PACKAGE)
     match = re.search(r"TOTAL PSS:\s*(\d+)", memory)
@@ -34,6 +71,8 @@ def sample():
                         cpu_percent = float(fields[index].rstrip("%"))
             except (RuntimeError, ValueError):
                 pass
+    if cpu_percent is None:
+        cpu_percent = measure_proc_cpu()
     if cpu_percent is not None and (not math.isfinite(cpu_percent) or cpu_percent < 0):
         raise RuntimeError("Invalid CPU sample")
     return {"pss_kib": int(match.group(1)), "cpu_percent_sample": cpu_percent}
@@ -93,6 +132,8 @@ def main():
         battery = adb("shell", "dumpsys", "batterystats", PACKAGE)
         report["emulator_battery_diagnostic_available"] = bool(battery.strip())
         report["battery_scope"] = "emulator diagnostics only; physical energy testing required"
+        if report["cpu_samples_available"] == 0:
+            raise RuntimeError("No measured CPU samples; emulator counters unavailable")
         report["status"] = "measured"
         report["cycles"] = 15
         report["pss_delta_kib"] = report["samples"][-1]["pss_kib"] - report["samples"][0]["pss_kib"]
