@@ -1004,7 +1004,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           });
           if (openBrowser && mounted) {
             await storage.requestAllFilesAccess();
-            _message('Grant Android storage access or a SAF location. No folder picker was opened.');
+            _message('Allow storage access in Settings, or select a folder to view your PDFs.');
           }
           return;
         }
@@ -1239,7 +1239,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         // An index-refresh failure must not erase the last usable listing.
         // Opening a cached PDF still goes through the real storage provider.
         setState(() => _phoneScanCompleted = _phoneEntries.isNotEmpty);
-        _message('Phone Storage refresh failed; the last index is still shown: $error');
+        _message('Could not refresh Phone Storage. Your last available file list is still shown. Try again.');
       }
     } finally {
       if (_isStartupHome) StartupTimeline.mark('home_phone_scan_finished');
@@ -1755,7 +1755,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       await _loadPhoneStarred();
       await _loadRecentDocuments();
     } catch (error) {
-      if (mounted) _message('Phone PDF could not be re-linked: $error');
+      if (mounted) _message('Could not reconnect the PDF. Check that it is still available.');
     }
   }
 
@@ -2997,7 +2997,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         await _load();
         await _refreshDashboardSummary();
       } catch (error) {
-        if (mounted) _message('Storage refresh needs attention: $error');
+        if (mounted) _message('Could not refresh storage. Please try again.');
       }
       if (mounted && selected.length == 1 && duplicates > 0) {
         _message('This PDF already exists in Grid. The Phone original was kept.');
@@ -3379,7 +3379,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                     color: Color(0xFF10162C), fontSize: 32, fontWeight: FontWeight.w800,
                   )),
                   if (_showCachedHomeSummary)
-                    const Text('Previous summary · refreshing live counts',
+                    const Text('Last saved total · updating',
                       style: TextStyle(color: Color(0xFF17203D), fontSize: 10)),
                   const SizedBox(height: 12),
                   Row(children: [
@@ -3626,7 +3626,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                           SizedBox(width: 16, height: 16,
                             child: CircularProgressIndicator(strokeWidth: 2)),
                           SizedBox(width: 10),
-                          Flexible(child: Text('Scanning Phone Storage…')),
+                          Flexible(child: Text('Finding your PDFs…')),
                         ],
                       ),
                     )

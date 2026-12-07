@@ -356,7 +356,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
                   Icon(_result?.completed == true ? Icons.history : Icons.info_outline,
                       color: Theme.of(context).colorScheme.primary),
                   const SizedBox(width: 8),
-                  Expanded(child: Text(_scanning ? 'Checking indexed PDFs…' :
+                  Expanded(child: Text(_scanning ? 'Checking PDFs…' :
                     _result?.checkedAt == null ? 'No saved scan yet' :
                     'Last checked${(_result?.skipped ?? 0) > 0 ? " (partial)" : ""}\n${_lastCheckedLabel(_result!.checkedAt!)}',
                     style: Theme.of(context).textTheme.bodySmall)),
@@ -371,7 +371,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
                   Text('Verifying and moving · $_moving / $_moveTotal',
                     style: Theme.of(context).textTheme.bodySmall),
                 ],
-                if (!ready) const Text('Waiting for the existing Phone index. Saved results may be outdated.'),
+                if (!ready) const Text('Finding your Phone PDFs. Previous results may be out of date.'),
                 if ((_result?.skipped ?? 0) > 0)
                   Text('${_result!.skipped} PDFs could not be verified; results may be incomplete.'),
                 if (_error != null) Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),

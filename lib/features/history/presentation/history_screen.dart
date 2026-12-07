@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'dart:async';
+import '../../../core/diagnostics/diagnostic_log_store.dart';
+import '../../../core/diagnostics/user_guidance.dart';
 
 import '../data/history_repository.dart';
 
@@ -43,9 +46,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
       if (!mounted) return;
       await _refresh();
     } catch (error) {
+      unawaited(DiagnosticLogStore.instance.recordError('Clear activity', error));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not clear history: $error')),
+          SnackBar(content: Text(UserGuidance.failure('Could not clear activity.', error))),
         );
       }
     }
@@ -69,13 +73,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
       case 'tag_renamed': return 'Tag renamed';
       case 'tag_deleted': return 'Tag deleted';
       case 'tags_changed': return 'PDF tags changed';
-      case 'storage_migrated': return 'PDF storage migrated';
+      case 'storage_migrated': return 'PDF storage location changed';
       case 'restored_to_phone': return 'Restored to Phone';
       case 'folder_tree_restored': return 'Folder restored';
       case 'folder_trash_pdf_permanently_deleted': return 'PDF permanently deleted';
       case 'folder_tree_permanently_deleted': return 'Folder permanently deleted';
-      case 'relinked': return 'PDF relinked';
-      case 'relinked_after_reinstall': return 'PDF relinked after reinstall';
+      case 'relinked': return 'PDF reconnected';
+      case 'relinked_after_reinstall': return 'PDF reconnected after reinstall';
       case 'recovered_after_reinstall': return 'PDF recovered after reinstall';
       case 'reminder_created': return 'Reminder created';
       case 'reminder_updated': return 'Reminder updated';
@@ -87,7 +91,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       case 'full_backup_created': return 'Full backup created';
       case 'database_backup_created': return 'Database backup created';
       case 'backup_restored': return 'Backup restored';
-      case 'metadata_snapshot_restored': return 'Recovery snapshot restored';
+      case 'metadata_snapshot_restored': return 'Saved library information restored';
       case 'backup_deleted': return 'Backup deleted';
       default: return record.action.replaceAll('_', ' ');
     }
@@ -139,7 +143,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) {
-            return Center(child: Text('Could not load history\n${snapshot.error}'));
+            return Center(child: TextButton(onPressed: _refresh, child: const Text('Could not load activity. Try again.')));
           }
           final records = snapshot.data ?? [];
           if (records.isEmpty) {

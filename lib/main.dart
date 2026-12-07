@@ -448,7 +448,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       final found = oldSource != null;
       final descriptions = <String>[
         if (oldSource?['detectedSnapshot'] == 'true')
-          'a saved metadata snapshot',
+          'saved library information',
         if (oldSource?['detectedBackup'] == 'true')
           'a backup ZIP',
         if (oldSource?['detectedPdfs'] == 'true')
@@ -922,7 +922,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.auto_awesome_outlined),
             title: const Text('Smart Collections', style: TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: const Text('Automatic collections by category and tags'),
+            subtitle: const Text('Find related PDFs grouped automatically'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(MaterialPageRoute(
               builder: (_) => const SmartCollectionsScreen(),
@@ -948,7 +948,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.backup_outlined),
             title: const Text('Backup & Recovery', style: TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: const Text('Create backup · Restore backup'),
+            subtitle: const Text('Save or restore your library'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => Scaffold(
               appBar: AppBar(title: const Text('Backup & Recovery')),
@@ -959,7 +959,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.storage_outlined),
             title: const Text('Storage Information', style: TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: const Text('Storage usage · Cache management'),
+            subtitle: const Text('See storage use and free up space'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StorageInformationScreen())),
           ),
@@ -967,7 +967,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.lock_outline),
             title: const Text('App Lock', style: TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: const Text('Device authentication'),
+            subtitle: const Text('Unlock with your phone’s screen lock'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(MaterialPageRoute(
               builder: (_) => const AppLockScreen(),

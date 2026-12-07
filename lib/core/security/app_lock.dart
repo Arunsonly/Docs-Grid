@@ -227,7 +227,7 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
               const SizedBox(height: 12),
               FilledButton(onPressed: _lock.load, child: const Text('Retry')),
             ] else ...[
-              const Text('Authenticate to open DocsGrid.', textAlign: TextAlign.center),
+              const Text('Unlock DocsGrid to continue.', textAlign: TextAlign.center),
               const SizedBox(height: 16),
               FilledButton.icon(onPressed: _lock.authenticating ? null : _unlock,
                 icon: const Icon(Icons.fingerprint),
@@ -257,7 +257,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
     try {
       if (!await _lock.setEnabled(value) && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Authentication was not completed. Set a device screen lock if needed.')));
+          content: Text('Unlock was not completed. Set up your phone’s screen lock if needed.')));
       }
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
@@ -284,7 +284,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
         Text('Protect your DocsGrid', textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 8),
-        const Text('Use your device fingerprint, Face ID or screen-lock credential when supported.',
+        const Text('Use your fingerprint, Face ID, PIN, pattern or password, depending on your device.',
             textAlign: TextAlign.center),
         const SizedBox(height: 16),
         Card(child: Column(children: [
@@ -292,7 +292,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
               value: _lock.enabled, onChanged: _busy || !_lock.ready ? null : _toggle),
           if (_lock.enabled) ...[
             const Divider(height: 1),
-            const ListTile(title: Text('Authentication'), subtitle: Text('Device screen lock')),
+            const ListTile(title: Text('Unlock method'), subtitle: Text('Device screen lock')),
             for (final seconds in AppLockController.choices)
               ListTile(
                 title: Text(seconds == 0 ? 'Immediately' : seconds == 30

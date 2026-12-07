@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import '../diagnostics/diagnostic_log_store.dart';
 import '../database/app_database.dart';
 import 'storage_location_service.dart';
 
@@ -142,7 +143,7 @@ class _StorageInformationScreenState extends State<StorageInformationScreen> {
     if(_clearing||_loading) return;
     final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('Clear preview cache?'),
-      content:const Text('Only regeneratable PDF thumbnails and folder previews will be deleted. Original PDFs, backups, database, reminders and other data will remain unchanged.'),
+      content:const Text('Only temporary document and folder previews will be removed. They will be recreated when needed. Your PDFs, backups, reminders and other saved data will stay unchanged.'),
       actions:[
         TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Clear Cache')),
@@ -157,7 +158,8 @@ class _StorageInformationScreenState extends State<StorageInformationScreen> {
       }
       if(mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Preview cache cleared.')));
     } catch(error) {
-      if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Cache could not be fully cleared: $error')));
+      await DiagnosticLogStore.instance.recordError('Clear previews', error);
+      if(mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Some previews could not be cleared. Please try again.')));
     } finally {
       if(mounted) {setState(()=>_clearing=false);await _load();}
     }
@@ -324,7 +326,7 @@ class StorageInformationContent extends StatelessWidget {
                 Text(formatSize(total), style: theme.textTheme.headlineMedium,
                     key: const ValueKey('storage-usage-total')),
                 const SizedBox(height: 5),
-                Text('Documents and measured app data', style: theme.textTheme.bodySmall),
+                Text('Space used by your saved documents and app data', style: theme.textTheme.bodySmall),
                 if (total > 0) ...[
                   const SizedBox(height: 14),
                   Semantics(
@@ -374,7 +376,7 @@ class StorageInformationContent extends StatelessWidget {
               'Preview cache', 'Document and folder previews', data['cache']),
           const Divider(height: 1),
           _storageRow(context, Icons.storage_outlined, colors[3],
-              'Database', 'App records and settings', data['db']),
+              'Database', 'Saved document information and settings', data['db']),
         ])),
         _heading(context, 'Your library'),
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -428,14 +430,14 @@ class StorageInformationContent extends StatelessWidget {
               Icon(Icons.verified_user_outlined, size: 19, color: scheme.primary),
               const SizedBox(width: 8),
               Expanded(child: Text(
-                'Only preview files are cleared. Your documents, backups, imports, exports and database are not touched.',
+                'Only temporary previews are removed. Your documents, backups, imports, exports and saved information are kept.',
                 style: theme.textTheme.bodySmall,
               )),
             ]),
           ]),
         )),
         const SizedBox(height: 16),
-        Text('Storage usage includes registered active Grid documents, backups, recovery data, preview files and database. App installation size, Recycle Bin PDFs and other unmeasured files are not included.',
+        Text('Includes Grid PDFs, backups, recovery files, previews and saved app information. The app itself, Recycle Bin and other files are not included.',
             style: theme.textTheme.bodySmall),
       ],
     );

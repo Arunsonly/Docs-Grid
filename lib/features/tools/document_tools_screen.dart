@@ -16,6 +16,7 @@ import 'document_tools_service.dart';
 import 'backup_chain.dart';
 import 'pdf_recovery_failure_report.dart';
 import 'recovery_result_dialog.dart';
+import '../../core/diagnostics/user_guidance.dart';
 
 class DocumentToolsScreen extends StatefulWidget {
   const DocumentToolsScreen({super.key, this.quickAction, this.section = 'backup_restore',
@@ -92,7 +93,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         if (recoveryOperation) {
           await _showRecoveryResult(RecoveryResultData.failure(e));
         } else {
-          setState(() => _message = 'Action could not be completed: $e');
+          setState(() => _message = UserGuidance.failure('Could not complete this action.', e));
         }
       }
     } finally {
@@ -162,7 +163,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
     final chosen = await StorageLocationService.instance.chooseIosRecoveryDestination();
     if (chosen == null || !mounted) return;
     await _refreshIosProtection();
-    if (mounted) setState(() => _message = 'Recovery folder connected. Create a Full Backup to copy PDFs and metadata. Only verified exported files are protected.');
+    if (mounted) setState(() => _message = 'Recovery folder connected. Create a Full Backup to save your PDFs and library information there. Only successfully copied backups are protected.');
   });
 
   Future<void> _disconnectIosProtection() => _run(() async {
@@ -198,16 +199,16 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('Create one independent ZIP for your DocsGrid library.'),
+            const Text('Save your entire DocsGrid library in a single ZIP backup.'),
             const SizedBox(height: 12),
             for (final entry in <String, String>{
-              'PDF records': '${preview['documents']}',
+              'PDFs': '${preview['documents']}',
               'Folders & subfolders': '${preview['folders']}',
               'Categories': '${preview['categories']}',
               'Tags': '${preview['tags']}',
               'Reminders': '${preview['reminders']}',
-              'Database & supported settings': 'Included',
-              'Registered PDF size': _formatSize(preview['pdfBytes'] ?? 0),
+              'Library information & settings': 'Included',
+              'Total PDF size': _formatSize(preview['pdfBytes'] ?? 0),
               if (preview.containsKey('availableBytes'))
                 'Available storage': _formatSize(preview['availableBytes']!),
             }.entries)
@@ -235,11 +236,11 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
       if (mounted) setState(() => _message = null);
       return;
     }
-    setState(() => _message = 'Preparing verified Full backup…');
+    setState(() => _message = 'Preparing your Full Backup…');
     final archive = await _tools.createStandaloneFullBackup(
       onStage: (stage) {
         if (mounted) setState(() {
-          _message = stage;
+          _message = UserGuidance.progress(stage);
           _backupProgress = null;
         });
       },
@@ -458,7 +459,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
       builder: (ctx) => AlertDialog(
         icon: const Icon(Icons.check_circle_outline),
         title: const Text('Database Backup Successful'),
-        content: Text('Document records, folders and supported metadata '
+        content: Text('Your document information, folders and supported settings '
             'were saved. Actual PDF contents are not included.'
             '${protectionResult == null ? '' : '\n\n$protectionResult'}'),
         actions: [
@@ -481,7 +482,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
             subtitle: Text('Original files will not be deleted or overwritten.')),
           if (!Platform.isIOS) ListTile(leading: const Icon(Icons.folder_open),
             title: const Text('Scan DocsGrid Storage'),
-            subtitle: const Text('Find existing folders, PDFs and recovery metadata.'),
+            subtitle: const Text('Find your saved folders, PDFs and library information.'),
             onTap: () => Navigator.pop(ctx, 'scan')),
           if (!Platform.isIOS) ListTile(leading: const Icon(Icons.folder_outlined),
             title: const Text('Choose Folder'),
@@ -494,7 +495,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
           ExpansionTile(title: const Text('Older backup formats'), children: [
             ListTile(leading: const Icon(Icons.folder_zip_outlined),
               title: const Text('Incremental series folder'),
-              subtitle: const Text('Restore an existing A-series with all parent ZIPs.'),
+              subtitle: const Text('Restore older linked backups. Keep all ZIP files in the same backup folder.'),
               onTap: () => Navigator.pop(ctx, 'series')),
           ]),
         ],
@@ -515,21 +516,21 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
     return await showDialog<bool>(context: context, builder: (context) => AlertDialog(
       title: Text(backupType == 'database' ? 'Restore Database Backup'
           : backupType == 'full' ? 'Restore Full Backup'
-          : 'Verified restoration preview'),
-      content: Text('Verified restoration preview\n'
-          '${backupType == 'database' ? 'PDF contents are not included. Existing PDFs will be matched and unavailable files marked for relinking.\n\n' : ''}'
+          : 'Review what will be restored'),
+      content: Text('Review what will be restored\n'
+          '${backupType == 'database' ? 'PDF contents are not included. Existing PDFs will be matched. Missing files can be located later.\n\n' : ''}'
           'Folders in selection: ${plan['folders']}\n'
           'Verified existing folders: ${plan['matchedFolders']}\n'
-          'New physical folders: ${plan['newFolders']}\n'
-          'Document records: ${plan['documents']}\n'
+          'New folders to create: ${plan['newFolders']}\n'
+          'Saved document entries: ${plan['documents']}\n'
           'Verified existing PDFs: ${plan['verifiedPdfs']}\n'
           'New PDFs to copy: ${plan['newPdfs']}\n'
-          'Needs relinking: ${plan['needsRelinking']}\n'
-          'Legacy folder mappings to repair: ${plan['legacyFolderRepairs'] ?? 0}\n'
-          'Existing legacy PDFs to copy safely: ${plan['legacyPdfsToCopy'] ?? 0}\n'
-          'Existing PDFs reused after verification: ${plan['legacyPdfsReused'] ?? 0}\n'
+          'Missing PDFs to locate: ${plan['needsRelinking']}\n'
+          'Older folder links to repair: ${plan['legacyFolderRepairs'] ?? 0}\n'
+          'Older PDFs to copy safely: ${plan['legacyPdfsToCopy'] ?? 0}\n'
+          'Existing PDFs that can be reused: ${plan['legacyPdfsReused'] ?? 0}\n'
           'Old Restored_ folders and their source PDFs will NOT be deleted. '
-          'Approving this preview permits verified copies and SQLite relinking '
+          'If you continue, DocsGrid will copy and reconnect files safely '
           'to the original folder.\n'
           'Conflicts: ${plan['conflicts']}'),
       actions: [
@@ -575,7 +576,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
           builder: (dialogContext) => AlertDialog(
             title: const Text('ZIP restore needs storage access'),
             content: const Text(
-              'Android reports that Full internal storage access is OFF for this installation. '
+              'DocsGrid needs permission to access your phone storage. '
               'Allow it in Android Settings. Your PDFs and existing database '
               'have not been changed. Then return and choose Restore again.',
             ),
@@ -627,7 +628,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         : File(platformFile!.path!));
     try {
       if (mounted) setState(() => _message =
-          temporaryCopy ? 'Copying the selected ZIP to temporary storage…'
+          temporaryCopy ? 'Preparing a local copy of your backup…'
               : 'Preparing the selected backup ZIP…');
       if (temporaryCopy) {
         // Backup ZIPs may contain many large PDFs. Stage provider data as a
@@ -741,14 +742,14 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
           return;
         }
       }
-      if (mounted) setState(() => _message = 'Waiting for the verified restore operation…');
+      if (mounted) setState(() => _message = 'Preparing to restore your backup…');
       final restored = await _tools.restoreBackup(
         file,
         mode: restoreMode,
         selection: selection,
         confirmPlan: (plan) => _confirmRestorePlan(plan, backupType: backupType),
         onProgress: (message) {
-          if (mounted) setState(() => _message = message);
+          if (mounted) setState(() => _message = UserGuidance.progress(message));
         },
         confirm: (count) async {
           if (!mounted) return false;
@@ -1054,17 +1055,17 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
     }
     if (!mounted) return;
     final androidNote = Platform.isAndroid
-        ? 'Choose the existing DocsGrid folder or its parent. The app will verify all four folders and at least one snapshot; it will not create missing folders.'
-        : 'Choose the existing DocsGrid data folder; missing folders or snapshots are rejected without creating a new tree.';
+        ? 'Choose your previous DocsGrid folder or the folder containing it. DocsGrid will check that the saved library is available before restoring.'
+        : 'Choose your previous DocsGrid folder. Recovery will continue only if the saved library information is found.';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Restore DocsGrid folder data?'),
         content: Text(
-          'Verified snapshot: $snapshot\n\n$androidNote\n'
-          'Existing records will be retained. Imported IDs will be remapped if needed. '
-          'PDFs will be matched by SHA-256; files not found will keep their metadata '
-          'and be marked for relinking. No PDF file will be overwritten or deleted.',
+          'Saved library information is available.\n\n$androidNote\n'
+          'Your existing records will be kept. '
+          'DocsGrid will compare PDF contents to find matching files. Missing PDFs will keep their saved information '
+          'so you can locate them later. No PDF file will be overwritten or deleted.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialogContext, false),
@@ -1081,7 +1082,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         sourceLocations: recoverySource,
         onProgress: (completed, total) {
           if (mounted) {
-            setState(() => _message = 'Matching snapshot PDFs: $completed of $total');
+            setState(() => _message = 'Finding saved PDFs: $completed of $total');
           }
         },
       );
@@ -1107,8 +1108,8 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Recover folders and PDFs instead?'),
-          content: const Text('The metadata restore could not be completed. '
-              'DocsGrid can still rebuild the folder hierarchy from the '
+          content: const Text('Your saved library information could not be restored. '
+              'DocsGrid can still rebuild your folders from the '
               'existing PDF library. Tags, reminders and categories may '
               'not be recovered. Original files will not be deleted.'),
           actions: [
@@ -1197,7 +1198,8 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
               'Your existing PDFs are unchanged. Open Emergency Recovery to retry.');
         }
       } catch (error) {
-        if (mounted) setState(() => _message = 'Could not verify storage permission: $error');
+        unawaited(DiagnosticLogStore.instance.recordError('Check storage permission', error));
+        if (mounted) setState(() => _message = 'Could not check storage access. Please open Settings and try again.');
       }
     }());
   }
@@ -1238,7 +1240,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
                   TextButton(onPressed: _busy ? null : _disconnectIosProtection,
                       child: const Text('Disconnect')),
               ])),
-            const ListTile(subtitle: Text('Choose independent iCloud Drive or Files storage. Full ZIPs include PDFs; daily foreground Database ZIPs do not. Verify iCloud sync separately. New PDFs require a new Full Backup.')),
+            const ListTile(subtitle: Text('Choose a folder outside DocsGrid in iCloud Drive or Files. Full Backups include PDFs. Database Backups save library information only. Check that iCloud has finished syncing, and create a new Full Backup after adding PDFs.')),
           ])),
           const SizedBox(height: 8),
         ],
@@ -1267,7 +1269,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
           ),
           const Divider(height: 1),
           const ListTile(leading: Icon(Icons.info_outline),
-            subtitle: Text('For transferring your library to another phone.')),
+            subtitle: Text('Includes your PDFs and library information. Export a copy to another device for extra protection.')),
         ])),
         const SizedBox(height: 8),
         Card(child: Column(children: [
@@ -1290,7 +1292,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         Card(child: ListTile(
           leading: const Icon(Icons.settings_backup_restore_outlined),
           title: const Text('Restore Backup'),
-          subtitle: const Text('Restore from a Full or Database ZIP.'),
+          subtitle: const Text('Choose a Full Backup or Database Backup to restore.'),
           trailing: const Icon(Icons.chevron_right),
           onTap: _busy ? null : () => _restoreBackup(),
         )),

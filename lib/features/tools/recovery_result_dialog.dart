@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/diagnostics/user_guidance.dart';
 
 /// Presentation-only results. These numbers describe completed operations;
 /// this file must not read or modify PDFs, SQLite, backups, or storage grants.
@@ -88,7 +89,7 @@ class RecoveryResultData {
       metrics: [
         RecoveryResultMetric('New PDFs', newPdfs),
         RecoveryResultMetric('Relinked PDFs', relinked),
-        RecoveryResultMetric('Already registered', duplicates),
+        RecoveryResultMetric('Already in library', duplicates),
         RecoveryResultMetric('Failed PDFs', failed),
       ],
       details:
@@ -141,23 +142,23 @@ class RecoveryResultData {
       kind: kind,
       subtitle: switch (kind) {
         RecoveryResultKind.recovered =>
-          'Verified snapshot metadata and available PDFs were processed.',
+          'Your saved library information and available PDFs were recovered.',
         RecoveryResultKind.upToDate =>
-          'No additional PDFs were found. Snapshot metadata was checked.',
+          'No new PDFs were found. Your existing library information was checked.',
         RecoveryResultKind.partial =>
-          'Snapshot recovery finished, but part of the PDF scan needs attention.',
+          'Your library recovery finished, but some PDFs still need attention.',
         RecoveryResultKind.failed =>
-          'Recovery could not register the available PDFs.',
+          'DocsGrid could not add the available PDFs.',
         RecoveryResultKind.noPdfs =>
-          'No snapshot PDF records or available PDFs were recovered.',
+          'No saved PDF entries or files could be recovered.',
       },
       metrics: [
-        RecoveryResultMetric('Document records added', documentsAdded),
-        RecoveryResultMetric('PDFs linked', linked + extraRelinked),
-        RecoveryResultMetric('New PDFs in extra scan', extraNew),
-        RecoveryResultMetric('Already registered', duplicates),
+        RecoveryResultMetric('Document entries added', documentsAdded),
+        RecoveryResultMetric('PDFs reconnected', linked + extraRelinked),
+        RecoveryResultMetric('Additional PDFs found', extraNew),
+        RecoveryResultMetric('Already in library', duplicates),
         RecoveryResultMetric('Failed PDFs', failed),
-        RecoveryResultMetric('Folder records in snapshot', folders),
+        RecoveryResultMetric('Folders in saved library', folders),
       ],
       details:
           'Verified snapshot — folder records: $folders; document records '
@@ -202,10 +203,10 @@ class RecoveryResultData {
       subtitle: hasProblems
           ? 'Backup restore finished, but checking surviving PDFs needs attention.'
           : restored == 0
-              ? 'Database restore completed. No PDF payloads needed copying.'
-              : 'Verified PDF payloads were restored from the backup.',
+              ? 'Database restore completed. No PDF files needed copying.'
+              : 'Your PDF files were restored and checked.',
       metrics: [
-        RecoveryResultMetric('Verified PDF payloads', restored),
+        RecoveryResultMetric('PDFs restored', restored),
         RecoveryResultMetric('Relinked PDFs', relinked),
         RecoveryResultMetric('New PDFs from scan', imported),
         RecoveryResultMetric('Failed PDFs', failed),
@@ -221,10 +222,10 @@ class RecoveryResultData {
 
   factory RecoveryResultData.failure(Object error) => RecoveryResultData(
     kind: RecoveryResultKind.failed,
-    subtitle: 'Recovery could not be completed. See the error before retrying.',
+    subtitle: 'Recovery could not be completed. Check the details before trying again.',
     metrics: const [],
     sourceFilesRetained: false,
-    details: 'Error: $error\nSee local error logs for diagnostics.',
+    details: UserGuidance.failure('Could not restore your library.', error),
   );
 }
 
