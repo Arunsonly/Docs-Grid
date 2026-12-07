@@ -561,6 +561,10 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
           script: |
+            # CPU counters require elevated ADB on this disposable Google APIs emulator only.
+            adb root
+            adb wait-for-device
+            adb shell id
             python3 scripts/smoke_android_fresh_grid.py --apk artifacts/release/app-release.apk --output startup-results/fresh-grid.json
             python3 scripts/benchmark_android_cold_launch.py --apk artifacts/release/app-release.apk --output startup-results/cold-launch.json --iterations 7 --warmups 1
             python3 scripts/benchmark_android_full_display.py --apk artifacts/release/app-release.apk --output startup-results/full-display.json
