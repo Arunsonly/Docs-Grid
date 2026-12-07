@@ -3,7 +3,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from smoke_android_upgrade import (
     ACTIVITY, DOWNLOADS, FOLDER, credential_screen, fixture_pdf, folder_name_field,
-    publish_fixture, show_fixture, start_fixture_share, unique_node,
+    enter_folder_name, publish_fixture, show_fixture, start_fixture_share, unique_node,
 )
 from unittest.mock import patch
 from prepare_android_upgrade_apks import fingerprint, version
@@ -12,6 +12,21 @@ def node(**attrs):
     return ET.Element("node",attrs)
 
 class UpgradeTests(unittest.TestCase):
+    def test_types_into_autofocused_folder_field_without_tapping_old_bounds(self):
+        create = node(text="Create")
+        attrs = {"package": "com.docsgrid.mobile", "class": "android.widget.EditText", "focused": "true"}
+        for after in ([create, node(text=FOLDER, **attrs)], [node(text="Save PDF")]):
+            with self.subTest(after=after), patch("smoke_android_upgrade.nodes",
+                    side_effect=[[create, node(**attrs)], after]), patch("smoke_android_upgrade.tap") as tap, \
+                    patch("smoke_android_upgrade.adb") as adb:
+                if len(after) == 1:
+                    with self.assertRaisesRegex(RuntimeError, "closed"):
+                        enter_folder_name()
+                else:
+                    enter_folder_name()
+                adb.assert_called_once_with("shell", "input", "text", FOLDER)
+                tap.assert_not_called()
+
     def test_share_launch_uses_verified_download_and_read_grant(self):
         digest = "ab" * 32
         uri = DOWNLOADS + "/42"

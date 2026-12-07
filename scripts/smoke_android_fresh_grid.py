@@ -10,8 +10,17 @@ import xml.etree.ElementTree as ET
 from benchmark_android_cold_launch import adb, PACKAGE, ACTIVITY
 
 def nodes():
-    adb("shell", "uiautomator", "dump", "/sdcard/docsgrid-smoke.xml", timeout=12)
-    return list(ET.fromstring(adb("shell", "cat", "/sdcard/docsgrid-smoke.xml")).iter("node"))
+    # uiautomator can exit successfully without producing XML during a window
+    # transition. Never treat a previous dialog's bounds as the current UI.
+    path = "/data/local/tmp/docsgrid-smoke.xml"
+    adb("shell", "rm", "-f", path)
+    for _ in range(3):
+        result = adb("shell", "uiautomator", "dump", path, timeout=20)
+        if "dumped to:" in result and "ERROR:" not in result:
+            root = ET.fromstring(adb("shell", "cat", path))
+            return list(root.iter("node"))
+        time.sleep(.25)
+    raise RuntimeError("Could not capture current Android UI: " + result)
 
 def label(node):
     return (node.get("text", "") + " " + node.get("content-desc", "")).strip()
@@ -78,6 +87,23 @@ def home_display_ready():
     return any("DocsGridFullDisplay" in line and "core_home_ready" in line
                for line in output.splitlines())
 
+def home_tab(current):
+    matches = [n for n in current if n.get("package") == PACKAGE
+               and n.get("enabled") == "true"
+               and " ".join(label(n).split()) == "Home Tab 2 of 3"]
+    return matches[0] if len(matches) == 1 else None
+
+def verify_home_display_after_grid():
+    home = home_tab(nodes())
+    if home is None:
+        raise RuntimeError("Home navigation unavailable after opening Grid")
+    tap(home)
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        if home_display_ready():
+            return
+        time.sleep(.4)
+    raise RuntimeError("Fresh install did not report core Home readiness")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -120,8 +146,9 @@ def main():
                 tap(fresh)
                 continue
             grid = find_grid_tab(current)
-            if grid is not None and home_display_ready():
-                report["home_display_ready"] = True
+            if (grid is not None and home_tab(current) is not None
+                    and "Your library" in report["last_labels"]):
+                report["home_display_ready"] = home_display_ready()
                 break
             grid = None
             time.sleep(0.3)
@@ -145,6 +172,10 @@ def main():
             if any("Could not load folders" in x or "Could not load PDFs" in x for x in last):
                 raise RuntimeError("Empty Grid reported a loading error: " + repr(last))
             if any("All Your Docs. One Smart Place." in " ".join(x.split()) for x in last):
+                report["observed_ms"] = round((time.monotonic()-start)*1000)
+                if not report["home_display_ready"]:
+                    verify_home_display_after_grid()
+                    report["home_display_ready"] = True
                 report["empty_grid_visible"] = True
                 report["grid_screen_seen"] = True
                 report["stage"] = "passed"
@@ -164,7 +195,7 @@ def main():
             report["diagnostic_error"] = str(diagnostic_error)
         raise
     finally:
-        if start is not None:
+        if start is not None and "observed_ms" not in report:
             report["observed_ms"] = round((time.monotonic()-start)*1000)
         args.output.write_text(json.dumps(report, indent=2)+"\n")
 

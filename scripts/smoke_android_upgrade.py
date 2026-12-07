@@ -80,12 +80,19 @@ def enter_folder_name():
     while time.monotonic()<deadline:
         current=nodes()
         field=folder_name_field(current)
-        if field is not None:
-            tap(field)
+        if field is not None and field.get("focused") == "true":
+            # The dialog autofocuses this input. Opening the keyboard moves
+            # the dialog, so tapping old bounds can dismiss it.
             adb("shell","input","text",FOLDER)
-            # Confirm the actual entered value before committing the fixture.
-            wait_node(FOLDER,prefix=True)
-            return
+            while time.monotonic() < deadline:
+                current = nodes()
+                field = folder_name_field(current)
+                if field is not None and field.get("text") == FOLDER:
+                    return
+                if unique_node(current, "Save PDF") is not None and field is None:
+                    raise RuntimeError("Create folder dialog closed before the name was confirmed")
+                time.sleep(.25)
+            break
         time.sleep(.35)
     raise RuntimeError("Create folder dialog has no unique editable field: "+
                        repr([dict(n.attrib) for n in current]))
@@ -310,6 +317,7 @@ def main():
         click("Create folder")
         enter_folder_name()
         click("Create")
+        wait_node("Destination folder " + FOLDER)
         click("Save PDF")
         home_ready()
         deadline=time.monotonic()+30
