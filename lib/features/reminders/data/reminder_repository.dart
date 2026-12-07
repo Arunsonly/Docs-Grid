@@ -45,7 +45,13 @@ class ReminderRecord {
 }
 
 class ReminderRepository {
-  ReminderRepository({AppDatabase? database}) : _database = database ?? AppDatabase.instance;
+  ReminderRepository({
+    AppDatabase? database,
+    Future<void> Function(List<Map<String, Object?>>)? reconcileNotifications,
+  }) : _database = database ?? AppDatabase.instance,
+       _reconcileNotifications = reconcileNotifications ?? ReminderNotifications.instance.reconcile;
+
+  final Future<void> Function(List<Map<String, Object?>>) _reconcileNotifications;
   final AppDatabase _database;
   static const _uuid = Uuid();
 
@@ -79,41 +85,47 @@ class ReminderRepository {
   /// Safe to call at startup and whenever the app returns to the foreground.
   Future<void> rescheduleEnabled() async {
     final db = await _database.database;
-    final rows = await db.rawQuery('''
-      SELECT r.*
-      FROM reminders r
-      LEFT JOIN documents d ON d.id = r.document_id
-      WHERE r.enabled = 1
-        AND r.status NOT IN (?, ?)
-        AND (r.document_id IS NULL OR d.deleted_at IS NULL)
-      ORDER BY r.remind_at_utc ASC
-    ''', ['completed', 'cancelled']);
-    final now = DateTime.now();
-    final scheduleRows = <Map<String, Object?>>[];
-    for (final row in rows) {
-      final copy = Map<String, Object?>.from(row);
-      final recurrence = row['recurrence_rule'] as String?;
-      if (recurrence != null) {
-        final storedAt = DateTime.parse(row['remind_at_utc'] as String).toLocal();
-        final next = ReminderNotifications.nextScheduledOccurrence(
-          at: storedAt,
-          now: now,
-          recurrence: recurrence,
-        );
-        if (next != null) {
-          final nextUtc = next.toUtc().toIso8601String();
-          await db.update(
-            'reminders',
-            {'next_fire_at_utc': nextUtc, 'updated_at': DateTime.now().toUtc().toIso8601String()},
-            where: 'id = ?',
-            whereArgs: [row['id']],
+    final scheduleRows = await db.transaction((txn) async {
+      final rows = await txn.rawQuery('''
+        SELECT r.*
+        FROM reminders r
+        LEFT JOIN documents d ON d.id = r.document_id
+        WHERE r.enabled = 1
+          AND r.status NOT IN (?, ?)
+          AND (r.document_id IS NULL OR d.deleted_at IS NULL)
+        ORDER BY r.remind_at_utc ASC
+      ''', ['completed', 'cancelled']);
+      final now = DateTime.now();
+      final scheduleRows = <Map<String, Object?>>[];
+      for (final row in rows) {
+        final copy = Map<String, Object?>.from(row);
+        final recurrence = row['recurrence_rule'] as String?;
+        if (recurrence != null) {
+          final storedAt = DateTime.parse(row['remind_at_utc'] as String).toLocal();
+          final next = ReminderNotifications.nextScheduledOccurrence(
+            at: storedAt,
+            now: now,
+            recurrence: recurrence,
           );
-          copy['next_fire_at_utc'] = nextUtc;
+          final storedNext = DateTime.tryParse(row['next_fire_at_utc'] as String? ?? '');
+          final snooze = DateTime.tryParse(row['snoozed_until'] as String? ?? '');
+          final effectiveNext = snooze != null && snooze.isAfter(now) ? snooze : next;
+          if (effectiveNext != null && !(storedNext?.isAtSameMomentAs(effectiveNext) ?? false)) {
+            final nextUtc = effectiveNext.toUtc().toIso8601String();
+            await txn.update(
+              'reminders',
+              {'next_fire_at_utc': nextUtc, 'updated_at': DateTime.now().toUtc().toIso8601String()},
+              where: 'id = ?',
+              whereArgs: [row['id']],
+            );
+            copy['next_fire_at_utc'] = nextUtc;
+          }
         }
+        scheduleRows.add(copy);
       }
-      scheduleRows.add(copy);
-    }
-    await ReminderNotifications.instance.reconcile(scheduleRows);
+      return scheduleRows;
+    });
+    await _reconcileNotifications(scheduleRows);
   }
 
   Future<void> _ensureDocumentIsActive(String? documentId) async {

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:docs_grid/core/database/app_database.dart';
+import 'package:docs_grid/features/reminders/data/reminder_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -102,6 +103,50 @@ void main() {
   }
 
   group('AppDatabase real SQLite migration fixtures', () {
+    test('v14 preserves documents, uses ordered indexes and skips unchanged reminder writes', () async {
+      final fixture = await createV1Fixture('v14');
+      final path = fixture.path;
+      await fixture.close();
+      final old = await migrateTo(path, 13);
+      final before = await old.query('documents', orderBy: 'id');
+      await old.close();
+      final db = await migrateTo(path, 14);
+      addTearDown(db.close);
+      expect(await db.query('documents', orderBy: 'id'), before);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+      for (final (expression, filter, index) in [
+        ("COALESCE(last_opened_at, '')", '', 'idx_documents_page'),
+        ("COALESCE(last_opened_at, '')", ' AND is_favorite = 1', 'idx_documents_favorite_page'),
+        ('COALESCE(last_opened_at, created_at)', '', 'idx_documents_activity'),
+      ]) {
+        final plan = await db.rawQuery('EXPLAIN QUERY PLAN SELECT * FROM documents '
+            'WHERE deleted_at IS NULL$filter ORDER BY $expression DESC, name COLLATE NOCASE, id LIMIT 40');
+        expect(plan.toString(), contains(index));
+        expect(plan.toString(), isNot(contains('TEMP B-TREE')));
+      }
+
+      final future = DateTime.now().toUtc().add(const Duration(days: 4)).toIso8601String();
+      await db.insert('reminders', {
+        'id': 'daily', 'title': 'Daily', 'remind_at_utc': future, 'timezone_id': 'UTC',
+        'recurrence_rule': 'daily', 'created_at': future, 'updated_at': future,
+        'next_fire_at_utc': '2001-01-01T00:00:00Z',
+      });
+      Future<int> revision() async =>
+          (await db.query('portable_snapshot_state')).single['revision'] as int;
+      var reconciliations = 0;
+      final repo = ReminderRepository(database: AppDatabase.forTesting(() async => db),
+          reconcileNotifications: (rows) async {
+            reconciliations++;
+            expect(rows.singleWhere((row) => row['id'] == 'daily')['next_fire_at_utc'], future);
+          });
+      final revisionBefore = await revision();
+      await repo.rescheduleEnabled();
+      expect(await revision(), revisionBefore + 1);
+      await repo.rescheduleEnabled();
+      expect(await revision(), revisionBefore + 1);
+      expect(reconciliations, 2);
+    });
+
     test('upgrades a real v1 fixture through v2 and v3 preserving user data', () async {
       final v1 = await createV1Fixture('v1_upgrade');
       final path = v1.path;

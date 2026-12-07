@@ -97,4 +97,21 @@ void main() {
     expect(document.folderId, 'folder-1');
     expect(document.sizeBytes, 2048);
   });
+  test('typed favorite overrides legacy data and damaged metadata is optional', () {
+    final row = <String, Object?>{
+      'id': 'a', 'name': 'a', 'created_at': '2025-01-01',
+      'metadata_json': '{"favorite":true}',
+    };
+    expect(DocumentRecord.fromMap(row).isFavorite, isTrue);
+    row['is_favorite'] = 0;
+    expect(DocumentRecord.fromMap(row).isFavorite, isFalse);
+    row['metadata_json'] = '{';
+    row['is_favorite'] = 1;
+    expect(DocumentRecord.fromMap(row).isFavorite, isTrue);
+    row.remove('is_favorite');
+    expect(DocumentRecord.fromMap(row).isFavorite, isFalse);
+    row['metadata_json'] = '[]';
+    expect(DocumentRecord.fromMap(row).isFavorite, isFalse);
+  });
+
 }

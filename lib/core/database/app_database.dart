@@ -13,7 +13,7 @@ class AppDatabase {
   @visibleForTesting
   AppDatabase.forTesting(Future<Database> Function() opener) : this._(opener: opener);
 
-  static const int schemaVersion = 13;
+  static const int schemaVersion = 14;
   static final AppDatabase instance = AppDatabase._();
   final Future<Database> Function()? _opener;
 
@@ -145,6 +145,7 @@ class AppDatabase {
         await _createV11TrashState(db);
         await _createV12FileOperations(db);
         await _createV13CollectionSelection(db);
+        await _createV14LibraryOrderIndexes(db);
         final ledger = db.batch();
         final applied = DateTime.now().toUtc().toIso8601String();
         for (var migration = 1; migration <= version; migration++) {
@@ -251,6 +252,32 @@ class AppDatabase {
       await db.insert('schema_migrations', {'version': 13, 'applied_at': applied},
           conflictAlgorithm: ConflictAlgorithm.ignore);
     }
+    if (oldVersion < 14 && newVersion >= 14) {
+      await _createV14LibraryOrderIndexes(db);
+      await db.insert('schema_migrations', {'version': 14, 'applied_at': applied},
+          conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
+  }
+
+  Future<void> _createV14LibraryOrderIndexes(DatabaseExecutor db) async {
+    // Keep the raw timestamp index for the unpaged library query. Favorites
+    // have their own small partial index, maintained only for active favorites.
+    await db.execute('DROP INDEX IF EXISTS idx_documents_active_favorite_recent');
+    await db.execute("""
+      CREATE INDEX IF NOT EXISTS idx_documents_page ON documents(
+        deleted_at, COALESCE(last_opened_at, '') DESC, name COLLATE NOCASE, id
+      ) WHERE deleted_at IS NULL
+    """);
+    await db.execute("""
+      CREATE INDEX IF NOT EXISTS idx_documents_favorite_page ON documents(
+        deleted_at, is_favorite, COALESCE(last_opened_at, '') DESC, name COLLATE NOCASE, id
+      ) WHERE deleted_at IS NULL AND is_favorite = 1
+    """);
+    await db.execute("""
+      CREATE INDEX IF NOT EXISTS idx_documents_activity ON documents(
+        deleted_at, COALESCE(last_opened_at, created_at) DESC, name COLLATE NOCASE, id
+      ) WHERE deleted_at IS NULL
+    """);
   }
 
   Future<void> _createV13CollectionSelection(DatabaseExecutor db) async {

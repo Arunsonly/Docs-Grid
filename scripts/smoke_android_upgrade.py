@@ -247,7 +247,7 @@ def test_native_lock(name, path, expected, report):
     scroll_settings_to_lock()
     click("Enable App Lock",prefix=True)
     enter_test_pin(pin)
-    wait_node("Authentication",prefix=True)
+    wait_node("Unlock method",prefix=True)
     report["native_lock_enable_verified"]=True
     adb("shell","am","force-stop",PACKAGE)
     adb("shell","am","start","-W","-n",ACTIVITY)

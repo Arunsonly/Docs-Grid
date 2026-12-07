@@ -70,11 +70,14 @@ class DocumentThumbnail extends StatefulWidget {
   State<DocumentThumbnail> createState() => _DocumentThumbnailState();
 }
 
+typedef _LoadKey = (String, String, int, String?, int?);
+
 class _DocumentThumbnailState extends State<DocumentThumbnail> {
   late Future<File?> _thumbnail;
-  static final Map<String, Future<File?>> _inFlightByDocument =
-      <String, Future<File?>>{};
+  static final Map<_LoadKey, Future<File?>> _inFlightByDocument =
+      <_LoadKey, Future<File?>>{};
   static const int _thumbnailCacheBudgetBytes = 512 * 1024 * 1024;
+  static bool _maintenanceRunning = false;
   static int _maintenanceRequests = 0;
   static int _activeRenders = 0;
   static const int _maxConcurrentRenders = 3;
@@ -161,13 +164,14 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
   // app-support thumbnails directory). Its valid previews must stay available
   // after an app upgrade; thumbnails are disposable, original PDFs are not.
   Future<File?> _reusePreviousPreview(
+    DocumentThumbnail request,
     File newCache,
     String digest,
   ) async {
-    final oldId = widget.documentId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    final oldId = request.documentId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     // Very long Phone URIs never worked as filenames in the earlier layout.
     if (oldId.length > 160) return null;
-    final filename = '${oldId}_${widget.sizeBytes}_$digest.png';
+    final filename = '${oldId}_${request.sizeBytes}_$digest.png';
     final support = await getApplicationSupportDirectory();
     final previousDirs = <Directory>[
       Directory(p.join(support.path, 'docsgrid', 'thumbnails')),
@@ -219,12 +223,14 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
           continue;
         }
         try {
-          final bytes = await entity.length();
+          final stat = await entity.stat();
+          if (stat.type != FileSystemEntityType.file) continue;
+          final bytes = stat.size;
           totalBytes += bytes;
           candidates.add((
             file: entity,
             bytes: bytes,
-            modified: await entity.lastModified(),
+            modified: stat.modified,
           ));
         } catch (_) {
           // An unreadable cache entry is ignored; it can be regenerated later.
@@ -248,11 +254,13 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
   }
 
   Future<File?> _loadThumbnail() {
-    final id = '${widget.documentId}|${widget.storagePath}|${widget.sizeBytes}|${widget.contentSha256 ?? ''}|${widget.sourceLastModifiedMillis ?? ''}';
+    final request = widget;
+    final id = (request.documentId, request.storagePath, request.sizeBytes,
+        request.contentSha256, request.sourceLastModifiedMillis);
     final pending = _inFlightByDocument[id];
     if (pending != null) return pending;
     late final Future<File?> shared;
-    shared = _loadThumbnailInternal().whenComplete(() {
+    shared = _loadThumbnailInternal(request).whenComplete(() {
       if (identical(_inFlightByDocument[id], shared)) {
         _inFlightByDocument.remove(id);
       }
@@ -261,9 +269,9 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
     return shared;
   }
 
-  Future<File?> _loadThumbnailInternal() async {
-    final id = _thumbnailIdentity(widget.documentId, widget.storagePath);
-    final source = widget.storagePath;
+  Future<File?> _loadThumbnailInternal(DocumentThumbnail request) async {
+    final id = _thumbnailIdentity(request.documentId, request.storagePath);
+    final source = request.storagePath;
     if (source.isEmpty) return null;
 
     File? staged;
@@ -275,7 +283,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
       final isProvider = source.startsWith('content://');
       final isFileUri = source.startsWith('file://');
       String? pdfPath;
-      final declaredSha = widget.contentSha256?.trim().toLowerCase();
+      final declaredSha = request.contentSha256?.trim().toLowerCase();
       String? trustedSha = declaredSha != null &&
               RegExp(r'^[0-9a-f]{64}$').hasMatch(declaredSha)
           ? declaredSha
@@ -302,12 +310,12 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
         final actualSize = await localPdf.length();
         final modified = await localPdf.lastModified();
         localFingerprint = 'file:${actualSize}:${modified.microsecondsSinceEpoch}';
-        if (actualSize != widget.sizeBytes) trustedSha = null;
+        if (actualSize != request.sizeBytes) trustedSha = null;
       }
-      final modifiedAt = widget.sourceLastModifiedMillis;
+      final modifiedAt = request.sourceLastModifiedMillis;
       final providerFingerprint = modifiedAt != null &&
-              modifiedAt > 0 && widget.sizeBytes > 0
-          ? 'provider:${widget.sizeBytes}:$modifiedAt'
+              modifiedAt > 0 && request.sizeBytes > 0
+          ? 'provider:${request.sizeBytes}:$modifiedAt'
           : null;
       final earlyFingerprint = trustedSha != null
           ? 'sha:$trustedSha:$localFingerprint'
@@ -317,9 +325,9 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
       File cacheFor(String fingerprint) => File(p.join(
             directory.path,
             thumbnailCacheFileName(
-              documentId: widget.documentId,
+              documentId: request.documentId,
               storagePath: source,
-              sizeBytes: widget.sizeBytes,
+              sizeBytes: request.sizeBytes,
               fingerprint: fingerprint,
             ),
           ));
@@ -376,7 +384,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
         try { await cache.delete(); } catch (_) {}
       }
 
-      final reused = await _reusePreviousPreview(cache, actualDigest);
+      final reused = await _reusePreviousPreview(request, cache, actualDigest);
       if (reused != null) {
         _scheduleCacheMaintenance(directory, cache.path);
         return reused;
@@ -431,9 +439,11 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
 
   void _scheduleCacheMaintenance(Directory directory, String keepPath) {
     _maintenanceRequests++;
-    if (_maintenanceRequests % 32 == 0) {
+    if (_maintenanceRequests % 32 == 0 && !_maintenanceRunning) {
       // Cache directory sweeps run rarely and off the thumbnail-hit path.
-      unawaited(_enforceThumbnailCacheBudget(directory, keepPath: keepPath));
+      _maintenanceRunning = true;
+      unawaited(_enforceThumbnailCacheBudget(directory, keepPath: keepPath)
+          .whenComplete(() { _maintenanceRunning = false; }));
     }
   }
 
@@ -444,7 +454,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
       builder: (context, snapshot) {
         final file = snapshot.data;
         if (snapshot.connectionState == ConnectionState.done &&
-            file != null && file.existsSync()) {
+            file != null) {
           return ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: Image.file(

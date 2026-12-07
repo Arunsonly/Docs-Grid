@@ -55,17 +55,6 @@ class DocumentRecord {
   final String? sha256;
 
   factory DocumentRecord.fromMap(Map<String, Object?> row) {
-    Map<String, dynamic> metadata = <String, dynamic>{};
-    try {
-      final rawMetadata = row['metadata_json'];
-      final decoded = rawMetadata is String && rawMetadata.isNotEmpty
-          ? jsonDecode(rawMetadata)
-          : <String, dynamic>{};
-      if (decoded is Map<String, dynamic>) metadata = decoded;
-    } catch (_) {
-      // Damaged optional metadata must not make an otherwise valid PDF
-      // unreadable. Non-critical flags safely fall back to their defaults.
-    }
     return DocumentRecord(
       id: row['id'] as String,
       name: row['name'] as String,
@@ -76,7 +65,7 @@ class DocumentRecord {
           ? DateTime.tryParse(row['updated_at'] as String)
           : null,
       isFavorite: row['is_favorite'] == null
-          ? metadata['favorite'] == true
+          ? _legacyFavorite(row['metadata_json'])
           : row['is_favorite'] == 1,
       categoryId: row['category_id'] as String?,
       categoryName: row['category_name'] as String?,
@@ -90,6 +79,16 @@ class DocumentRecord {
       source: row['source'] as String?,
       sha256: row['sha256'] as String?,
     );
+  }
+
+  static bool _legacyFavorite(Object? metadata) {
+    if (metadata is! String || metadata.isEmpty) return false;
+    try {
+      final decoded = jsonDecode(metadata);
+      return decoded is Map && decoded['favorite'] == true;
+    } on FormatException {
+      return false;
+    }
   }
 }
 
