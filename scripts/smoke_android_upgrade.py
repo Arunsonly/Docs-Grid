@@ -249,7 +249,24 @@ def test_native_lock(name, path, expected, report):
         raise RuntimeError("Locked app exposes navigation")
     click("Unlock")
     wait_credential()
+    # Android may consume the first Back event to hide the credential IME.
+    # A second Back is permitted only while the real system credential
+    # dialog remains visible. Never send Back to the app's locked screen.
     adb("shell","input","keyevent","KEYCODE_BACK")
+    deadline=time.monotonic()+12
+    second_back=False
+    while time.monotonic()<deadline:
+        current=nodes()
+        if unique_node(current,"Unlock") is not None and find_grid_tab(current) is None:
+            break
+        if find_grid_tab(current) is not None:
+            raise RuntimeError("Canceled authentication exposed library")
+        if not second_back and credential_screen(current):
+            adb("shell","input","keyevent","KEYCODE_BACK")
+            second_back=True
+        time.sleep(.4)
+    else:
+        raise RuntimeError("Native credential cancellation did not return to the locked app")
     wait_node("Unlock")
     if not locked_view():
         raise RuntimeError("Canceled authentication exposed library")
