@@ -1,0 +1,35 @@
+name: Isolated fresh Grid diagnosis
+on:
+  push:
+    branches: [diagnostic/grid-2033]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  grid:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 66c298e2caa1c3ffcdc755c767d9cc6e963561e4
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 16124716774
+          run-id: 47962367092
+          github-token: ${{ github.token }}
+          path: artifacts/release
+          merge-multiple: true
+      - run: sudo chmod 0666 /dev/kvm && mkdir -p startup-results
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          script: |
+            adb root
+            adb wait-for-device
+            python3 scripts/smoke_android_fresh_grid.py --apk artifacts/release/app-release.apk --output startup-results/fresh-grid.json || { adb logcat -d -t 3000 | grep -Ei 'flutter|sqflite|sqlite|DocsGrid|ANR in|Choreographer' | tail -500; exit 1; }
