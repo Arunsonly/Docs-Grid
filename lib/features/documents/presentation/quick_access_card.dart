@@ -96,7 +96,28 @@ class _QuickAccessCardState extends State<QuickAccessCard> {
         Row(children: [
           const Text('Quick Access', style: TextStyle(fontWeight: FontWeight.w700)),
           const Spacer(),
-          TextButton(onPressed: _pins.isEmpty ? null : _edit, child: const Text('Edit')),
+          PopupMenuButton<String>(
+            key: const ValueKey('quick-access-options'),
+            tooltip: 'Quick Access options',
+            icon: const Icon(Icons.more_vert),
+            onSelected: (action) {
+              if (action == 'add') unawaited(_add());
+              if (action == 'edit') unawaited(_edit());
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'add', child: Row(children: [
+                Icon(Icons.add_circle_outline),
+                SizedBox(width: 12),
+                Text('Add'),
+              ])),
+              PopupMenuItem(value: 'edit', enabled: _pins.isNotEmpty,
+                child: const Row(children: [
+                  Icon(Icons.edit_outlined),
+                  SizedBox(width: 12),
+                  Text('Edit'),
+                ])),
+            ],
+          ),
         ]),
         if (_failed) TextButton(onPressed: _load, child: const Text('Could not load shortcuts. Retry')),
         SizedBox(height: 82, child: ListView(scrollDirection: Axis.horizontal, children: [
