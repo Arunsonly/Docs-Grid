@@ -32,6 +32,7 @@ class FoldersScreen extends StatefulWidget {
     this.active = true,
     this.onBackAtRoot,
     this.initialPath = const [],
+    this.returnToCallerOnBack = false,
     this.loadTimeout = const Duration(seconds: 20),
   });
 
@@ -43,6 +44,9 @@ class FoldersScreen extends StatefulWidget {
   final bool active;
   final VoidCallback? onBackAtRoot;
   final List<Folder> initialPath;
+  /// A Home shortcut is a separate route, not a stack of folder visits.
+  /// Back closes that route after transient search/selection UI is cleared.
+  final bool returnToCallerOnBack;
   /// A blocked SQLite/provider read must never leave Grid spinning forever.
   /// Widget tests can shorten this without changing production timing.
   final Duration loadTimeout;
@@ -2167,7 +2171,9 @@ class _FoldersScreenState extends State<FoldersScreen>
       child: PopScope(
       canPop: !widget.active ||
           (!_isSelectingFolders && !_isSelectingDocuments &&
-              _searchQuery.isEmpty && _ancestors.isEmpty && widget.onBackAtRoot == null),
+              _searchQuery.isEmpty && (widget.returnToCallerOnBack
+                  ? !keyboardVisible
+                  : _ancestors.isEmpty && widget.onBackAtRoot == null)),
       onPopInvokedWithResult: (didPop, result) {
         if (didPop || !widget.active) return;
         if (keyboardVisible) {
@@ -2178,6 +2184,9 @@ class _FoldersScreenState extends State<FoldersScreen>
           _clearDocumentSelection();
         } else if (_searchQuery.isNotEmpty) {
           _clearGridSearch();
+        } else if (widget.returnToCallerOnBack) {
+          // The route may have another active pop guard; do not bypass it.
+          return;
         } else if (_ancestors.isNotEmpty) {
           _goToAncestor(_ancestors.length - 2);
         } else {

@@ -82,6 +82,67 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> openNestedRoute(WidgetTester tester, {required bool shortcut}) async {
+    final parent = Folder(id: 'parent', name: 'Parent folder',
+      createdAt: DateTime(2026), updatedAt: DateTime(2026));
+    final nested = Folder(id: 'nested', parentId: parent.id, name: 'Pinned folder',
+      createdAt: DateTime(2026), updatedAt: DateTime(2026));
+    final folders = _TestFolders();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+      builder: (context) => TextButton(
+        onPressed: () => Navigator.of(context).push<void>(MaterialPageRoute(
+          builder: (_) => Scaffold(appBar: AppBar(title: const Text('Grid')),
+            body: FoldersScreen(
+              initialPath: [parent, nested],
+              returnToCallerOnBack: shortcut,
+              folderRepository: folders,
+              documentRepository: _TestDocuments(),
+            )),
+        )),
+        child: const Text('Home shortcut'),
+      ),
+    ))));
+    await tester.tap(find.text('Home shortcut'));
+    await tester.pumpAndSettle();
+    expect(find.byType(FoldersScreen), findsOneWidget);
+    expect(find.text('Pinned folder'), findsWidgets);
+  }
+
+  testWidgets('nested Quick Access folder: system Back returns straight to Home',
+      (tester) async {
+    await openNestedRoute(tester, shortcut: true);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Home shortcut'), findsOneWidget);
+    expect(find.byType(FoldersScreen), findsNothing);
+  });
+
+  testWidgets('nested Quick Access folder: app bar Back returns straight to Home',
+      (tester) async {
+    await openNestedRoute(tester, shortcut: true);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Home shortcut'), findsOneWidget);
+    expect(find.byType(FoldersScreen), findsNothing);
+  });
+
+  testWidgets('ordinary Grid Back still walks folder hierarchy',
+      (tester) async {
+    await openNestedRoute(tester, shortcut: false);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(FoldersScreen), findsOneWidget);
+    expect(find.text('Pinned folder'), findsNothing);
+    expect(find.text('Parent folder'), findsWidgets);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(FoldersScreen), findsOneWidget);
+    expect(find.text('Parent folder'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Home shortcut'), findsOneWidget);
+  });
+
   testWidgets('long press auto-selects, replaces only folder header and back clears',
       (tester) async {
     await showGrid(tester, _TestFolders());

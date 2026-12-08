@@ -2349,7 +2349,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (!mounted) return;
       await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
         Scaffold(appBar: AppBar(title: const Text('Grid')),
-          body: FoldersScreen(initialPath: path))));
+          body: FoldersScreen(initialPath: path, returnToCallerOnBack: true))));
       return;
     }
     final section = switch (pin.kind) {
