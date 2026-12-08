@@ -123,7 +123,7 @@ def main():
     # limit, measured from the first tap of the actual destination.
     args.output.parent.mkdir(parents=True, exist_ok=True)
     report = {"fresh_install": True, "empty_grid_visible": False,
-              "grid_screen_seen": False, "stage": "home_navigation",
+              "grid_screen_seen": False, "first_launch_tour_skipped": False, "stage": "home_navigation",
               "last_labels": []}
     start = None
     try:
@@ -144,6 +144,7 @@ def main():
             skip_tour = next((n for n in current if label(n) == "Skip tour"), None)
             if skip_tour is not None:
                 tap(skip_tour)
+                report["first_launch_tour_skipped"] = True
                 continue
             fresh = next((n for n in current if label(n) == "Start fresh"), None)
             if fresh is not None:
@@ -151,13 +152,14 @@ def main():
                 continue
             grid = find_grid_tab(current)
             if (grid is not None and home_tab(current) is not None
+                    and report["first_launch_tour_skipped"]
                     and "Your library" in report["last_labels"]):
                 report["home_display_ready"] = home_display_ready()
                 break
             grid = None
             time.sleep(0.3)
         if grid is None:
-            raise RuntimeError("Home readiness or actual Grid navigation tab not found: " +
+            raise RuntimeError("First-launch tour skip, Home readiness or actual Grid navigation tab not found: " +
                                repr(report["last_labels"]))
         report["navigation_label"] = label(grid)
         report["navigation_bounds"] = grid.get("bounds")

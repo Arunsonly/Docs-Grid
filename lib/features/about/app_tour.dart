@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 
 enum TourAction { next, back, skip }
@@ -13,6 +12,10 @@ class TourStep {
 class AppTour {
   AppTour._();
   static const seenKey = 'docsgrid_app_tour_seen_v1';
+  static const pendingKey = 'docsgrid_app_tour_pending_v1';
+
+  static bool shouldOfferFirstLaunch({required bool seen, required bool pending,
+      required bool restorePromptShown}) => !seen && (pending || !restorePromptShown);
 
   static List<TourStep> steps({required bool includeProfile}) => [
     const TourStep('home', 'tour-library', 'Welcome to DocsGrid',
@@ -61,6 +64,8 @@ class AppTour {
         'Switch between light and dark appearance to suit your preference.'),
     const TourStep('settings', 'tour-settings-custom', 'Home Customisation',
         'Choose which optional sections appear on Home. Hiding a section does not delete your documents.'),
+    const TourStep('custom', 'tour-custom-quick_access', 'Choose your Home sections',
+        'Use these switches to show or hide Home sections. Your PDFs and collections remain saved even when a section is hidden.'),
     const TourStep('settings', 'tour-settings-category', 'Category & Tag',
         'Use categories and reusable tags to organise PDFs and find them more easily.'),
     const TourStep('settings', 'tour-settings-smart', 'Smart Collections',
@@ -83,6 +88,8 @@ class AppTour {
         'Choose a saved backup to restore. Review the restore mode and confirmation carefully before applying changes.'),
     const TourStep('backup', 'tour-emergency-recovery', 'Emergency Recovery',
         'Find and recover existing DocsGrid folders and PDFs. This is useful when a regular backup is unavailable.'),
+    const TourStep('settings', 'tour-about', 'You are ready to go',
+        'Open About DocsGrid whenever you want to check your installed version or take this tour again.'),
   ];
 
   static Element? _find(BuildContext root, String anchor) {
@@ -141,9 +148,10 @@ class AppTour {
           final pos = scroll.position;
           final next = (pos.pixels + pos.viewportDimension * 0.7)
               .clamp(pos.minScrollExtent, pos.maxScrollExtent).toDouble();
-          if (next != pos.pixels) pos.jumpTo(next);
-          else if (attempt == 0 && pos.pixels > pos.minScrollExtent) {
+          if (attempt == 0 && pos.pixels > pos.minScrollExtent) {
             pos.jumpTo(pos.minScrollExtent);
+          } else if (next != pos.pixels) {
+            pos.jumpTo(next);
           }
         }
       }

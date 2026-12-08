@@ -213,9 +213,9 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       await _consumeSharedPdfs();
       if (widget.automaticTour) await _prepareFirstTour();
       await _offerRestoreOnFirstLaunch();
+      if (_firstTourPending && mounted) await _startFirstTour();
       unawaited(BackupAutomation.runDueForegroundBackups());
       unawaited(_maintainPortableSnapshots());
-      if (_firstTourPending && mounted) unawaited(_startFirstTour());
     });
   }
 
@@ -713,7 +713,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   }
 
   Future<void> _openSettings() async {
-    final startTour = await Navigator.of(context).push<bool>(MaterialPageRoute(
+    final settingsRoute = MaterialPageRoute<bool>(
       builder: (_) => Scaffold(
         appBar: AppBar(title: const Text('Settings')),
         body: _SettingsScreen(
@@ -721,21 +721,24 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
           onDarkModeChanged: widget.onDarkModeChanged,
         ),
       ),
-    ));
-    if (startTour == true && mounted) await _runAppTour();
+    );
+    final startTour = await Navigator.of(context).push(settingsRoute);
+    if (startTour == true) {
+      await settingsRoute.completed;
+      if (mounted) await _runAppTour();
+    }
   }
 
   Future<void> _prepareFirstTour() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (prefs.getBool(AppTour.seenKey) == true) return;
-      // Existing installs must not be interrupted after an ordinary update.
-      if (prefs.getBool('docsgrid_restore_prompt_shown') == true ||
-          await AppDatabase.instance.hasPortableUserData()) {
-        await prefs.setBool(AppTour.seenKey, true);
-        return;
-      }
+      // An upgrade to an existing install is not a new user's first launch.
+      if (!AppTour.shouldOfferFirstLaunch(
+          seen: prefs.getBool(AppTour.seenKey) == true,
+          pending: prefs.getBool(AppTour.pendingKey) == true,
+          restorePromptShown: prefs.getBool('docsgrid_restore_prompt_shown') == true)) return;
       _firstTourPending = true;
+      await prefs.setBool(AppTour.pendingKey, true);
     } catch (_) { /* Optional guidance cannot interrupt normal startup. */ }
   }
 
@@ -743,10 +746,18 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     try {
       final prefs = await SharedPreferences.getInstance();
       // Recovery/permission dialogs and restored libraries take precedence.
-      if (prefs.getBool('docsgrid_restore_prompt_shown') != true ||
-          await AppDatabase.instance.hasPortableUserData()) return;
-      if (!mounted || _selectedIndex != 1 || ModalRoute.of(context)?.isCurrent != true) return;
-      await _runAppTour(firstLaunch: true);
+      if (await AppDatabase.instance.hasPortableUserData()) {
+        _firstTourPending = false;
+        await prefs.setBool(AppTour.seenKey, true);
+        await prefs.remove(AppTour.pendingKey);
+        return;
+      }
+      final lock = widget.tourLock ?? AppLockController.instance;
+      await lock.load();
+      if (!mounted || lock.locked || _selectedIndex != 1 ||
+          ModalRoute.of(context)?.isCurrent != true) return;
+      // Do not await the user's whole tour in the startup callback.
+      unawaited(_runAppTour(firstLaunch: true));
     } catch (_) { /* Guidance remains available from About. */ }
   }
 
@@ -820,8 +831,11 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       while (mounted && !lock.locked && index >= 0 && index < steps.length) {
         final step = steps[index];
         final root = await openPage(step.page);
-        if (root == null || !root.mounted || lock.locked) break;
-        final target = await AppTour.locate(root, step.anchor);
+        if (root == null || !root.mounted || lock.locked ||
+            ModalRoute.of(root)?.isCurrent != true) break;
+        final target = await AppTour.locate(root, step.anchor,
+          searchScroll: step.page == 'settings' || step.page == 'backup' ||
+              step.page == 'custom' || step.page == 'profile');
         if (target == null || !root.mounted) { index += direction; continue; }
         if (ModalRoute.of(root)?.isCurrent != true || lock.locked) break;
         if (!shown) {
@@ -829,6 +843,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
           _firstTourPending = false;
           final prefs = await SharedPreferences.getInstance();
           await prefs.setBool(AppTour.seenKey, true);
+          await prefs.remove(AppTour.pendingKey);
         }
         if (!root.mounted || lock.locked || ModalRoute.of(root)?.isCurrent != true) break;
         final action = await AppTour.present(root, target, step,
@@ -1125,6 +1140,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
         const SizedBox(height: 20),
         _settingsCard([
           ListTile(
+            key: const ValueKey('tour-about'),
             leading: const Icon(Icons.info_outline),
             title: const Text('About DocsGrid', style: TextStyle(fontWeight: FontWeight.w600)),
             trailing: const Icon(Icons.chevron_right),

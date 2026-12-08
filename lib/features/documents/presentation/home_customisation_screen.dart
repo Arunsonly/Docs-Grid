@@ -76,7 +76,8 @@ class _HomeCustomisationScreenState extends State<HomeCustomisationScreen> {
             Card(child: Column(children: [
               for (var i = 0; i < HomeSections.keys.length; i++) ...[
                 if (i != 0) const Divider(height: 1, indent: 56),
-                SwitchListTile(secondary: Icon(HomeSections.icons[i]),
+                SwitchListTile(key: ValueKey('tour-custom-${HomeSections.keys[i]}'),
+                  secondary: Icon(HomeSections.icons[i]),
                   title: Text(HomeSections.labels[i]),
                   value: enabled.contains(HomeSections.keys[i]),
                   onChanged: _busy ? null : (value) => _change(HomeSections.keys[i], value)),

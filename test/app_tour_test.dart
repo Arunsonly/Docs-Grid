@@ -24,6 +24,13 @@ void main() {
     expect(find.text('Version History'), findsNothing);
   });
 
+  test('only fresh or pending first use opens the tour automatically', () {
+    expect(AppTour.shouldOfferFirstLaunch(seen: false, pending: false, restorePromptShown: false), isTrue);
+    expect(AppTour.shouldOfferFirstLaunch(seen: false, pending: false, restorePromptShown: true), isFalse);
+    expect(AppTour.shouldOfferFirstLaunch(seen: false, pending: true, restorePromptShown: true), isTrue);
+    expect(AppTour.shouldOfferFirstLaunch(seen: true, pending: true, restorePromptShown: true), isFalse);
+  });
+
   test('profile guidance is omitted when no real document exists', () {
     final empty = AppTour.steps(includeProfile: false);
     final populated = AppTour.steps(includeProfile: true);
