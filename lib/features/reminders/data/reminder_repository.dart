@@ -81,6 +81,19 @@ class ReminderRepository {
     return rows.map(ReminderRecord.fromMap).toList();
   }
 
+  /// Read only this document's matching expiry reminder. No scheduling or
+  /// writes, and no full reminder list load for the profile screen.
+  Future<ReminderRecord?> findExpiryReminder(String documentId, String title) async {
+    final db = await _database.database;
+    final rows = await db.rawQuery('''
+      SELECT r.*, d.name AS document_name
+      FROM reminders r JOIN documents d ON d.id = r.document_id
+      WHERE r.document_id = ? AND r.title = ? AND d.deleted_at IS NULL
+      ORDER BY r.remind_at_utc ASC, r.id ASC LIMIT 1
+    ''', [documentId, title]);
+    return rows.isEmpty ? null : ReminderRecord.fromMap(rows.first);
+  }
+
   /// Rebuilds pending OS notifications from the durable reminder records.
   /// Safe to call at startup and whenever the app returns to the foreground.
   Future<void> rescheduleEnabled() async {
