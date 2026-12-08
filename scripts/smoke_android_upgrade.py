@@ -105,8 +105,11 @@ def home_ready():
     recovered=False
     while time.monotonic()<deadline:
         current=nodes()
+        skip_tour=unique_node(current,"Skip tour")
         fresh=unique_node(current,"Start fresh")
-        if fresh is not None:
+        if skip_tour is not None:
+            tap(skip_tour)
+        elif fresh is not None:
             tap(fresh)
         elif not recovered and recover_launcher(current):
             recovered=True

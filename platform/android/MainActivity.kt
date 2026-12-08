@@ -386,6 +386,22 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "docsgrid/about")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "installedVersion") {
+                    result.notImplemented()
+                } else {
+                    try {
+                        @Suppress("DEPRECATION")
+                        val info = packageManager.getPackageInfo(packageName, 0)
+                        @Suppress("DEPRECATION")
+                        val build = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+                        result.success(mapOf("version" to (info.versionName ?: ""), "build" to build.toString()))
+                    } catch (error: Exception) {
+                        result.error("VERSION_UNAVAILABLE", "Installed version is unavailable", null)
+                    }
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "docsgrid/app_lock")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

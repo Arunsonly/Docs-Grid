@@ -799,6 +799,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
         children: [
           Expanded(
             child: TextField(
+              key: const ValueKey('tour-phone-search'),
               controller: _searchController,
               onChanged: (value) {
                 if (value.isEmpty) {

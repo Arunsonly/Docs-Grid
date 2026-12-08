@@ -3324,6 +3324,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               children: [
                 Expanded(
                   child: TextField(
+                    key: const ValueKey('tour-home-search'),
                     controller: _search,
                     enabled: !_homePhoneBulkBusy,
                     decoration: InputDecoration(
@@ -3358,6 +3359,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         if (!widget.favoritesOnly && !widget.recentOnly &&
             _search.text.trim().isEmpty)
           Padding(
+            key: const ValueKey('tour-library'),
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
             child: Container(
               width: double.infinity,
@@ -3405,12 +3407,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           ),
         if (_isStartupHome && _search.text.trim().isEmpty &&
             HomeSections.enabled.value.contains('quick_access'))
-          QuickAccessCard(onOpen: _openQuickPin, active: widget.active),
+          QuickAccessCard(key: const ValueKey('tour-quick-access'), onOpen: _openQuickPin, active: widget.active),
         if (!widget.favoritesOnly && !widget.recentOnly &&
             _search.text.trim().isEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Card(
+              key: const ValueKey('tour-recent'),
               child: Padding(
                 padding: const EdgeInsets.all(12),
                 child: Column(
@@ -3541,6 +3544,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               elevation: 0,
               child: InkWell(
                 borderRadius: BorderRadius.circular(16),
+                key: const ValueKey('tour-recycle-bin'),
                 onTap: _showTrash,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -3573,7 +3577,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           ),
         if (_isStartupHome && _search.text.trim().isEmpty &&
             HomeSections.enabled.value.contains('upcoming_expiry'))
-          UpcomingExpiryCard(active: widget.active),
+          UpcomingExpiryCard(key: const ValueKey('tour-upcoming-expiry'), active: widget.active),
         if (_isStartupHome && _search.text.trim().isEmpty &&
             HomeSections.enabled.value.contains('duplicates'))
           Padding(

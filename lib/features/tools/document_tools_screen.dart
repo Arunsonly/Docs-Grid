@@ -1246,6 +1246,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         ],
         Card(child: Column(children: [
           ListTile(
+            key: const ValueKey('tour-full-backup'),
             leading: const Icon(Icons.archive_outlined),
             title: const Text('Full Backup'),
             subtitle: Text(_backupUsageReady
@@ -1273,7 +1274,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         ])),
         const SizedBox(height: 8),
         Card(child: Column(children: [
-          ListTile(leading: const Icon(Icons.storage_outlined),
+          ListTile(key: const ValueKey('tour-database-backup'), leading: const Icon(Icons.storage_outlined),
             title: const Text('Database Backup'),
             subtitle: Text(
               (Platform.isAndroid || widget.forceAndroidBackupForTesting
@@ -1290,6 +1291,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         ])),
         const SizedBox(height: 8),
         Card(child: ListTile(
+          key: const ValueKey('tour-restore-backup'),
           leading: const Icon(Icons.settings_backup_restore_outlined),
           title: const Text('Restore Backup'),
           subtitle: const Text('Choose a Full Backup or Database Backup to restore.'),
@@ -1299,6 +1301,7 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         if (Platform.isAndroid || Platform.isIOS || widget.forceAndroidBackupForTesting) ...[
           const SizedBox(height: 8),
           Card(child: ListTile(
+            key: const ValueKey('tour-emergency-recovery'),
             leading: const Icon(Icons.create_new_folder_outlined),
             title: const Text('Emergency Recovery'),
             subtitle: const Text('Recover existing folders and PDFs.'),

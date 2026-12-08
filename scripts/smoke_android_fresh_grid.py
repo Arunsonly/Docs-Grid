@@ -141,6 +141,10 @@ def main():
                     report["launcher_recoveries"] = launcher_recoveries
                     deadline = time.monotonic() + 45
                     continue
+            skip_tour = next((n for n in current if label(n) == "Skip tour"), None)
+            if skip_tour is not None:
+                tap(skip_tour)
+                continue
             fresh = next((n for n in current if label(n) == "Start fresh"), None)
             if fresh is not None:
                 tap(fresh)

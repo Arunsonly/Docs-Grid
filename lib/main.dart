@@ -1,3 +1,6 @@
+import 'features/about/about_docsgrid_screen.dart';
+import 'features/about/app_tour.dart';
+import 'features/documents/presentation/document_profile_screen.dart';
 import 'core/storage/storage_information_screen.dart';
 import 'core/security/app_lock.dart';
 import 'dart:async';
@@ -112,13 +115,18 @@ class _DocsGridAppState extends State<DocsGridApp> {
       home: DocsGridHome(
         darkMode: _themeMode == ThemeMode.dark,
         onDarkModeChanged: _setDarkMode,
+        automaticTour: true,
+        tourLock: widget.appLockController ?? AppLockController.instance,
       ),
     );
   }
 }
 
 class DocsGridHome extends StatefulWidget {
-  const DocsGridHome({super.key, required this.darkMode, required this.onDarkModeChanged});
+  const DocsGridHome({super.key, required this.darkMode, required this.onDarkModeChanged,
+    this.automaticTour = false, this.tourLock});
+  final bool automaticTour;
+  final AppLockController? tourLock;
 
   /// Distinct element identities are REQUIRED because the Home and Phone
   /// tabs both use DocumentsScreen but initialize completely different data.
@@ -164,6 +172,8 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   DateTime? _lastSnapshotCleanup;
   bool _snapshotWriteInFlight = false;
   final _gridExternalSync = GridExternalSync();
+  bool _tourRunning = false;
+  bool _firstTourPending = false;
 
   @override
   void initState() {
@@ -201,9 +211,11 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       // Keep incoming share and first-run recovery sequential: both may show
       // dialogs, so running them concurrently would lose or stack user prompts.
       await _consumeSharedPdfs();
+      if (widget.automaticTour) await _prepareFirstTour();
       await _offerRestoreOnFirstLaunch();
       unawaited(BackupAutomation.runDueForegroundBackups());
       unawaited(_maintainPortableSnapshots());
+      if (_firstTourPending && mounted) unawaited(_startFirstTour());
     });
   }
 
@@ -700,8 +712,8 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     }
   }
 
-  void _openSettings() {
-    Navigator.of(context).push(MaterialPageRoute(
+  Future<void> _openSettings() async {
+    final startTour = await Navigator.of(context).push<bool>(MaterialPageRoute(
       builder: (_) => Scaffold(
         appBar: AppBar(title: const Text('Settings')),
         body: _SettingsScreen(
@@ -710,6 +722,131 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
         ),
       ),
     ));
+    if (startTour == true && mounted) await _runAppTour();
+  }
+
+  Future<void> _prepareFirstTour() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(AppTour.seenKey) == true) return;
+      // Existing installs must not be interrupted after an ordinary update.
+      if (prefs.getBool('docsgrid_restore_prompt_shown') == true ||
+          await AppDatabase.instance.hasPortableUserData()) {
+        await prefs.setBool(AppTour.seenKey, true);
+        return;
+      }
+      _firstTourPending = true;
+    } catch (_) { /* Optional guidance cannot interrupt normal startup. */ }
+  }
+
+  Future<void> _startFirstTour() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      // Recovery/permission dialogs and restored libraries take precedence.
+      if (prefs.getBool('docsgrid_restore_prompt_shown') != true ||
+          await AppDatabase.instance.hasPortableUserData()) return;
+      if (!mounted || _selectedIndex != 1 || ModalRoute.of(context)?.isCurrent != true) return;
+      await _runAppTour(firstLaunch: true);
+    } catch (_) { /* Guidance remains available from About. */ }
+  }
+
+  Future<void> _runAppTour({bool firstLaunch = false}) async {
+    if (_tourRunning || !mounted || _checkingIncomingShare ||
+        ModalRoute.of(context)?.isCurrent != true) return;
+    final lock = widget.tourLock ?? AppLockController.instance;
+    if (lock.locked) return;
+    _tourRunning = true;
+    final navigator = Navigator.of(context);
+    final originalTab = _selectedIndex;
+    Route<void>? ownedRoute;
+    BuildContext? routeContext;
+    String? currentPage;
+    DocumentRecord? profile;
+    try {
+      if (!firstLaunch) {
+        try {
+          final page = await DocumentRepository().listPage(pageSize: 1);
+          if (page.items.isNotEmpty) profile = page.items.first;
+        } catch (_) { /* No example or synthetic document is ever inserted. */ }
+      }
+      if (!mounted || lock.locked || ModalRoute.of(context)?.isCurrent != true) return;
+      final steps = AppTour.steps(includeProfile: profile != null);
+      Future<void> closePage() async {
+        if (ownedRoute?.isCurrent == true) {
+          navigator.pop();
+          await WidgetsBinding.instance.endOfFrame;
+        }
+        ownedRoute = null;
+        routeContext = null;
+      }
+      Future<BuildContext?> openPage(String page) async {
+        if (!mounted || lock.locked) return null;
+        if (currentPage == page) return routeContext ?? context;
+        if (ownedRoute != null && ownedRoute?.isCurrent != true) return null;
+        await closePage();
+        if (!mounted || ModalRoute.of(context)?.isCurrent != true) return null;
+        currentPage = page;
+        if (page == 'home' || page == 'phone' || page == 'grid') {
+          final index = page == 'home' ? 1 : page == 'phone' ? 0 : 2;
+          if (_selectedIndex != index) {
+            setState(() { _visitedTabs.add(index); _selectedIndex = index; });
+          }
+          await WidgetsBinding.instance.endOfFrame;
+          return mounted ? context : null;
+        }
+        final Widget screen = switch (page) {
+          'settings' => Scaffold(appBar: AppBar(title: const Text('Settings')),
+            body: _SettingsScreen(darkMode: widget.darkMode, onDarkModeChanged: widget.onDarkModeChanged)),
+          'backup' => Scaffold(appBar: AppBar(title: const Text('Backup & Recovery')),
+            body: const DocumentToolsScreen(section: 'backup_restore')),
+          'custom' => const HomeCustomisationScreen(),
+          'profile' => DocumentProfileScreen(document: profile!),
+          _ => const SizedBox.shrink(),
+        };
+        final route = PageRouteBuilder<void>(transitionDuration: Duration.zero,
+          reverseTransitionDuration: Duration.zero,
+          pageBuilder: (ctx, _, __) => Builder(builder: (pageContext) {
+            routeContext = pageContext;
+            return screen;
+          }));
+        ownedRoute = route;
+        unawaited(navigator.push(route));
+        await WidgetsBinding.instance.endOfFrame;
+        return routeContext;
+      }
+      var index = 0;
+      var direction = 1;
+      var shown = false;
+      while (mounted && !lock.locked && index >= 0 && index < steps.length) {
+        final step = steps[index];
+        final root = await openPage(step.page);
+        if (root == null || !root.mounted || lock.locked) break;
+        final target = await AppTour.locate(root, step.anchor);
+        if (target == null || !root.mounted) { index += direction; continue; }
+        if (ModalRoute.of(root)?.isCurrent != true || lock.locked) break;
+        if (!shown) {
+          shown = true;
+          _firstTourPending = false;
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setBool(AppTour.seenKey, true);
+        }
+        if (!root.mounted || lock.locked || ModalRoute.of(root)?.isCurrent != true) break;
+        final action = await AppTour.present(root, target, step,
+          first: index == 0, last: index == steps.length - 1,
+          position: index + 1, total: steps.length);
+        if (action == TourAction.skip) break;
+        direction = action == TourAction.back ? -1 : 1;
+        index += direction;
+      }
+    } catch (error) {
+      unawaited(DiagnosticLogStore.instance.recordError('App tour', error));
+    } finally {
+      if (mounted && ownedRoute?.isCurrent == true) navigator.pop();
+      if (mounted && ModalRoute.of(context)?.isCurrent == true && _selectedIndex != originalTab) {
+        setState(() => _selectedIndex = originalTab);
+      }
+      _tourRunning = false;
+    }
   }
 
   @override
@@ -753,6 +890,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
                   icon: Icon(widget.darkMode ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
                 ),
                 IconButton(
+                  key: const ValueKey('tour-settings'),
                   tooltip: 'Settings',
                   onPressed: _openSettings,
                   icon: const Icon(Icons.settings_outlined),
@@ -812,9 +950,9 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
           if (index == 1) unawaited(_refreshReminderBadge());
         },
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.phone_android_outlined), label: 'Phone'),
+          NavigationDestination(key: ValueKey('tour-phone-tab'), icon: Icon(Icons.phone_android_outlined), label: 'Phone'),
           NavigationDestination(icon: Icon(Icons.dashboard_outlined), label: 'Home'),
-          NavigationDestination(icon: Icon(Icons.folder_outlined), label: 'Grid'),
+          NavigationDestination(key: ValueKey('tour-grid-tab'), icon: Icon(Icons.folder_outlined), label: 'Grid'),
         ],
       ),
     );
@@ -891,6 +1029,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
         _sectionTitle('APPEARANCE'),
         _settingsCard([
           SwitchListTile(
+            key: const ValueKey('tour-settings-dark'),
             secondary: const Icon(Icons.dark_mode_outlined),
             title: const Text('Dark appearance', style: TextStyle(fontWeight: FontWeight.w600)),
             value: widget.darkMode,
@@ -898,6 +1037,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
           ),
           mutedDivider,
           ListTile(
+            key: const ValueKey('tour-settings-custom'),
             leading: const Icon(Icons.dashboard_customize_outlined),
             title: const Text('Home Customisation', style: TextStyle(fontWeight: FontWeight.w600)),
             trailing: const Icon(Icons.chevron_right),
@@ -910,6 +1050,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
         _sectionTitle('DOCUMENT MANAGEMENT'),
         _settingsCard([
           ListTile(
+            key: const ValueKey('tour-settings-category'),
             leading: const Icon(Icons.sell_outlined),
             title: const Text('Category & Tag', style: TextStyle(fontWeight: FontWeight.w600)),
             subtitle: const Text('Labels to organise your PDFs'),
@@ -921,6 +1062,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
           ),
           mutedDivider,
           ListTile(
+            key: const ValueKey('tour-settings-smart'),
             leading: const Icon(Icons.auto_awesome_outlined),
             title: const Text('Smart Collections', style: TextStyle(fontWeight: FontWeight.w600)),
             subtitle: const Text('Find related PDFs grouped automatically'),
@@ -931,6 +1073,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
           ),
           mutedDivider,
           ListTile(
+            key: const ValueKey('tour-settings-reminder'),
             leading: const Icon(Icons.notifications_active_outlined),
             title: const Text('Reminder', style: TextStyle(fontWeight: FontWeight.w600)),
             trailing: const Icon(Icons.chevron_right),
@@ -938,6 +1081,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
           ),
           mutedDivider,
           ListTile(
+            key: const ValueKey('tour-settings-activity'),
             leading: const Icon(Icons.history),
             title: const Text('Activity', style: TextStyle(fontWeight: FontWeight.w600)),
             trailing: const Icon(Icons.chevron_right),
@@ -947,6 +1091,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
         _sectionTitle('STORAGE & SECURITY'),
         _settingsCard([
           ListTile(
+            key: const ValueKey('tour-settings-backup'),
             leading: const Icon(Icons.backup_outlined),
             title: const Text('Backup & Recovery', style: TextStyle(fontWeight: FontWeight.w600)),
             subtitle: const Text('Save or restore your library'),
@@ -958,6 +1103,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
           ),
           mutedDivider,
           ListTile(
+            key: const ValueKey('tour-settings-storage'),
             leading: const Icon(Icons.storage_outlined),
             title: const Text('Storage Information', style: TextStyle(fontWeight: FontWeight.w600)),
             subtitle: const Text('See storage use and free up space'),
@@ -966,6 +1112,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
           ),
           mutedDivider,
           ListTile(
+            key: const ValueKey('tour-settings-lock'),
             leading: const Icon(Icons.lock_outline),
             title: const Text('App Lock', style: TextStyle(fontWeight: FontWeight.w600)),
             subtitle: const Text('Unlock with your phone’s screen lock'),
@@ -973,6 +1120,20 @@ class _SettingsScreenState extends State<_SettingsScreen> {
             onTap: () => Navigator.of(context).push(MaterialPageRoute(
               builder: (_) => const AppLockScreen(),
             )),
+          ),
+        ]),
+        const SizedBox(height: 20),
+        _settingsCard([
+          ListTile(
+            leading: const Icon(Icons.info_outline),
+            title: const Text('About DocsGrid', style: TextStyle(fontWeight: FontWeight.w600)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () async {
+              final start = await Navigator.of(context).push<bool>(MaterialPageRoute(
+                builder: (_) => const AboutDocsGridScreen(),
+              ));
+              if (start == true && context.mounted) Navigator.of(context).pop(true);
+            },
           ),
         ]),
       ],

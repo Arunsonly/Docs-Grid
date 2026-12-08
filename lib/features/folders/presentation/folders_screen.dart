@@ -2260,6 +2260,7 @@ class _FoldersScreenState extends State<FoldersScreen>
                             ? Icons.view_list_outlined : Icons.grid_view_outlined),
                       ),
                       IconButton(
+                        key: const ValueKey('tour-grid-create-folder'),
                         tooltip: 'Create folder',
                         onPressed: _createFolder,
                         icon: const Icon(Icons.create_new_folder_outlined),
@@ -2273,6 +2274,7 @@ class _FoldersScreenState extends State<FoldersScreen>
             children: [
               Expanded(
                 child: TextField(
+                  key: const ValueKey('tour-grid-search'),
                   controller: _searchController,
                   onChanged: (value) {
                     setState(() {
@@ -2695,6 +2697,7 @@ class _FoldersScreenState extends State<FoldersScreen>
               right: 18,
               bottom: 18,
               child: FloatingActionButton(
+                key: const ValueKey('tour-grid-add'),
                 tooltip: 'Add PDF',
                 onPressed: _addPdf,
                 child: const Icon(Icons.picture_as_pdf_outlined),

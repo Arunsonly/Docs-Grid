@@ -32,6 +32,13 @@ import LocalAuthentication
     ) -> Bool {
         GeneratedPluginRegistrant.register(with: self)
         if let controller = window?.rootViewController as? FlutterViewController {
+            let aboutChannel = FlutterMethodChannel(name: "docsgrid/about", binaryMessenger: controller.binaryMessenger)
+            aboutChannel.setMethodCallHandler { call, result in
+                guard call.method == "installedVersion" else { result(FlutterMethodNotImplemented); return }
+                let info = Bundle.main.infoDictionary ?? [:]
+                result(["version": info["CFBundleShortVersionString"] as? String ?? "",
+                        "build": info["CFBundleVersion"] as? String ?? ""])
+            }
             let lockChannel = FlutterMethodChannel(name: "docsgrid/app_lock",
                 binaryMessenger: controller.binaryMessenger)
             lockChannel.setMethodCallHandler { [weak self] call, result in
