@@ -37,6 +37,13 @@ void main() {
     expect(AppTour.shouldOfferFirstLaunch(seen: true, pending: false, restorePromptShown: true), isFalse);
   });
 
+  test('shortened tour retains only the approved original steps in order', () {
+    expect(AppTour.steps(includeProfile: true).map((step) => step.anchor).toList(),
+      ['tour-library', 'home-organization-card', 'home-duplicate-files-card', 'tour-phone-tab', 'tour-grid-tab', 'tour-profile-timing', 'tour-profile-links', 'tour-profile-versions', 'tour-profile-notes', 'tour-settings-custom', 'tour-about']);
+    expect(AppTour.steps(includeProfile: false).map((step) => step.anchor).toList(),
+      ['tour-library', 'home-organization-card', 'home-duplicate-files-card', 'tour-phone-tab', 'tour-grid-tab', 'tour-settings-custom', 'tour-about']);
+  });
+
   test('profile guidance is omitted when no real document exists', () {
     final empty = AppTour.steps(includeProfile: false);
     final populated = AppTour.steps(includeProfile: true);
