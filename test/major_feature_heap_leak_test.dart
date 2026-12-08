@@ -50,9 +50,16 @@ void main() {
         document:document,repository:_Profile(),reminderRepository:_Reminders(),
       )));
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(find.text('Personal Notes'),100);
-      await tester.tap(find.text('Personal Notes'));
+      final notes = find.text('Personal Notes');
+      await tester.scrollUntilVisible(notes,100);
+      // A built ListView child can still lie below the viewport after the
+      // profile layout grows. Ensure it is actually visible before tapping.
+      await tester.ensureVisible(notes);
       await tester.pumpAndSettle();
+      expect(notes.hitTestable(),findsOneWidget);
+      await tester.tap(notes);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField),findsOneWidget);
       await tester.enterText(find.byType(TextField),'Edited fixture');
       await tester.ensureVisible(find.text('Save notes'));
       await tester.tap(find.text('Save notes'));

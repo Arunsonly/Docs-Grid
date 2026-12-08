@@ -260,17 +260,19 @@ void main() {
     expect(await destination.exists(), isTrue);
   });
 
-  test('database backup publishes only a verified ZIP and leaves earlier backup intact', () async {
+  test('full backup publishes only a verified ZIP and leaves earlier backup intact', () async {
     SharedPreferences.setMockInitialValues({});
-    final first = await service.createBackup(includePdfs: false);
+    final original = await _makeExistingPdf(temp);
+    await _insertExistingDocument(db, pdfFile: original);
+    final first = await service.createStandaloneFullBackup();
     final digest = (await sha256.bind(first.openRead()).first).toString();
-    await expectLater(service.createBackup(includePdfs: false, onStage: (stage) {
+    await expectLater(service.createStandaloneFullBackup(onStage: (stage) {
       if (stage == 'Verifying ZIP and checksums…') throw StateError('simulated interruption');
     }), throwsStateError);
     final files = await first.parent.list().where((entry) => entry is File).toList();
     expect(files.map((entry) => entry.path), [first.path]);
     expect((await sha256.bind(first.openRead()).first).toString(), digest);
-    expect(await service.validateBackup(first), 0);
+    expect(await service.validateBackup(first), 1);
   });
 
   test('migration never deletes a canonical PDF when raw path and file URI differ', () async {
