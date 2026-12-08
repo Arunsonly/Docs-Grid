@@ -31,6 +31,12 @@ void main() {
     expect(AppTour.shouldOfferFirstLaunch(seen: true, pending: true, restorePromptShown: true), isFalse);
   });
 
+  test('pending first use remains eligible after recovery without a user response', () {
+    expect(AppTour.shouldOfferFirstLaunch(seen: false, pending: true, restorePromptShown: true), isTrue);
+    expect(TourAction.interrupted, isNot(TourAction.skip));
+    expect(AppTour.shouldOfferFirstLaunch(seen: true, pending: false, restorePromptShown: true), isFalse);
+  });
+
   test('profile guidance is omitted when no real document exists', () {
     final empty = AppTour.steps(includeProfile: false);
     final populated = AppTour.steps(includeProfile: true);

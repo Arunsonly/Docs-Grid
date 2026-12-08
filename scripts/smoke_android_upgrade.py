@@ -47,8 +47,15 @@ def unique_node(current, text, prefix=False):
 def wait_node(text, timeout=40, prefix=False):
     end=time.monotonic()+timeout
     current=[]
+    recovered_launcher=False
     while time.monotonic()<end:
         current=nodes()
+        # The old release may be hidden behind a system launcher ANR.
+        # Recover only that known system dialog, once, and still require the
+        # actual PDF import UI. Never dismiss a DocsGrid ANR or fake a pass.
+        if text == "Save to DocsGrid" and not recovered_launcher and recover_launcher(current):
+            recovered_launcher=True
+            continue
         item=unique_node(current,text,prefix)
         if item is not None:
             return item

@@ -195,6 +195,14 @@ def main():
                            repr(report["last_labels"]))
     except Exception as error:
         report["error"] = str(error)
+        # Non-sensitive onboarding markers distinguish eligibility, geometry
+        # and an actual accessibility/interaction failure on the next run.
+        try:
+            logs = adb("logcat", "-d", "-v", "brief", "flutter:I", "*:S")
+            report["tour_diagnostics"] = [line for line in logs.splitlines() if "DOCSGRID_TOUR" in line][-20:]
+            print("Tour diagnostics:", report["tour_diagnostics"], flush=True)
+        except Exception:
+            pass
         try:
             report["last_ui_nodes"] = [dict(n.attrib) for n in nodes()]
         except Exception as diagnostic_error:

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-enum TourAction { next, back, skip }
+enum TourAction { next, back, skip, interrupted }
 
 class TourStep {
   const TourStep(this.page, this.anchor, this.title, this.description);
@@ -177,7 +177,7 @@ class AppTour {
         position: position, total: total,
       ),
     );
-    return result ?? TourAction.skip;
+    return result ?? TourAction.interrupted;
   }
 }
 
@@ -201,13 +201,25 @@ class _TourSpotlightState extends State<TourSpotlight> with WidgetsBindingObserv
     super.initState();
     WidgetsBinding.instance.addObserver(this);
   }
+  Size? _lastSize;
+  EdgeInsets? _lastInsets;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _lastSize = MediaQuery.sizeOf(context);
+    _lastInsets = MediaQuery.viewInsetsOf(context);
+  }
   @override
   void didChangeMetrics() {
-    // Orientation/keyboard changes invalidate the measured coordinates.
-    // Close the guide safely rather than highlight a stale rectangle.
+    // Android may emit redundant metrics notifications during first launch.
+    // Only actual geometry changes invalidate a real-widget spotlight.
+    final view = View.of(context);
+    final size = view.physicalSize / view.devicePixelRatio;
+    final insets = EdgeInsets.fromViewPadding(view.viewInsets, view.devicePixelRatio);
+    if (size == _lastSize && insets == _lastInsets) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.of(context).pop(TourAction.skip);
+        Navigator.of(context).pop(TourAction.interrupted);
       }
     });
   }

@@ -210,8 +210,8 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       if (pendingDocumentId != null) await _openReminderDocument(pendingDocumentId);
       // Keep incoming share and first-run recovery sequential: both may show
       // dialogs, so running them concurrently would lose or stack user prompts.
-      await _consumeSharedPdfs();
       if (widget.automaticTour) await _prepareFirstTour();
+      await _consumeSharedPdfs();
       await _offerRestoreOnFirstLaunch();
       if (_firstTourPending && mounted) await _startFirstTour();
       unawaited(BackupAutomation.runDueForegroundBackups());
@@ -745,20 +745,33 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   Future<void> _startFirstTour() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      // Recovery/permission dialogs and restored libraries take precedence.
-      if (await AppDatabase.instance.hasPortableUserData()) {
-        _firstTourPending = false;
-        await prefs.setBool(AppTour.seenKey, true);
-        await prefs.remove(AppTour.pendingKey);
-        return;
-      }
+      // First-use eligibility was captured before recovery. A database may
+      // contain startup-generated history or restored records even on first
+      // use; that does not establish that the user has seen this tour.
+      if (prefs.getBool(AppTour.seenKey) == true ||
+          prefs.getBool(AppTour.pendingKey) != true) return;
       final lock = widget.tourLock ?? AppLockController.instance;
       await lock.load();
       if (!mounted || lock.locked || _selectedIndex != 1 ||
-          ModalRoute.of(context)?.isCurrent != true) return;
-      // Do not await the user's whole tour in the startup callback.
-      unawaited(_runAppTour(firstLaunch: true));
-    } catch (_) { /* Guidance remains available from About. */ }
+          _checkingIncomingShare) return;
+      // Recovery has returned, but its route can still be transitioning.
+      // Wait for the real root to be current, without changing any recovery
+      // action or opening a guide over a permission/authentication prompt.
+      for (var attempt = 0; attempt < 12 && mounted; attempt++) {
+        if (lock.locked || _selectedIndex != 1 || _checkingIncomingShare) return;
+        if (ModalRoute.of(context)?.isCurrent == true) {
+          await WidgetsBinding.instance.endOfFrame;
+          if (mounted && !lock.locked && ModalRoute.of(context)?.isCurrent == true) {
+            debugPrint('DOCSGRID_TOUR first_use_ready');
+            unawaited(_runAppTour(firstLaunch: true));
+            return;
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    } catch (error) {
+      unawaited(DiagnosticLogStore.instance.recordError('First use app tour', error));
+    }
   }
 
   Future<void> _runAppTour({bool firstLaunch = false}) async {
@@ -836,8 +849,18 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
         final target = await AppTour.locate(root, step.anchor,
           searchScroll: step.page == 'settings' || step.page == 'backup' ||
               step.page == 'custom' || step.page == 'profile');
-        if (target == null || !root.mounted) { index += direction; continue; }
+        if (target == null || !root.mounted) {
+          if (firstLaunch && !shown) debugPrint('DOCSGRID_TOUR initial_anchor_unavailable');
+          index += direction; continue;
+        }
         if (ModalRoute.of(root)?.isCurrent != true || lock.locked) break;
+        if (!root.mounted || lock.locked || ModalRoute.of(root)?.isCurrent != true) break;
+        if (!shown && firstLaunch) debugPrint('DOCSGRID_TOUR first_spotlight');
+        final action = await AppTour.present(root, target, step,
+          first: index == 0, last: index == steps.length - 1,
+          position: index + 1, total: steps.length);
+        // A metric change or externally dismissed route is not a user's Skip.
+        if (action == TourAction.interrupted) break;
         if (!shown) {
           shown = true;
           _firstTourPending = false;
@@ -845,10 +868,6 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
           await prefs.setBool(AppTour.seenKey, true);
           await prefs.remove(AppTour.pendingKey);
         }
-        if (!root.mounted || lock.locked || ModalRoute.of(root)?.isCurrent != true) break;
-        final action = await AppTour.present(root, target, step,
-          first: index == 0, last: index == steps.length - 1,
-          position: index + 1, total: steps.length);
         if (action == TourAction.skip) break;
         direction = action == TourAction.back ? -1 : 1;
         index += direction;
