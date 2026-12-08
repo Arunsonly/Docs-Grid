@@ -498,6 +498,26 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
+      - name: Build same-revision Android App Bundle
+        if: github.event_name == 'push' && github.ref == 'refs/heads/development'
+        run: |
+          set -euo pipefail
+          VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))
+          flutter build appbundle --release --build-number="$VERSION_CODE"
+          BUNDLE=build/app/outputs/bundle/release/app-release.aab
+          test -s "$BUNDLE"
+          unzip -tq "$BUNDLE" >/dev/null
+          mkdir -p bundle-input
+          cp "$BUNDLE" bundle-input/app-release.aab
+          (cd bundle-input && sha256sum app-release.aab > SHA256SUMS)
+      - name: Upload same-revision App Bundle signing input
+        if: github.event_name == 'push' && github.ref == 'refs/heads/development'
+        uses: actions/upload-artifact@v4
+        with:
+          name: docsgrid-android-bundle-evaluation
+          path: bundle-input/
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload detailed quality evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -908,6 +928,14 @@ jobs:
         with:
           name: docsgrid-android-release-evaluation-apk
           path: input
+      - uses: actions/download-artifact@v4
+        with:
+          name: docsgrid-android-bundle-evaluation
+          path: bundle-input
+      - name: Check App Bundle input integrity
+        run: |
+          set -euo pipefail
+          (cd bundle-input && sha256sum --check SHA256SUMS)
       - name: Check signing input against the passed Quality Gate
         env:
           EXPECTED_SHA256: ${{ needs.quality_gate.outputs.candidate_sha256 }}
@@ -960,8 +988,50 @@ jobs:
           EXPECTED_VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))
           grep -F "versionCode='$EXPECTED_VERSION_CODE'" signed/package-verification.txt
           sha256sum signed/DocsGrid-signed.apk > signed/SHA256SUMS
+          # AAB uses JAR signing, not apksigner. Strip only the evaluation
+          # signature metadata before applying the same approved certificate.
+          mkdir -p signed-bundle
+          python3 - <<'PY'
+          import re
+          import zipfile
+          with zipfile.ZipFile('bundle-input/app-release.aab') as src, zipfile.ZipFile('signed-bundle/unsigned.aab', 'w', allowZip64=True) as dst:
+              for item in src.infolist():
+                  name = item.filename.upper()
+                  if name == 'META-INF/MANIFEST.MF' or re.fullmatch(r'META-INF/[^/]+\.(SF|RSA|DSA|EC)', name) or re.fullmatch(r'META-INF/SIG-[^/]+', name):
+                      continue
+                  if item.is_dir():
+                      dst.writestr(item, b'')
+                  else:
+                      import shutil
+                      with src.open(item) as original, dst.open(item, 'w', force_zip64=item.file_size >= 2**31) as output:
+                          shutil.copyfileobj(original, output, length=1024*1024)
+          PY
+          jarsigner -keystore "$KEY" -storetype PKCS12 -storepass:env ANDROID_KEYSTORE_PASSWORD -keypass:env ANDROID_KEY_PASSWORD -signedjar signed-bundle/DocsGrid-signed.aab signed-bundle/unsigned.aab "$ANDROID_KEY_ALIAS"
+          rm -f signed-bundle/unsigned.aab
+          jarsigner -verify -verbose -certs signed-bundle/DocsGrid-signed.aab > signed-bundle/bundle-signing-verification.txt
+          keytool -J-Duser.language=en -J-Duser.country=US -printcert -jarfile signed-bundle/DocsGrid-signed.aab > signed-bundle/bundle-certificate.txt
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          report = Path('signed-bundle/bundle-certificate.txt').read_text()
+          expected = '6bdcf7b2702812d6bdb38b3dddc45d998004c08dd7935bd9b720b696241b74c8'
+          digests = re.findall(r'^\s*SHA256:\s*([0-9a-fA-F:]+)\s*$', report, re.M)
+          if digests != [] and all(d.replace(':', '').lower() == expected for d in digests):
+              print('App Bundle certificate fingerprint verified.')
+          else:
+              raise SystemExit('ERROR: unexpected App Bundle certificate')
+          PY
+          unzip -tq signed-bundle/DocsGrid-signed.aab >/dev/null
+          unzip -Z1 signed-bundle/DocsGrid-signed.aab | grep -Fx 'base/manifest/AndroidManifest.xml'
+          (cd signed-bundle && sha256sum DocsGrid-signed.aab > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: docsgrid-permanent-signed-apk
           path: signed/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docsgrid-permanent-signed-aab
+          path: signed-bundle/
           if-no-files-found: error

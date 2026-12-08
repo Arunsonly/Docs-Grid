@@ -229,6 +229,50 @@ void main() {
   });
 
 
+  test('interrupted restore removes only its pending copy and preserves complete PDFs', () async {
+    final original = await _makeExistingPdf(temp);
+    await _insertExistingDocument(db, pdfFile: original);
+    final originalHash = (await sha256.bind(original.openRead()).first).toString();
+    final resolved = await temp.resolveSymbolicLinks();
+    final destination = File('$resolved/12345678-1234-1234-1234-123456789abc_Policy.pdf');
+    await destination.writeAsBytes(_pdfBytes, flush: true);
+    final pending = File('${destination.path}.pending');
+    await pending.writeAsString('interrupted payload', flush: true);
+    final other = File('$resolved/unrelated.pending');
+    await other.writeAsString('not owned by restore', flush: true);
+    final operations = Directory('${appSupport.path}/docsgrid/recovery/operations');
+    final active = await Directory('${operations.path}/active').create(recursive: true);
+    final journal = File('${active.path}/interrupted.jsonl');
+    await journal.writeAsString(jsonEncode({
+      'format': 'DocsGridRestoreOperation', 'version': 1,
+      'status': 'copying', 'destination': destination.path,
+      'pending': pending.path, 'sha256': _pdfHash, 'documentId': 'restore-test',
+    }) + '\n', flush: true);
+    await service.recoverInterruptedRestore();
+    expect(await pending.exists(), isFalse);
+    expect(await destination.readAsBytes(), _pdfBytes);
+    expect(await other.exists(), isTrue);
+    expect((await sha256.bind(original.openRead()).first).toString(), originalHash);
+    expect(await db.query('documents'), hasLength(1));
+    expect(await journal.exists(), isFalse);
+    expect(await File('${operations.path}/interrupted.jsonl').exists(), isTrue);
+    await service.recoverInterruptedRestore();
+    expect(await destination.exists(), isTrue);
+  });
+
+  test('database backup publishes only a verified ZIP and leaves earlier backup intact', () async {
+    SharedPreferences.setMockInitialValues({});
+    final first = await service.createBackup(includePdfs: false);
+    final digest = (await sha256.bind(first.openRead()).first).toString();
+    await expectLater(service.createBackup(includePdfs: false, onStage: (stage) {
+      if (stage == 'Verifying ZIP and checksums…') throw StateError('simulated interruption');
+    }), throwsStateError);
+    final files = await first.parent.list().where((entry) => entry is File).toList();
+    expect(files.map((entry) => entry.path), [first.path]);
+    expect((await sha256.bind(first.openRead()).first).toString(), digest);
+    expect(await service.validateBackup(first), 0);
+  });
+
   test('migration never deletes a canonical PDF when raw path and file URI differ', () async {
     final root = Directory('${temp.path}/canonical');
     await root.create(recursive: true);
