@@ -78,7 +78,10 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
       <_LoadKey, Future<File?>>{};
   static const int _thumbnailCacheBudgetBytes = 512 * 1024 * 1024;
   static bool _maintenanceRunning = false;
-  static int _maintenanceRequests = 0;
+  static int _cacheWrites = 0;
+  static bool _initialMaintenanceDone = false;
+  // Bounded in-memory recency avoids touching PNG timestamps on every hit.
+  static final Map<String, DateTime> _recentAccess = <String, DateTime>{};
   static int _activeRenders = 0;
   static const int _maxConcurrentRenders = 3;
   static final List<Completer<void>> _renderWaiters = <Completer<void>>[];
@@ -230,7 +233,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
           candidates.add((
             file: entity,
             bytes: bytes,
-            modified: stat.modified,
+            modified: _recentAccess[entity.path] ?? stat.modified,
           ));
         } catch (_) {
           // An unreadable cache entry is ignored; it can be regenerated later.
@@ -243,6 +246,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
         if (candidate.file.path == keepPath) continue;
         try {
           await candidate.file.delete();
+          _recentAccess.remove(candidate.file.path);
           totalBytes -= candidate.bytes;
         } catch (_) {
           // Cache cleanup is best-effort and never affects the source PDF.
@@ -334,8 +338,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
       if (earlyFingerprint != null) {
         final cached = cacheFor(earlyFingerprint);
         if (await _isValidPng(cached)) {
-          try { await cached.setLastModified(DateTime.now()); } catch (_) {}
-          _scheduleCacheMaintenance(directory, cached.path);
+          _recordCacheAccess(directory, cached.path);
           return cached;
         }
       }
@@ -376,8 +379,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
           : 'sha:$actualDigest:$localFingerprint';
       final cache = cacheFor(renderFingerprint);
       if (await _isValidPng(cache)) {
-        try { await cache.setLastModified(DateTime.now()); } catch (_) {}
-        _scheduleCacheMaintenance(directory, cache.path);
+        _recordCacheAccess(directory, cache.path);
         return cache;
       }
       if (await cache.exists()) {
@@ -386,7 +388,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
 
       final reused = await _reusePreviousPreview(request, cache, actualDigest);
       if (reused != null) {
-        _scheduleCacheMaintenance(directory, cache.path);
+        _recordCacheAccess(directory, reused.path, written: reused.path == cache.path);
         return reused;
       }
 
@@ -410,7 +412,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
         await partial.writeAsBytes(rendered.bytes, flush: true);
         if (!await _isValidPng(partial)) return null;
         final saved = await partial.rename(cache.path);
-        _scheduleCacheMaintenance(directory, saved.path);
+        _recordCacheAccess(directory, saved.path, written: true);
         return saved;
       } finally {
         try {
@@ -437,14 +439,19 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
     }
   }
 
-  void _scheduleCacheMaintenance(Directory directory, String keepPath) {
-    _maintenanceRequests++;
-    if (_maintenanceRequests % 32 == 0 && !_maintenanceRunning) {
-      // Cache directory sweeps run rarely and off the thumbnail-hit path.
-      _maintenanceRunning = true;
-      unawaited(_enforceThumbnailCacheBudget(directory, keepPath: keepPath)
-          .whenComplete(() { _maintenanceRunning = false; }));
-    }
+  void _recordCacheAccess(Directory directory, String keepPath, {bool written = false}) {
+    _recentAccess.remove(keepPath);
+    _recentAccess[keepPath] = DateTime.now();
+    if (_recentAccess.length > 4096) _recentAccess.remove(_recentAccess.keys.first);
+    if (written) _cacheWrites++;
+    // One initial budget check per process, thereafter only actual cache
+    // growth triggers maintenance. Scrolling through existing PNGs never does.
+    if (_maintenanceRunning || (_initialMaintenanceDone && _cacheWrites < 32)) return;
+    _initialMaintenanceDone = true;
+    _cacheWrites = 0;
+    _maintenanceRunning = true;
+    unawaited(_enforceThumbnailCacheBudget(directory, keepPath: keepPath)
+        .whenComplete(() { _maintenanceRunning = false; }));
   }
 
   @override

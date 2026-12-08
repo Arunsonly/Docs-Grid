@@ -1,7 +1,16 @@
+import 'dart:io';
+
 import 'package:docs_grid/features/documents/presentation/document_thumbnail.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('cached thumbnail hits do not write timestamps or trigger repeated sweeps', () {
+    final source = File('lib/features/documents/presentation/document_thumbnail.dart').readAsStringSync();
+    expect(source, isNot(contains('setLastModified(')));
+    expect(source, contains('if (written) _cacheWrites++'));
+    expect(source, contains('_initialMaintenanceDone && _cacheWrites < 32'));
+    expect(source, contains('_recentAccess.length > 4096'));
+  });
   group('PDF thumbnail cache keys', () {
     test('long Phone content URIs produce short, safe cache filenames', () {
       final uri = 'content://com.example.documents/tree/' +

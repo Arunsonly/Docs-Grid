@@ -77,6 +77,73 @@ class DocumentToolsService {
   }
 
 
+  /// Best-effort recovery for new interrupted ZIP operations. Only private
+  /// active journals are inspected; verified destination PDFs, originals and
+  /// database rows are never deleted. Completed copies remain reusable on retry.
+  Future<void> recoverInterruptedRestore() => _withRecoveryLock(() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      final operations = Directory(p.join(support.path, 'docsgrid', 'recovery', 'operations'));
+      final active = Directory(p.join(operations.path, 'active'));
+      if (!await active.exists()) return;
+      await for (final entry in active.list(followLinks: false)) {
+        if (entry is! File || p.extension(entry.path) != '.jsonl') continue;
+        var safeToArchive = true;
+        try {
+          await for (final line in entry.openRead().transform(utf8.decoder).transform(const LineSplitter())) {
+            Map<String, dynamic> record;
+            try {
+              final decoded = jsonDecode(line);
+              if (decoded is! Map<String, dynamic> || decoded['format'] != 'DocsGridRestoreOperation' || decoded['version'] != 1) {
+                safeToArchive = false; continue;
+              }
+              record = decoded;
+            } catch (_) { safeToArchive = false; continue; }
+            if (record['status'] != 'copying') continue;
+            final destination = record['destination'];
+            final pending = record['pending'];
+            if (destination is! String || pending is! String ||
+                !p.isAbsolute(destination) || p.normalize(destination) != destination ||
+                pending != '$destination.pending' ||
+                !RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_').hasMatch(p.basename(destination))) {
+              safeToArchive = false; continue;
+            }
+            try {
+              final type = await FileSystemEntity.type(pending, followLinks: false);
+              if (type == FileSystemEntityType.file) {
+                final resolvedParent = await Directory(p.dirname(pending)).resolveSymbolicLinks();
+                if (p.normalize(resolvedParent) != p.normalize(p.dirname(pending))) {
+                  safeToArchive = false; continue;
+                }
+                await File(pending).delete();
+              } else if (type != FileSystemEntityType.notFound) {
+                safeToArchive = false;
+              }
+            } catch (_) { safeToArchive = false; }
+          }
+          if (safeToArchive) await entry.rename(p.join(operations.path, p.basename(entry.path)));
+        } catch (_) { /* Preserve the journal if permission or cleanup failed. */ }
+      }
+    } catch (_) { /* No recovery failure may block ordinary startup. */ }
+  });
+
+  /// Check only the existing primary Android storage counter. Unknown or
+  /// inaccessible capacity is not evidence of insufficient space.
+  Future<void> _requireRestoreSpace(int requiredBytes) async {
+    if (!Platform.isAndroid || requiredBytes <= 0) return;
+    int? available;
+    try {
+      available = (await StorageLocationService.instance.phoneStorageUsage())['availableBytes'];
+    } catch (_) { return; }
+    if (available != null && available < requiredBytes) {
+      final requiredMiB = (requiredBytes / (1024 * 1024)).ceil();
+      final availableMiB = (available / (1024 * 1024)).floor();
+      throw StateError('Not enough free storage to restore safely. '
+          'At least $requiredMiB MB needed; $availableMiB MB available. '
+          'Free some storage and try again. Your existing documents have not been replaced.');
+    }
+  }
+
   /// Hashes untrusted IDs before using them as restore path segments.
   @visibleForTesting
   static String safeRestorePathToken(String value) =>
@@ -588,8 +655,11 @@ class DocumentToolsService {
       backups.path,
       'DocsGrid_${DateTime.now().toUtc().millisecondsSinceEpoch}_${_uuid.v4()}.zip',
     ));
+    // Only a fully validated archive receives the public .zip name.
+    final partialOutput = File('${output.path}.part');
     final encoder = ZipFileEncoder();
     var encoderOpened = false;
+    var published = false;
     Future<void> addStoredFile(File file, String archiveName) async {
       final input = InputFileStream(file.path);
       try {
@@ -602,7 +672,7 @@ class DocumentToolsService {
     }
     try {
       await stage('Saving preferences and database metadata…');
-      encoder.create(output.path);
+      encoder.create(partialOutput.path);
       encoderOpened = true;
 
       // User choices are exported separately from scanned Phone inventory.
@@ -812,7 +882,9 @@ class DocumentToolsService {
       // Structural ZIP checks alone do not prove that the archived bytes
       // match the manifest. Read back the complete output before pruning.
       await stage('Verifying ZIP and checksums…');
-      await validateBackup(output);
+      await validateBackup(partialOutput);
+      await partialOutput.rename(output.path);
+      published = true;
       // SAF locations use opaque content:// URIs rather than filesystem paths.
       // Publish the validated archive only after ZIP and manifest checks pass.
       if (!backgroundSafe &&
@@ -842,7 +914,11 @@ class DocumentToolsService {
       if (encoderOpened) {
         try { await encoder.close(); } catch (_) {}
       }
-      try { if (await output.exists()) await output.delete(); } catch (_) {}
+      // A verified archive remains useful even if later bookkeeping fails.
+      try { if (await partialOutput.exists()) await partialOutput.delete(); } catch (_) {}
+      if (!published) {
+        try { if (await output.exists()) await output.delete(); } catch (_) {}
+      }
       rethrow;
     } finally {
       try { if (await staging.exists()) await staging.delete(recursive: true); } catch (_) {}
@@ -1601,6 +1677,7 @@ Future<int?> _restoreBackupLocked(
         : const <String, String>{};
     onProgress?.call('Validating ZIP contents and PDF checksums…');
     final backup = await _decodeValidatedBackup(zipFile,
+      checkRestoreSpace: true,
       onPdfStaged: (completed, total) {
         if (completed == 1 || completed == total || completed % 10 == 0) {
           onProgress?.call('Checking PDF integrity: $completed of $total');
@@ -2105,6 +2182,35 @@ Future<int?> _restoreBackupLocked(
             'No PDF or database was changed; reopen Restore and review again.');
       }
     }
+    // Staged payloads already consume space. Estimate only additional new
+    // copies and the rescue archive, using known sizes without rehashing PDFs.
+    if (Platform.isAndroid) {
+      var newBytes = 0;
+      for (final item in fileRows) {
+        final id = item['documentId'] as String;
+        if (duplicateDocumentIds.contains(id) || restoredPaths.containsKey(id)) continue;
+        final path = backup.stagedPdfPaths[id];
+        if (path != null) newBytes += await File(path).length();
+      }
+      for (final item in legacyDocumentCopies.values) {
+        newBytes += await File(item.sourcePath).length();
+      }
+      // Rescue creation and its verified durable copy can temporarily coexist.
+      // Missing PDFs are deliberately allowed in a rescue, so count only
+      // available locally addressable bytes; provider capacity is unknown.
+      var rescueBytes = 0;
+      for (final row in existingDocuments) {
+        final uri = row['storage_uri'] as String?;
+        if (uri == null || uri.startsWith('missing://') || uri.startsWith('content://')) continue;
+        try {
+          final file = File(uri.startsWith('file://') ? Uri.parse(uri).toFilePath() : uri);
+          if (await file.exists()) rescueBytes += await file.length();
+        } catch (_) { /* Existing rescue validation handles unreadable files. */ }
+      }
+      final rescuePeak = rescueBytes * 2;
+      final copyPeak = rescueBytes + newBytes;
+      await _requireRestoreSpace(rescuePeak > copyPeak ? rescuePeak : copyPeak);
+    }
     onProgress?.call('Creating a verified safety checkpoint before applying restore…');
     // Generate a verified Full safety archive only after an accepted plan.
     // A cancelled preview must not create or prune backup files. This still
@@ -2118,7 +2224,9 @@ Future<int?> _restoreBackupLocked(
     final journalDirectory = Directory(p.join(
         (await getApplicationSupportDirectory()).path, 'docsgrid', 'recovery', 'operations'));
     await journalDirectory.create(recursive: true);
-    final journal = File(p.join(journalDirectory.path, '${_uuid.v4()}.jsonl'));
+    final activeJournalDirectory = Directory(p.join(journalDirectory.path, 'active'));
+    await activeJournalDirectory.create(recursive: true);
+    final journal = File(p.join(activeJournalDirectory.path, '${_uuid.v4()}.jsonl'));
     // Append one intent per write instead of serializing an ever-growing list
     // (quadratic journal I/O on large libraries). Flush before physical writes.
     Future<void> writeJournal(String status, {String? documentId, String? expectedHash}) =>
@@ -2578,6 +2686,18 @@ Future<int?> _restoreBackupLocked(
         await writeJournal('rolledBack');
       }
       rethrow;
+    } finally {
+      // Completed operations leave the active directory only when all partial
+      // copies are gone. Historical journals are never scanned on startup.
+      try {
+        var hasPending = false;
+        for (final path in pendingFiles) {
+          if (await File(path).exists()) { hasPending = true; break; }
+        }
+        if (!hasPending && await journal.exists()) {
+          await journal.rename(p.join(journalDirectory.path, p.basename(journal.path)));
+        }
+      } catch (_) { /* Keep the active journal for safe recovery on launch. */ }
     }
   }
 
@@ -3629,6 +3749,7 @@ Future<int?> _restoreBackupLocked(
 
   Future<_ValidatedBackup> _decodeValidatedBackup(
     File zipFile, {void Function(int completed, int total)? onPdfStaged,
+    bool checkRestoreSpace = false,
   }) async {
     if (!await zipFile.exists()) throw StateError('Backup file not found.');
     try {
@@ -3640,6 +3761,12 @@ Future<int?> _restoreBackupLocked(
     Directory? staging;
     try {
       final decoded = ZipDecoder().decodeStream(input);
+      if (checkRestoreSpace) {
+        // Declared entry lengths have already passed bounded ZIP validation.
+        // This lower-bound check precedes extraction to private staging.
+        final expandedBytes = decoded.files.fold<int>(0, (sum, entry) => sum + entry.size);
+        await _requireRestoreSpace(expandedBytes);
+      }
       final archiveNames = <String>{};
       var expandedMetadataBytes = 0;
       for (final entry in decoded.files) {

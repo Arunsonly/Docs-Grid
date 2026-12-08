@@ -67,6 +67,35 @@ void main() {
     expect(ui, contains("then return and choose Restore again."));
   });
 
+  test('local ZIP is published only after existing checksum validation', () {
+    final create = service.indexOf('encoder.create(partialOutput.path)');
+    final verify = service.indexOf('await validateBackup(partialOutput)', create);
+    final publish = service.indexOf('await partialOutput.rename(output.path)', verify);
+    expect(create, greaterThanOrEqualTo(0));
+    expect(verify, greaterThan(create));
+    expect(publish, greaterThan(verify));
+    expect(service, contains('await partialOutput.delete()'));
+  });
+
+  test('restore checks free storage before extraction and safety checkpoint', () {
+    expect(service, contains('checkRestoreSpace: true'));
+    final decoder = service.indexOf('Future<_ValidatedBackup> _decodeValidatedBackup(');
+    expect(service.indexOf('await _requireRestoreSpace(expandedBytes)', decoder), greaterThan(decoder));
+    final check = service.indexOf('await _requireRestoreSpace(rescuePeak > copyPeak ? rescuePeak : copyPeak)');
+    expect(check, greaterThanOrEqualTo(0));
+    expect(service.indexOf('await _createRestoreSafetyCheckpoint(', check), greaterThan(check));
+  });
+
+  test('interrupted restore examines only active journals and preserves complete PDFs', () {
+    final start = service.indexOf('Future<void> recoverInterruptedRestore()');
+    final end = service.indexOf('Future<void> _requireRestoreSpace', start);
+    final recovery = service.substring(start, end);
+    expect(recovery, contains("'active'"));
+    expect(recovery, contains('await File(pending).delete()'));
+    expect(recovery, isNot(contains('File(destination).delete')));
+    expect(recovery, isNot(contains('recursive: true')));
+  });
+
   test('UI keeps all three restore modes and ZIP selection; old folder stays in onboarding', () {
     // Existing-folder restoration was deliberately removed from the ordinary
     // ZIP restore sheet after it repointed the live backup root. The separate

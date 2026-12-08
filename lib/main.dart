@@ -192,6 +192,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       // an explicit action in Settings and must never delete an original.
       // Initialize best-effort Android background jobs without blocking first paint.
       if (mounted) _gridExternalSync.start();
+      unawaited(DocumentToolsService().recoverInterruptedRestore());
       unawaited(BackupAutomation.initializeAndroid());
       _schedulePortableSnapshot();
       unawaited(_refreshReminderSchedules());
