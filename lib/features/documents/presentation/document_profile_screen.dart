@@ -27,6 +27,7 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
   late final _reminders = widget.reminderRepository ?? ReminderRepository();
   ReminderRecord? _savedReminder;
   bool _reminderStatusKnown = false;
+  int _loadGeneration = 0;
   String get _reminderTitle => 'Expiry: ${widget.document.name}';
   String _notes = '';
   DateTime? _expiry;
@@ -38,27 +39,37 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
   void initState() { super.initState(); _load(); }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     try {
       final profile = await _repository.read(widget.document.id);
       final links = await _repository.references(profile.links);
       final versions = await _repository.references(profile.versions);
-      ReminderRecord? reminder;
-      var reminderKnown = false;
-      try {
-        reminder = await _reminders.findExpiryReminder(widget.document.id, _reminderTitle);
-        reminderKnown = true;
-      } catch (_) {
-        // An unavailable reminder record must not block the PDF profile.
-      }
-      if (mounted) setState(() {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
         _linkIds = profile.links; _versionIds = profile.versions;
         _links = links; _versions = versions;
         _notes = profile.notes; _expiry = profile.expiry;
-        _savedReminder = reminder; _reminderStatusKnown = reminderKnown;
         _loading = false; _error = false;
+        _savedReminder = null; _reminderStatusKnown = false;
       });
+      // Reminder availability must not delay the primary document controls.
+      // The generation guard prevents late queries updating a newer profile.
+      _loadReminderStatus(generation);
     } catch (_) {
-      if (mounted) setState(() { _loading = false; _error = true; });
+      if (mounted && generation == _loadGeneration) {
+        setState(() { _loading = false; _error = true; });
+      }
+    }
+  }
+
+  Future<void> _loadReminderStatus(int generation) async {
+    try {
+      final reminder = await _reminders.findExpiryReminder(widget.document.id, _reminderTitle);
+      if (mounted && generation == _loadGeneration) {
+        setState(() { _savedReminder = reminder; _reminderStatusKnown = true; });
+      }
+    } catch (_) {
+      // Keep the document usable and do not claim a reminder is absent.
     }
   }
 
@@ -222,25 +233,28 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
 
   Widget _surface({required Widget child, Color? color, EdgeInsets? padding}) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: padding ?? const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: color ?? scheme.surface,
+    return Material(
+      color: color ?? scheme.surface,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: scheme.outlineVariant.withOpacity(0.65)),
+        side: BorderSide(color: scheme.outlineVariant.withOpacity(0.65)),
       ),
-      child: child,
+      clipBehavior: Clip.antiAlias,
+      child: Padding(padding: padding ?? const EdgeInsets.all(14), child: child),
     );
   }
 
   Widget _hero() {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final background = dark ? const Color(0xFF203B60) : const Color(0xFF243D64);
-    return Container(
+    return Material(
       key: const ValueKey('profile-document-hero'),
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(20)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      color: background,
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Container(
             padding: const EdgeInsets.all(12),
@@ -269,7 +283,7 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
           icon: const Icon(Icons.open_in_new, size: 19),
           label: const Text('Open document'),
         ),
-      ]),
+      ])),
     );
   }
 

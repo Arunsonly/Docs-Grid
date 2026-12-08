@@ -6,8 +6,15 @@ import 'package:docs_grid/features/documents/presentation/document_profile_scree
 import 'package:docs_grid/features/documents/presentation/home_customisation_screen.dart';
 import 'package:docs_grid/features/documents/presentation/quick_access_card.dart';
 import 'package:flutter/material.dart';
+import 'package:docs_grid/features/reminders/data/reminder_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+// The profile widget has a second read-only repository dependency.
+class _Reminders extends ReminderRepository {
+  @override
+  Future<ReminderRecord?> findExpiryReminder(String documentId, String title) async => null;
+}
 
 class _Profile extends DocumentProfileRepository {
   String notes='Original note';
@@ -71,9 +78,10 @@ void main() {
     final repository=_Profile();
     final document=DocumentRecord(id:'a',name:'Policy',storagePath:'file:///a.pdf',
         sizeBytes:10,createdAt:DateTime(2026),isFavorite:false);
-    await tester.pumpWidget(MaterialApp(home:DocumentProfileScreen(document:document,repository:repository)));
+    await tester.pumpWidget(MaterialApp(home:DocumentProfileScreen(document:document,repository:repository,reminderRepository:_Reminders())));
     await tester.pumpAndSettle();
     expect(find.text('Linked Documents'),findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Version History'),100);
     expect(find.text('Version History'),findsOneWidget);
     await tester.scrollUntilVisible(find.text('Personal Notes'),100);
     await tester.tap(find.text('Personal Notes'));

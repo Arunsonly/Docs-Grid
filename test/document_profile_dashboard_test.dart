@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:docs_grid/features/documents/data/document_profile_repository.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
 import 'package:docs_grid/features/documents/presentation/document_profile_screen.dart';
@@ -32,9 +33,11 @@ class _Reminders extends ReminderRepository {
   _Reminders({this.saved, this.fail = false});
   final ReminderRecord? saved;
   final bool fail;
+  Completer<ReminderRecord?>? pending;
   @override
   Future<ReminderRecord?> findExpiryReminder(String documentId, String title) async {
     if (fail) throw StateError('unavailable');
+    if (pending != null) return pending!.future;
     return saved;
   }
 }
@@ -100,6 +103,18 @@ void main() {
     await reveal(tester, find.text('View reminders'));
     expect(find.text('Saved'), findsOneWidget);
     await reveal(tester, find.text('Personal Notes'));
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets('slow reminder lookup does not block the profile or notes',
+      (tester) async {
+    final reminders = _Reminders()..pending = Completer<ReminderRecord?>();
+    await show(tester, _Profile(), reminders);
+    expect(find.text('Open document'), findsOneWidget);
+    expect(find.text('Status unavailable'), findsOneWidget);
+    await reveal(tester, find.text('Personal Notes'));
+    expect(find.text('do it'), findsOneWidget);
+    reminders.pending!.complete(null);
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
   testWidgets('missing reminder status is honest and expiry can be cleared',

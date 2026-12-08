@@ -5,6 +5,7 @@ import 'package:docs_grid/features/documents/presentation/document_profile_scree
 import 'package:docs_grid/features/documents/presentation/quick_access_card.dart';
 import 'package:docs_grid/features/documents/presentation/home_customisation_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:docs_grid/features/reminders/data/reminder_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:leak_tracker_flutter_testing/leak_tracker_flutter_testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,6 +15,12 @@ class _Pins extends QuickAccessRepository {
   Future<List<QuickPin>> list() async => const [
     QuickPin(PinKind.folder,'fixture',name:'Fixture folder'),
   ];
+}
+
+// The profile widget has a second read-only repository dependency.
+class _Reminders extends ReminderRepository {
+  @override
+  Future<ReminderRecord?> findExpiryReminder(String documentId, String title) async => null;
 }
 
 class _Profile extends DocumentProfileRepository {
@@ -40,7 +47,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       await tester.pumpWidget(MaterialApp(home:DocumentProfileScreen(
-        document:document,repository:_Profile(),
+        document:document,repository:_Profile(),reminderRepository:_Reminders(),
       )));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('Personal Notes'),100);
