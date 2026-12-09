@@ -1,9 +1,32 @@
+import 'dart:async';
+
 import 'package:docs_grid/features/documents/presentation/pdf_details_dialog.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
 import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
 import 'package:docs_grid/features/folders/domain/folder.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+// Real file stat completes outside the widget test's fake clock. Wait for
+// the actual dialog route to be pushed, not an arbitrary pump or sleep.
+class _DetailsRouteObserver extends NavigatorObserver {
+  final opened = Completer<void>();
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPush(route, previousRoute);
+    if (route is DialogRoute<void> && !opened.isCompleted) opened.complete();
+  }
+}
+
+Future<void> tapDetails(WidgetTester tester, _DetailsRouteObserver observer) async {
+  await tester.runAsync(() async {
+    await tester.tap(find.text('Open details'));
+    await observer.opened.future.timeout(const Duration(seconds: 5));
+  });
+  await tester.pumpAndSettle();
+  expect(find.text('Details'), findsOneWidget);
+}
 
 class _FolderPaths extends QuickAccessRepository {
   _FolderPaths({this.fail = false});
@@ -40,14 +63,14 @@ void main(){
       updatedAt: DateTime(2026, 11, 24, 8), isFavorite: false,
       folderId: folderId, categoryName: 'Urgent', tagNames: ['Urgent'],
     );
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+    final observer = _DetailsRouteObserver();
+    await tester.pumpWidget(MaterialApp(navigatorObservers: [observer], home: Scaffold(body: Builder(
       builder: (ctx) => TextButton(
         onPressed: () => PdfDetailsDialog.showGrid(ctx, doc, folderPaths: folders),
         child: const Text('Open details'),
       ),
     ))));
-    await tester.tap(find.text('Open details'));
-    await tester.pumpAndSettle();
+    await tapDetails(tester, observer);
   }
 
   testWidgets('Grid Details uses logical folder names instead of device path or tag',
@@ -86,15 +109,15 @@ void main(){
 
   testWidgets('Phone Details preserves absolute device path even when folder metadata exists',
       (tester) async {
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+    final observer = _DetailsRouteObserver();
+    await tester.pumpWidget(MaterialApp(navigatorObservers: [observer], home: Scaffold(body: Builder(
       builder: (ctx) => TextButton(onPressed: () => PdfDetailsDialog.showPhone(ctx, {
         'name': 'Policy.pdf', 'uri': '/storage/emulated/0/Download/Policy.pdf',
         'sizeBytes': 1024, 'lastModified': '2026-11-24T08:00:00',
         'folderPath': 'Internal/Download',
       }), child: const Text('Open details')),
     ))));
-    await tester.tap(find.text('Open details'));
-    await tester.pumpAndSettle();
+    await tapDetails(tester, observer);
     expect(find.text('Phone Storage'), findsOneWidget);
     expect(find.text('/storage/emulated/0/Download/Policy.pdf'), findsOneWidget);
     expect(find.text('Grid'), findsNothing);
