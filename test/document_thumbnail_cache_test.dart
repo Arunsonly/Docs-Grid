@@ -10,6 +10,27 @@ void main() {
     expect(source, contains('if (written) _cacheWrites++'));
     expect(source, contains('_initialMaintenanceDone && _cacheWrites < 32'));
     expect(source, contains('_recentAccess.length > 4096'));
+    expect(source, contains('if (!written) return;'));
+    final hit = source.indexOf('DOCSGRID_THUMBNAIL revision_hit');
+    final copy = source.indexOf('await StorageLocationService.instance.copyPdfToPath(', hit);
+    expect(hit, greaterThan(-1));
+    expect(copy, greaterThan(hit));
+    expect(source.substring(hit, copy), contains('return cached;'));
+    expect(source, contains('nativeRevision == await _stableNativeRevision(source)'));
+    expect(source, contains(r"cacheFor('sha:$actualDigest:$localFingerprint')"));
+  });
+  group('Android stable source revision', () {
+    test('missing metadata never trusts a stored SHA', () {
+      expect(thumbnailRevisionFingerprint(null, 'old-digest'), isNull);
+      expect(thumbnailRevisionFingerprint('', 'old-digest'), isNull);
+    });
+    test('revision and stored digest independently invalidate a preview', () {
+      final a = thumbnailRevisionFingerprint('v1:1:2:100:10:10:10000', 'old');
+      expect(thumbnailRevisionFingerprint('v1:1:2:100:10:10:10000', 'old'), a);
+      expect(thumbnailRevisionFingerprint('v1:1:2:100:10:11:10000', 'old'), isNot(a));
+      expect(thumbnailRevisionFingerprint('v1:1:3:100:10:10:10000', 'old'), isNot(a));
+      expect(thumbnailRevisionFingerprint('v1:1:2:100:10:10:10000', 'new'), isNot(a));
+    });
   });
   group('PDF thumbnail cache keys', () {
     test('long Phone content URIs produce short, safe cache filenames', () {

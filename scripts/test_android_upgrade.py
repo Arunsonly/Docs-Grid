@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 from smoke_android_upgrade import (
     ACTIVITY, DOWNLOADS, FOLDER, credential_screen, fixture_pdf, folder_name_field,
     enter_folder_name, publish_fixture, show_fixture, start_fixture_share, unique_node,
+    wait_thumbnail_revision,
 )
 from unittest.mock import patch
 from prepare_android_upgrade_apks import fingerprint, version
@@ -12,6 +13,17 @@ def node(**attrs):
     return ET.Element("node",attrs)
 
 class UpgradeTests(unittest.TestCase):
+    def test_thumbnail_cache_evidence_requires_actual_marker(self):
+        with patch("smoke_android_upgrade.adb", return_value=
+                "I/flutter(123): DOCSGRID_THUMBNAIL revision_hit"):
+            self.assertEqual(wait_thumbnail_revision("revision_hit"), "revision_hit")
+        with patch("smoke_android_upgrade.time.monotonic", side_effect=[0, 1, 31]), \
+                patch("smoke_android_upgrade.time.sleep"), \
+                patch("smoke_android_upgrade.adb", return_value=
+                      "I/flutter(123): DOCSGRID_THUMBNAIL revision_ready"):
+            with self.assertRaisesRegex(RuntimeError, "No verified thumbnail"):
+                wait_thumbnail_revision("revision_hit")
+
     def test_types_into_autofocused_folder_field_without_tapping_old_bounds(self):
         create = node(text="Create")
         attrs = {"package": "com.docsgrid.mobile", "class": "android.widget.EditText", "focused": "true"}

@@ -2,6 +2,7 @@ import '../../documents/presentation/pdf_details_dialog.dart';
 import '../../documents/presentation/document_profile_screen.dart';
 import '../../documents/data/quick_access_repository.dart';
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -2098,6 +2099,7 @@ class _FoldersScreenState extends State<FoldersScreen>
             documentId: document.id,
             storagePath: document.storagePath,
             sizeBytes: document.sizeBytes,
+            contentSha256: Platform.isAndroid ? document.sha256 : null,
           ),
         );
     return Card(

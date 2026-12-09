@@ -32,6 +32,14 @@ String thumbnailCacheFileName({
 bool thumbnailUsesNativeStaging(String source) =>
     source.startsWith('content://') || source.startsWith('file://');
 
+/// A stored library SHA is an invalidation hint, not current byte evidence.
+/// A stable native source revision is mandatory for this fast path.
+@visibleForTesting
+String? thumbnailRevisionFingerprint(String? revision, String? declaredSha) {
+  if (revision == null || revision.isEmpty) return null;
+  return 'native:$revision:${declaredSha ?? ''}';
+}
+
 // Phone and SAF providers may report times as numbers, strings, or dates.
 int? thumbnailModifiedMillis(Object? raw) {
   if (raw is num) return raw > 0 ? raw.toInt() : null;
@@ -80,6 +88,8 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
   static bool _maintenanceRunning = false;
   static int _cacheWrites = 0;
   static bool _initialMaintenanceDone = false;
+  static bool _reportedRevisionHit = false;
+  static bool _reportedRevisionReady = false;
   // Bounded in-memory recency avoids touching PNG timestamps on every hit.
   static final Map<String, DateTime> _recentAccess = <String, DateTime>{};
   static int _activeRenders = 0;
@@ -157,8 +167,41 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
     final directory = Directory(
       p.join(support.path, 'docsgrid', 'Cache', 'Thumbnails'),
     );
-    await directory.create(recursive: true);
+    // A cache hit never needs to initialize or modify the cache directory.
     return directory;
+  }
+
+  Future<String?> _stableNativeRevision(String source) async {
+    try {
+      return await StorageLocationService.instance.thumbnailSourceRevision(source);
+    } catch (_) {
+      // Provider errors, missing permission or a busy channel cannot
+      // establish a cache hit. Fall back to the existing verified copy.
+      return null;
+    }
+  }
+
+  Future<File?> _promoteVerifiedPreview(File previous, File target) async {
+    if (!await _isValidPng(previous)) return null;
+    final partial = File('${target.path}.${DateTime.now().microsecondsSinceEpoch}.tmp');
+    try {
+      await previous.copy(partial.path);
+      if (!await _isValidPng(partial)) return previous;
+      return await partial.rename(target.path);
+    } catch (_) {
+      return previous;
+    } finally {
+      try {
+        if (await partial.exists()) await partial.delete();
+      } catch (_) {}
+    }
+  }
+
+  void _reportRevisionReady() {
+    if (_reportedRevisionReady) return;
+    _reportedRevisionReady = true;
+    // Non-sensitive emulator evidence, once per process.
+    debugPrint('DOCSGRID_THUMBNAIL revision_ready');
   }
 
   /// Enforces a soft 512 MiB first-page preview cache using least-recently-used
@@ -321,11 +364,19 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
               modifiedAt > 0 && request.sizeBytes > 0
           ? 'provider:${request.sizeBytes}:$modifiedAt'
           : null;
-      final earlyFingerprint = trustedSha != null
-          ? 'sha:$trustedSha:$localFingerprint'
-          : localFingerprint.isNotEmpty
-              ? localFingerprint
-              : providerFingerprint;
+      // Indexed Phone items already have their existing fast cache key.
+      // Grid and Recent Android URIs often lack that metadata and previously
+      // had to stage/hash the entire source even when its PNG existed.
+      final useNativeRevision = Platform.isAndroid &&
+          thumbnailUsesNativeStaging(source) && providerFingerprint == null;
+      final nativeRevision = useNativeRevision ? await _stableNativeRevision(source) : null;
+      final earlyFingerprint = useNativeRevision
+          ? thumbnailRevisionFingerprint(nativeRevision, trustedSha)
+          : trustedSha != null
+              ? 'sha:$trustedSha:$localFingerprint'
+              : localFingerprint.isNotEmpty
+                  ? localFingerprint
+                  : providerFingerprint;
       File cacheFor(String fingerprint) => File(p.join(
             directory.path,
             thumbnailCacheFileName(
@@ -339,6 +390,10 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
         final cached = cacheFor(earlyFingerprint);
         if (await _isValidPng(cached)) {
           _recordCacheAccess(directory, cached.path);
+          if (useNativeRevision && !_reportedRevisionHit) {
+            _reportedRevisionHit = true;
+            debugPrint('DOCSGRID_THUMBNAIL revision_hit');
+          }
           return cached;
         }
       }
@@ -348,6 +403,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
       // copies/hashes to run simultaneously while a Phone folder opened.
       await _acquireRenderSlot();
       renderSlotAcquired = true;
+      await directory.create(recursive: true);
 
       // Stage SAF/MediaStore AND file:// PDFs through the verified Android
       // reader. This keeps rendering independent of Android scoped-storage
@@ -372,23 +428,40 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
       // Cache misses verify the current bytes. This also catches same-size
       // replacements instead of rendering under a stale database fingerprint.
       final actualDigest = (await sha256.bind(localPdf.openRead()).first).toString();
-      // Do not persist a thumbnail under an incorrect supplied SHA.
-      final renderFingerprint = earlyFingerprint != null &&
+      // Never publish a fast-path cache entry for a stale stored digest
+      // or for a file that changed during the verified staging operation.
+      final revisionStable = !useNativeRevision || (nativeRevision != null &&
+          nativeRevision == await _stableNativeRevision(source));
+      final renderFingerprint = earlyFingerprint != null && revisionStable &&
               (trustedSha == null || trustedSha == actualDigest)
           ? earlyFingerprint
           : 'sha:$actualDigest:$localFingerprint';
+      final revisionCache = useNativeRevision && renderFingerprint == earlyFingerprint;
       final cache = cacheFor(renderFingerprint);
       if (await _isValidPng(cache)) {
         _recordCacheAccess(directory, cache.path);
+        if (revisionCache) _reportRevisionReady();
         return cache;
       }
       if (await cache.exists()) {
         try { await cache.delete(); } catch (_) {}
       }
 
+      // One-time adoption of a previous SHA-keyed PNG, after verification.
+      // Preserve the existing image rather than rendering the PDF again.
+      if (revisionCache) {
+        final previous = cacheFor('sha:$actualDigest:$localFingerprint');
+        final promoted = await _promoteVerifiedPreview(previous, cache);
+        if (promoted != null) {
+          _recordCacheAccess(directory, promoted.path, written: promoted.path == cache.path);
+          if (promoted.path == cache.path) _reportRevisionReady();
+          return promoted;
+        }
+      }
       final reused = await _reusePreviousPreview(request, cache, actualDigest);
       if (reused != null) {
         _recordCacheAccess(directory, reused.path, written: reused.path == cache.path);
+        if (revisionCache && reused.path == cache.path) _reportRevisionReady();
         return reused;
       }
 
@@ -413,6 +486,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
         if (!await _isValidPng(partial)) return null;
         final saved = await partial.rename(cache.path);
         _recordCacheAccess(directory, saved.path, written: true);
+        if (revisionCache) _reportRevisionReady();
         return saved;
       } finally {
         try {
@@ -444,8 +518,9 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
     _recentAccess[keepPath] = DateTime.now();
     if (_recentAccess.length > 4096) _recentAccess.remove(_recentAccess.keys.first);
     if (written) _cacheWrites++;
-    // One initial budget check per process, thereafter only actual cache
-    // growth triggers maintenance. Scrolling through existing PNGs never does.
+    // Reading existing PNGs cannot grow the cache. Run the first budget
+    // sweep on a write, then keep the existing 32-write cadence.
+    if (!written) return;
     if (_maintenanceRunning || (_initialMaintenanceDone && _cacheWrites < 32)) return;
     _initialMaintenanceDone = true;
     _cacheWrites = 0;

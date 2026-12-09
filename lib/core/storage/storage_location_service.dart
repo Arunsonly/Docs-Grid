@@ -997,6 +997,14 @@ class StorageLocationService {
     return value != null && value > 0 ? value : null;
   }
 
+  /// Presentation-only stamp. Null means no stable, readable revision.
+  Future<String?> thumbnailSourceRevision(String uri) async {
+    final revision = await _channel.invokeMethod<String>('thumbnailSourceRevision', {
+      'uri': uri,
+    });
+    return revision != null && revision.startsWith('v1:') ? revision : null;
+  }
+
   Future<String> copyFileToStorage({
     required String sourcePath,
     required String parentUri,

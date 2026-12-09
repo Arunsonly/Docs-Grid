@@ -67,6 +67,22 @@ void main() {
     expect(repository, contains('originalLastModifiedMillis: origin.originalLastModifiedMillis'));
   });
 
+  test('thumbnail probe is read-only and separate from duplicate verification', () {
+    final native = File('platform/android/MainActivity.kt').readAsStringSync();
+    final start = native.indexOf('private fun thumbnailSourceRevision(');
+    final end = native.indexOf('private fun duplicateStamp(', start);
+    expect(start, greaterThan(-1));
+    expect(end, greaterThan(start));
+    final probe = native.substring(start, end);
+    expect(probe, contains('fileForUri(uri, allowAppPrivate = true)'));
+    expect(probe, contains('Os.fstat(it.fileDescriptor)'));
+    expect(probe, contains('OsConstants.S_ISREG'));
+    expect(probe, contains('stat.st_ctime'));
+    expect(probe, contains('System.currentTimeMillis() - newest < 2000L'));
+    expect(probe, isNot(contains('digest(')));
+    expect(probe, isNot(contains('outputStream(')));
+  });
+
   test('Android PDF preview copy can verify its private staging file', () {
     final source = File('platform/android/MainActivity.kt').readAsStringSync();
     final start = source.indexOf('"copyPdfToPath" -> {');

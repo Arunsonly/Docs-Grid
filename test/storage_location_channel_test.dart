@@ -30,6 +30,21 @@ void main() {
     // A syntactically valid path is NOT proof of physical existence.
   });
 
+  test('thumbnail revision uses a metadata-only channel and rejects absent stamps', () async {
+    String? revision = 'v1:1:2:100:10:10:10000';
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'thumbnailSourceRevision');
+      expect(call.arguments, {'uri': 'file:///storage/example.pdf'});
+      return revision;
+    });
+    final storage = StorageLocationService.instance;
+    expect(await storage.thumbnailSourceRevision('file:///storage/example.pdf'), revision);
+    revision = null;
+    expect(await storage.thumbnailSourceRevision('file:///storage/example.pdf'), isNull);
+    revision = 'invalid';
+    expect(await storage.thumbnailSourceRevision('file:///storage/example.pdf'), isNull);
+  });
+
   test('copyFileToStorage forwards an app-staged archive and destination metadata', () async {
     messenger.setMockMethodCallHandler(channel, (call) async {
       expect(call.method, 'copyFileToStorage');

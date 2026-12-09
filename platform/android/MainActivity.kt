@@ -1521,6 +1521,10 @@ class MainActivity : FlutterActivity() {
                                 val name = call.argument<String>("name")!!
                                 result.success((if (parent.scheme == "file") copyFilePdf(source, parent, name) else copyPdf(source, parent, name)).toString())
                             }
+                            "thumbnailSourceRevision" -> {
+                                val uri = Uri.parse(call.argument<String>("uri")!!)
+                                result.success(thumbnailSourceRevision(uri))
+                            }
                             "phonePdfLastModifiedMillis" -> {
                                 val uri = Uri.parse(call.argument<String>("uri")!!)
                                 val modified = if (uri.scheme == "file") {
@@ -2577,6 +2581,31 @@ class MainActivity : FlutterActivity() {
             throw IllegalStateException("PDF physical identity was not available.")
         }
         return Pair(stat.st_dev, stat.st_ino)
+    }
+
+    // Presentation cache hint only; never hash, copy, or modify the source.
+    private fun thumbnailSourceRevision(uri: Uri): String? {
+        return try {
+            var modifiedMillis = 0L
+            val stat = if (uri.scheme == "file") {
+                val file = fileForUri(uri, allowAppPrivate = true)
+                if (!file.isFile || !Os.access(file.path, android.system.OsConstants.R_OK)) return null
+                modifiedMillis = file.lastModified()
+                Os.stat(file.path)
+            } else if (uri.scheme == "content") {
+                contentResolver.openFileDescriptor(uri, "r")?.use { Os.fstat(it.fileDescriptor) }
+                    ?: return null
+            } else return null
+            if (!android.system.OsConstants.S_ISREG(stat.st_mode) ||
+                stat.st_dev <= 0L || stat.st_ino <= 0L || stat.st_size <= 0L ||
+                stat.st_mtime <= 0L || stat.st_ctime <= 0L) return null
+            val newest = maxOf(modifiedMillis, stat.st_mtime * 1000L, stat.st_ctime * 1000L)
+            // Avoid trusting stamps from a file that may still be changing.
+            if (System.currentTimeMillis() - newest < 2000L) return null
+            "v1:${stat.st_dev}:${stat.st_ino}:${stat.st_size}:${stat.st_mtime}:${stat.st_ctime}:$modifiedMillis"
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun duplicateStamp(uri: Uri): Map<String, Any> {

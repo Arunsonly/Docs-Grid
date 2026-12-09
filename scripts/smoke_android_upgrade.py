@@ -299,6 +299,17 @@ def test_native_lock(name, path, expected, report):
         raise RuntimeError("Authentication changed or lost fixture")
     report["native_lock_unlock_verified"]=True
 
+def wait_thumbnail_revision(*markers, timeout=30):
+    """Require evidence from the actual release process, not elapsed time alone."""
+    end=time.monotonic()+timeout
+    while time.monotonic()<end:
+        lines=adb("logcat","-d","-v","brief","flutter:I","*:S",timeout=15).splitlines()
+        for marker in markers:
+            if any(line.rstrip().endswith("DOCSGRID_THUMBNAIL "+marker) for line in lines):
+                return marker
+        time.sleep(.5)
+    raise RuntimeError("No verified thumbnail cache evidence: "+repr(markers))
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--input-dir",type=Path,required=True)
@@ -373,14 +384,19 @@ def main():
         if pdf_path()!=path or digest(path)!=expected:
             raise RuntimeError("PDF not preserved after permission recovery")
         report["permission_recovery_verified"]=True
+        report["stage"]="warm_thumbnail_cache"
+        wait_thumbnail_revision("revision_ready","revision_hit")
         report["stage"]="force_stop_relaunch"
         for _ in range(2):
             adb("shell","am","force-stop",PACKAGE)
+            adb("logcat","-c")
             launch()
             show_fixture(name)
             if pdf_path()!=path or digest(path)!=expected:
                 raise RuntimeError("PDF lost after force stop/relaunch")
+            wait_thumbnail_revision("revision_hit")
         report["force_stop_relaunch_verified"]=True
+        report["cold_thumbnail_cache_hit_verified"]=True
         report["stage"]="memory_trim_relaunch"
         # Ask Android to dispatch a real trim notification; do not claim this
         # simulates the full kernel OOM killer or physical low-RAM hardware.
