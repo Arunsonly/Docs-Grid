@@ -497,7 +497,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       final alreadyGranted = await storage.requestAllFilesAccess();
       if (!alreadyGranted) await returned.future;
       if (!mounted) return false;
-      return storage.hasAllFilesAccess();
+      return await storage.hasAllFilesAccess();
     } finally {
       _storageSettingsReturn = null;
     }
