@@ -42,7 +42,8 @@ class PdfDetailsDialog {
   // Grid paths describe the logical library hierarchy, never the physical
   // storage provider. Resolve only this document's active ancestors by ID.
   static Future<void> showGrid(BuildContext context, DocumentRecord doc,
-      {QuickAccessRepository? folderPaths}) async {
+      {QuickAccessRepository? folderPaths,
+      Future<FileStat> Function(String path)? statFile}) async {
     var gridPath = 'Grid';
     final folderId = doc.folderId;
     if (folderId != null) {
@@ -57,23 +58,26 @@ class PdfDetailsDialog {
     }
     if (!context.mounted) return;
     await show(context, name: doc.name, uri: doc.storagePath, bytes: doc.sizeBytes,
-      updated: doc.updatedAt, grid: true, gridPath: gridPath);
+      updated: doc.updatedAt, grid: true, gridPath: gridPath, statFile: statFile);
   }
 
-  static Future<void> showPhone(BuildContext context, Map<String,Object?> row) =>
+  static Future<void> showPhone(BuildContext context, Map<String,Object?> row,
+      {Future<FileStat> Function(String path)? statFile}) =>
     show(context, name: row['name'] as String? ?? 'PDF', uri: row['uri'] as String? ?? '',
       bytes: ((row['sizeBytes'] ?? row['size']) as num?)?.toInt(),
       updated: modified(row['lastModified']),
-      folder: (row['folderPath'] ?? row['path'])?.toString(), grid: false);
+      folder: (row['folderPath'] ?? row['path'])?.toString(), grid: false, statFile: statFile);
 
   static Future<void> show(BuildContext context, {required String name, required String uri,
     required int? bytes, required DateTime? updated, String? folder, required bool grid,
-    String? gridPath}) async {
+    String? gridPath, Future<FileStat> Function(String path)? statFile}) async {
     // Read metadata only. Do not open, copy or scan the PDF.
     if (uri.startsWith('file://') || uri.startsWith('/')) {
       try {
         final path = uri.startsWith('file://') ? Uri.parse(uri).toFilePath() : uri;
-        final stat = await File(path).stat();
+        // Widget tests can provide deterministic metadata; real callers retain
+        // the original asynchronous physical file stat.
+        final stat = statFile == null ? await File(path).stat() : await statFile(path);
         if (stat.type == FileSystemEntityType.file) { bytes = stat.size; updated = stat.modified; }
       } catch (_) { /* retain stored metadata if physical access fails */ }
     }
