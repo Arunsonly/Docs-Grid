@@ -70,11 +70,102 @@ void main() {
     expect(find.byKey(const ValueKey('grid-destination-other')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('grid-destination-claims')));
     await tester.pumpAndSettle();
+    expect(result, isNull);
+    expect(find.byKey(const ValueKey('grid-selected-destination')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('grid-confirm-destination')));
+    await tester.pumpAndSettle();
     expect(find.text('Insurance / Motor / Claims'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'Move'));
     await tester.pumpAndSettle();
     expect(result?.folderId, 'claims');
     expect(result?.pdfName, 'Claim revised');
+  });
+
+  testWidgets('tree expands separately from selection and confirms exact folder ID',
+      (tester) async {
+    String? result;
+    var returned = false;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+      builder: (context) => TextButton(
+        onPressed: () async {
+          result = await showGridFolderPicker(context, options: options());
+          returned = true;
+        }, child: const Text('Open picker'),
+      ),
+    ))));
+    await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('grid-destination-motor')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('grid-expand-insurance')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('grid-destination-motor')), findsOneWidget);
+    expect(returned, isFalse);
+    await tester.tap(find.byKey(const ValueKey('grid-expand-motor')));
+    await tester.pumpAndSettle();
+    final claims = find.byKey(const ValueKey('grid-destination-claims'));
+    await tester.ensureVisible(claims);
+    await tester.tap(claims);
+    await tester.pumpAndSettle();
+    expect(returned, isFalse);
+    expect(tester.widget<Text>(find.byKey(
+        const ValueKey('grid-selected-destination'))).data, 'Insurance / Motor / Claims');
+    await tester.tap(find.byKey(const ValueKey('grid-confirm-destination')));
+    await tester.pumpAndSettle();
+    expect(result, 'claims');
+    expect(returned, isTrue);
+  });
+
+  testWidgets('recent chips respect allowed IDs and cancellation does not commit',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'docsgrid_recent_grid_folder_choices_v1': ['deleted', 'claims', 'other'],
+    });
+    String? result = 'not returned';
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+      builder: (context) => TextButton(
+        onPressed: () async {
+          result = await showGridFolderPicker(context,
+              options: options().where((o) => o.folder.id != 'other').toList());
+        }, child: const Text('Open picker'),
+      ),
+    ))));
+    await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('grid-recent-deleted')), findsNothing);
+    expect(find.byKey(const ValueKey('grid-recent-other')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('grid-recent-claims')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.byKey(
+        const ValueKey('grid-selected-destination'))).data, 'Insurance / Motor / Claims');
+    expect(result, 'not returned');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(result, isNull);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getStringList('docsgrid_recent_grid_folder_choices_v1'),
+        ['deleted', 'claims', 'other']);
+  });
+
+  testWidgets('root can be confirmed and a missing selected ID cannot be committed',
+      (tester) async {
+    String? result;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+      builder: (context) => TextButton(
+        onPressed: () async {
+          result = await showGridFolderPicker(context, options: options(),
+              selectedId: 'unavailable');
+        }, child: const Text('Open picker'),
+      ),
+    ))));
+    await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
+    final confirm = find.byKey(const ValueKey('grid-confirm-destination'));
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    await tester.tap(find.byKey(const ValueKey('grid-destination-root')));
+    await tester.pumpAndSettle();
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(result, '');
   });
 
   testWidgets('batch move preserves individual names and supports root and cancel',

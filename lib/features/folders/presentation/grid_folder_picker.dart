@@ -91,9 +91,70 @@ class _GridFolderPicker extends StatefulWidget {
   State<_GridFolderPicker> createState() => _GridFolderPickerState();
 }
 
+/// Build a display tree from the already-authorized destination options.
+/// Missing parents (e.g. a filtered caller list) never create selectable IDs.
+class _FolderPickerTree {
+  _FolderPickerTree(List<FolderOption> options) {
+    for (final option in options) {
+      byId[option.folder.id] = option;
+    }
+    for (final option in byId.values) {
+      final parent = option.folder.parentId;
+      if (parent == null || !byId.containsKey(parent) || parent == option.folder.id) {
+        roots.add(option);
+      } else {
+        (children[parent] ??= []).add(option);
+      }
+    }
+  }
+
+  final byId = <String, FolderOption>{};
+  final roots = <FolderOption>[];
+  final children = <String, List<FolderOption>>{};
+
+  Set<String> ancestorsOf(String? id) {
+    final ancestors = <String>{};
+    var parent = byId[id]?.folder.parentId;
+    while (parent != null && byId.containsKey(parent) && ancestors.add(parent)) {
+      parent = byId[parent]?.folder.parentId;
+    }
+    return ancestors;
+  }
+
+  List<({FolderOption option, int depth})> visible(Set<String> expanded) {
+    final result = <({FolderOption option, int depth})>[];
+    final stack = roots.reversed.map((option) => (option: option, depth: 0)).toList();
+    final visited = <String>{};
+    while (stack.isNotEmpty) {
+      final row = stack.removeLast();
+      final id = row.option.folder.id;
+      if (!visited.add(id)) continue;
+      result.add(row);
+      if (expanded.contains(id)) {
+        for (final child in (children[id] ?? const <FolderOption>[]).reversed) {
+          stack.add((option: child, depth: row.depth + 1));
+        }
+      }
+    }
+    return result;
+  }
+}
+
 class _GridFolderPickerState extends State<_GridFolderPicker> {
   final _search = TextEditingController();
   final _scroll = ScrollController();
+  late final _FolderPickerTree _tree;
+  late final Set<String> _expanded;
+  String? _selectedId;
+
+  @override
+  void initState() {
+    super.initState();
+    _tree = _FolderPickerTree(widget.options);
+    _selectedId = widget.selectedId.isEmpty || _tree.byId.containsKey(widget.selectedId)
+        ? widget.selectedId : null;
+    _expanded = _tree.ancestorsOf(_selectedId);
+  }
 
   @override
   void dispose() {
@@ -107,106 +168,259 @@ class _GridFolderPickerState extends State<_GridFolderPicker> {
     setState(() {});
   }
 
-  Widget _folderTile(FolderOption option) => ListTile(
-    key: ValueKey('grid-destination-${option.folder.id}'),
-    leading: const Icon(Icons.folder_outlined),
-    title: Text(option.folder.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-    subtitle: option.path == option.folder.name ? null :
-        Text(option.path, maxLines: 3, overflow: TextOverflow.ellipsis),
-    selected: widget.selectedId == option.folder.id,
-    trailing: widget.selectedId == option.folder.id
-        ? const Icon(Icons.check) : null,
-    onTap: () => Navigator.pop(context, option.folder.id),
+  void _select(String id) {
+    if (id.isNotEmpty && !_tree.byId.containsKey(id)) return;
+    setState(() {
+      _selectedId = id;
+      _expanded.addAll(_tree.ancestorsOf(id));
+    });
+    FocusScope.of(context).unfocus();
+  }
+
+  void _toggle(String id) {
+    setState(() {
+      if (!_expanded.remove(id)) {
+        _expanded.add(id);
+      }
+    });
+  }
+
+  void _confirm() {
+    final id = _selectedId;
+    if (id == null || (id.isNotEmpty && !_tree.byId.containsKey(id))) return;
+    FocusScope.of(context).unfocus();
+    Navigator.pop(context, id);
+  }
+
+  Widget _section(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+    child: Text(title, style: Theme.of(context).textTheme.labelLarge),
   );
+
+  Widget _folderTile(FolderOption option, {int depth = 0, bool search = false}) {
+    final id = option.folder.id;
+    final theme = Theme.of(context);
+    final selected = _selectedId == id;
+    final hasChildren = _tree.children[id]?.isNotEmpty == true;
+    final expanded = _expanded.contains(id);
+    // Bound visual indentation so very deep trees remain selectable on phones.
+    final indent = depth.clamp(0, 4).toDouble() * 14;
+    final orphan = option.folder.parentId != null &&
+        !_tree.byId.containsKey(option.folder.parentId);
+    return Padding(
+      padding: EdgeInsets.only(left: 8 + (search ? 0 : indent), right: 8),
+      child: Material(
+        color: selected ? theme.colorScheme.secondaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        child: Row(
+          children: [
+            if (!search)
+              if (hasChildren)
+                IconButton(
+                  key: ValueKey('grid-expand-$id'),
+                  tooltip: expanded ? 'Collapse ${option.path}' : 'Expand ${option.path}',
+                  onPressed: () => _toggle(id),
+                  icon: Icon(expanded ? Icons.expand_more : Icons.chevron_right),
+                )
+              else
+                const SizedBox(width: 48),
+            Expanded(child: ListTile(
+              key: ValueKey('grid-destination-$id'),
+              dense: true,
+              contentPadding: const EdgeInsets.only(left: 4, right: 10),
+              leading: Icon(
+                !search && hasChildren && expanded
+                    ? Icons.folder_open_outlined : Icons.folder_outlined,
+                color: theme.colorScheme.primary,
+              ),
+              minLeadingWidth: 24,
+              horizontalTitleGap: 10,
+              title: Text(option.folder.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+              subtitle: (search || orphan) && option.path != option.folder.name
+                  ? Text(option.path, maxLines: 2, overflow: TextOverflow.ellipsis)
+                  : null,
+              selected: selected,
+              trailing: selected ? const Icon(Icons.check_circle_outline) : null,
+              onTap: () => _select(id),
+            )),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _rootTile() => ListTile(
+    key: const ValueKey('grid-destination-root'),
+    dense: true,
+    leading: const Icon(Icons.home_outlined),
+    title: const Text('My Documents (root)'),
+    selected: _selectedId == '',
+    trailing: _selectedId == '' ? const Icon(Icons.check_circle_outline) : null,
+    onTap: () => _select(''),
+  );
+
+  Widget _recentFolders(List<FolderOption> recent) {
+    final nameCounts = <String, int>{};
+    for (final option in recent) {
+      final name = option.folder.name;
+      nameCounts[name] = (nameCounts[name] ?? 0) + 1;
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          for (final option in recent)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Tooltip(
+                message: option.path,
+                child: ChoiceChip(
+                  key: ValueKey('grid-recent-${option.folder.id}'),
+                  avatar: const Icon(Icons.history, size: 18),
+                  label: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 200),
+                    child: Text(nameCounts[option.folder.name] == 1
+                        ? option.folder.name : option.path,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+                  selected: _selectedId == option.folder.id,
+                  onSelected: (_) => _select(option.folder.id),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _destinationFooter() {
+    final theme = Theme.of(context);
+    final id = _selectedId;
+    final path = id == '' ? 'My Documents (root)' :
+        _tree.byId[id]?.path ?? 'Choose a destination';
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(children: [
+                Icon(Icons.folder_outlined, color: theme.colorScheme.primary),
+                const SizedBox(width: 10),
+                Expanded(child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Selected destination', style: theme.textTheme.labelSmall),
+                    Tooltip(message: path, child: Text(path,
+                      key: const ValueKey('grid-selected-destination'),
+                      maxLines: 3, overflow: TextOverflow.ellipsis)),
+                  ],
+                )),
+              ]),
+            ),
+            const SizedBox(height: 8),
+            FilledButton(
+              key: const ValueKey('grid-confirm-destination'),
+              onPressed: id == null ? null : _confirm,
+              child: const Text('Select folder'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final query = _search.text.trim();
-    final matches = filterGridFolderOptions(widget.options, query);
-    final byId = {for (final item in matches) item.folder.id: item};
-    final recent = query.isEmpty
-        ? widget.recent.toSet().where(byId.containsKey).map((id) => byId[id]!).toList()
-        : <FolderOption>[];
-    final recentIds = recent.map((item) => item.folder.id).toSet();
-    final remaining = recent.isEmpty ? matches
-        : matches.where((item) => !recentIds.contains(item.folder.id)).toList();
-    final showRoot = query.isEmpty || 'my documents root'.contains(query.toLowerCase());
+    final searching = query.isNotEmpty;
+    final matches = searching
+        ? filterGridFolderOptions(widget.options, query) : const <FolderOption>[];
+    final recent = searching ? const <FolderOption>[] :
+        widget.recent.toSet().where(_tree.byId.containsKey)
+            .map((id) => _tree.byId[id]!).take(_recentLimit).toList();
+    final visible = searching
+        ? matches.map((option) => (option: option, depth: 0)).toList()
+        : _tree.visible(_expanded);
+    final showRoot = !searching || 'my documents root'.contains(query.toLowerCase());
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
 
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      padding: EdgeInsets.only(bottom: keyboard),
       child: FractionallySizedBox(
-        heightFactor: MediaQuery.viewInsetsOf(context).bottom > 0 ? 1 : .85,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-              child: Text(widget.title, style: Theme.of(context).textTheme.titleLarge),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: TextField(
-                controller: _search,
-                onChanged: (_) => _queryChanged(),
-                decoration: InputDecoration(
-                  labelText: 'Search folders',
-                  prefixIcon: const Icon(Icons.search),
-                  border: const OutlineInputBorder(),
-                  suffixIcon: _search.text.isEmpty ? null : IconButton(
-                    tooltip: 'Clear folder search',
-                    onPressed: () { _search.clear(); _queryChanged(); },
-                    icon: const Icon(Icons.close),
+        heightFactor: keyboard > 0 ? 1 : .85,
+        child: LayoutBuilder(builder: (context, constraints) {
+          // On a short keyboard-constrained sheet, keep the full selection
+          // panel in the scrollable region instead of overflowing the screen.
+          final compact = constraints.maxHeight < 360;
+          final footer = _destinationFooter();
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Text(widget.title, style: Theme.of(context).textTheme.titleLarge),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: TextField(
+                  controller: _search,
+                  onChanged: (_) => _queryChanged(),
+                  decoration: InputDecoration(
+                    labelText: 'Search folders',
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.search),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    suffixIcon: _search.text.isEmpty ? null : IconButton(
+                      tooltip: 'Clear folder search',
+                      onPressed: () { _search.clear(); _queryChanged(); },
+                      icon: const Icon(Icons.close),
+                    ),
                   ),
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-              child: Text(query.isEmpty ? '${matches.length} folders'
-                  : '${matches.length} matching folders'),
-            ),
-            Expanded(
-              child: CustomScrollView(
-                controller: _scroll,
-                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                slivers: [
-                  if (showRoot) SliverToBoxAdapter(child: ListTile(
-                    key: const ValueKey('grid-destination-root'),
-                    leading: const Icon(Icons.home_outlined),
-                    title: const Text('My Documents (root)'),
-                    selected: widget.selectedId.isEmpty,
-                    trailing: widget.selectedId.isEmpty ? const Icon(Icons.check) : null,
-                    onTap: () => Navigator.pop(context, ''),
-                  )),
-                  if (recent.isNotEmpty) ...[
-                    const SliverToBoxAdapter(child: Padding(
-                      padding: EdgeInsets.fromLTRB(20, 12, 20, 4),
-                      child: Text('Recently selected'),
-                    )),
+              Expanded(
+                child: CustomScrollView(
+                  controller: _scroll,
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  slivers: [
+                    if (!searching && recent.isNotEmpty) ...[
+                      SliverToBoxAdapter(child: _section('Recent folders')),
+                      SliverToBoxAdapter(child: _recentFolders(recent)),
+                    ],
+                    SliverToBoxAdapter(child: _section(searching
+                        ? '${matches.length} matching folders'
+                        : 'Browse folders · ${widget.options.length}')),
+                    if (showRoot) SliverToBoxAdapter(child: _rootTile()),
                     SliverList.builder(
-                      itemCount: recent.length,
-                      itemBuilder: (_, i) => _folderTile(recent[i]),
+                      itemCount: visible.length,
+                      itemBuilder: (_, i) => _folderTile(visible[i].option,
+                        depth: visible[i].depth, search: searching),
                     ),
-                    const SliverToBoxAdapter(child: Padding(
-                      padding: EdgeInsets.fromLTRB(20, 12, 20, 4),
-                      child: Text('All other folders'),
-                    )),
+                    if (searching && matches.isEmpty && !showRoot)
+                      const SliverToBoxAdapter(child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(child: Text('No matching folders found.')),
+                      )),
+                    if (compact) SliverToBoxAdapter(child: footer),
                   ],
-                  SliverList.builder(
-                    itemCount: remaining.length,
-                    itemBuilder: (_, i) => _folderTile(remaining[i]),
-                  ),
-                  if (matches.isEmpty && !showRoot)
-                    const SliverToBoxAdapter(child: Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Center(child: Text('No matching folders found.')),
-                    )),
-                  const SliverToBoxAdapter(child: SizedBox(height: 16)),
-                ],
+                ),
               ),
-            ),
-          ],
-        ),
+              if (!compact) ...[
+                const Divider(height: 1),
+                footer,
+              ],
+            ],
+          );
+        }),
       ),
     );
   }
