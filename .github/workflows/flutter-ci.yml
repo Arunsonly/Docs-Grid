@@ -267,6 +267,15 @@ jobs:
           s = p.read_text()
           marker = '<application'
           permissions = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    '
+          # DocsGrid manages PDFs, not image, video or audio libraries.
+          # Suppress transitive library declarations at manifest merge time.
+          # Keep All Files Access and legacy storage permissions unchanged.
+          if 'xmlns:tools=' not in s:
+              s = s.replace('<manifest', '<manifest xmlns:tools="http://schemas.android.com/tools"', 1)
+          for media in ('IMAGES', 'VIDEO', 'AUDIO'):
+              permissions += f'<uses-permission android:name="android.permission.READ_MEDIA_{media}" tools:node="remove"/>\n    '
+          if marker not in s:
+              raise SystemExit('Missing Android application manifest marker')
           s = s.replace(marker, permissions + marker, 1)
           receivers = '''\n    <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"/>\n    <receiver android:enabled="true" android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">\n        <intent-filter>\n            <action android:name="android.intent.action.BOOT_COMPLETED"/>\n            <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>\n            <action android:name="android.intent.action.QUICKBOOT_POWERON"/>\n        </intent-filter>\n    </receiver>\n    '''
           if 'ScheduledNotificationReceiver' not in s:
@@ -1024,6 +1033,31 @@ jobs:
           unzip -tq signed-bundle/DocsGrid-signed.aab >/dev/null
           unzip -Z1 signed-bundle/DocsGrid-signed.aab | grep -Fx 'base/manifest/AndroidManifest.xml'
           (cd signed-bundle && sha256sum DocsGrid-signed.aab > SHA256SUMS)
+          # Check the actual permanently signed deliverables, not just source
+          # declarations. AAB manifests use protobuf XML with UTF-8 strings.
+          "$TOOLS/aapt" dump permissions signed/DocsGrid-signed.apk > signed/permission-verification.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          forbidden = [f'android.permission.READ_MEDIA_{kind}' for kind in ('IMAGES', 'VIDEO', 'AUDIO')]
+          required = 'android.permission.MANAGE_EXTERNAL_STORAGE'
+          apk = Path('signed/permission-verification.txt').read_text()
+          if any(name in apk for name in forbidden) or required not in apk:
+              raise SystemExit('Signed APK permission verification failed')
+          with zipfile.ZipFile('signed-bundle/DocsGrid-signed.aab') as bundle:
+              manifests = [name for name in bundle.namelist() if name.endswith('/manifest/AndroidManifest.xml')]
+              if 'base/manifest/AndroidManifest.xml' not in manifests:
+                  raise SystemExit('Missing base AAB manifest')
+              for name in manifests:
+                  data = bundle.read(name)
+                  if not data or any(permission.encode('utf-8') in data for permission in forbidden):
+                      raise SystemExit('Unwanted media permission or empty AAB manifest: ' + name)
+                  if name == 'base/manifest/AndroidManifest.xml' and required.encode('utf-8') not in data:
+                      raise SystemExit('Required All Files Access absent from AAB')
+          report = 'Signed APK and AAB: READ_MEDIA_IMAGES, READ_MEDIA_VIDEO, READ_MEDIA_AUDIO absent; MANAGE_EXTERNAL_STORAGE retained.'
+          Path('signed-bundle/permission-verification.txt').write_text(report + '\n')
+          print(report)
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: docsgrid-permanent-signed-apk

@@ -69,6 +69,12 @@ def apk_audit(apk, permissions):
     permissions_text = permissions.read_text()
     if "android.permission.CAMERA" in permissions_text:
         hits.append("manifest:android.permission.CAMERA")
+    for media in ("IMAGES", "VIDEO", "AUDIO"):
+        permission = f"android.permission.READ_MEDIA_{media}"
+        if permission in permissions_text:
+            hits.append("manifest:" + permission)
+    if "android.permission.MANAGE_EXTERNAL_STORAGE" not in permissions_text:
+        hits.append("manifest:missing required MANAGE_EXTERNAL_STORAGE")
     with apk.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     return {"scope": "targeted APK ZIP/DEX fingerprints and manifest camera permission; obfuscation limits detection",
