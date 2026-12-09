@@ -140,10 +140,42 @@ class StorageLocationService {
         .hasMatch(normalized);
   }
 
+  // A late permission grant can wake Home, Phone and background work together.
+  // Share the read-only discovery result before any of them initializes storage.
+  final _firstLaunchProbe = FirstLaunchStorageProbe();
+  bool _firstLaunchStorageResolved = false;
+
+  Future<Map<String, String>?> discoverFirstLaunchStorage({bool retryFailed = false}) =>
+      _firstLaunchProbe.run(() async {
+        if (!await hasAllFilesAccess()) {
+          throw StateError('Storage permission is required before discovery.');
+        }
+        return _discoverOldDocsGridStorage(strict: true);
+      }, retryFailed: retryFailed);
+
+  Future<void> _inspectBeforePortableSetup() async {
+    if (!Platform.isAndroid || _firstLaunchStorageResolved) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('docsgrid_restore_prompt_shown') == true) {
+      _firstLaunchStorageResolved = true;
+      return;
+    }
+    if (!await hasAllFilesAccess()) return;
+    try {
+      await discoverFirstLaunchStorage();
+    } catch (_) {
+      // An unsuccessful inspection must never be classified as fresh.
+      // Keep ordinary storage/manual recovery usable; the first-launch UI
+      // retains its pending decision and may retry when access is available.
+    }
+    _firstLaunchStorageResolved = true;
+  }
+
   Future<Map<String, String>> portableDataLocations() async {
     if (!Platform.isAndroid && !Platform.isIOS) {
       throw UnsupportedError('Portable folder storage is not supported on this platform.');
     }
+    await _inspectBeforePortableSetup();
     final value = await _channel.invokeMapMethod<String, dynamic>('getPortableDataLocations');
     if (value == null ||
         value['databaseUri'] is! String ||
@@ -183,27 +215,34 @@ class StorageLocationService {
     return locations;
   }
 
-  /// First-launch discovery reads ONLY pre-existing DocsGrid media folders.
-  /// A generic/empty folder must not trigger a misleading restore prompt.
-  /// If all-files access is unavailable, null means "not inspected", not
-  /// proof that no old data exists; the user can still choose a SAF source.
+  /// Inspect only the known managed roots, without initializing any of them.
+  /// Manual recovery retains its existing nullable, best-effort contract.
   Future<Map<String, String>?> discoverOldDocsGridStorage() async {
     if (!Platform.isAndroid || !await hasAllFilesAccess()) return null;
-    final locations = await portableDataLocationsIfAvailable();
-    final roots = <Directory>[];
-    for (final key in ['rootUri', 'legacyRootUri']) {
-      final raw = locations[key];
-      if (raw == null || !raw.startsWith('file://')) continue;
-      final directory = Directory(Uri.parse(raw).toFilePath());
-      if (roots.any((existing) => existing.path == directory.path)) continue;
-      roots.add(directory);
+    return _discoverOldDocsGridStorage(strict: false);
+  }
+
+  Future<Map<String, String>?> _discoverOldDocsGridStorage({required bool strict}) async {
+    final values = await _channel.invokeListMethod<String>('getOldDocsGridRoots');
+    final installEpochMs = await _channel.invokeMethod<int>('getDocsGridInstallTime');
+    if (values == null || values.isEmpty || installEpochMs == null || installEpochMs <= 0) {
+      if (strict) throw StateError('Previous DocsGrid storage could not be inspected.');
+      return null;
     }
-    // A folder may already contain data created *after* this fresh install.
-    // Such data must never be presented as a previous installation.
-    final installEpochMs = await _channel.invokeMethod<int>(
-        'getDocsGridInstallTime');
-    if (installEpochMs == null || installEpochMs <= 0) return null;
+    final roots = <Directory>[];
+    for (final raw in values) {
+      final uri = Uri.parse(raw);
+      if (uri.scheme != 'file') {
+        if (strict) throw StateError('Invalid managed recovery root.');
+        continue;
+      }
+      final directory = Directory(uri.toFilePath());
+      if (!roots.any((existing) => existing.path == directory.path)) {
+        roots.add(directory);
+      }
+    }
     return OldDocsGridSourceDiscovery.findIn(roots,
+        strict: strict,
         currentInstallAtUtc:
             DateTime.fromMillisecondsSinceEpoch(installEpochMs, isUtc: true));
   }

@@ -174,6 +174,10 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   final _gridExternalSync = GridExternalSync();
   bool _tourRunning = false;
   bool _firstTourPending = false;
+  bool _startupContentReady = !Platform.isAndroid;
+  bool _firstLaunchFlowRunning = true;
+  bool _androidDiscoveryPending = false;
+  Completer<void>? _storageSettingsReturn;
 
   @override
   void initState() {
@@ -198,6 +202,21 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       unawaited(_openReminderDocument(documentId));
     };
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      // Hold the first Android Home/Phone/Grid mount and foreground writes
+      // until permission and read-only discovery have been addressed.
+      if (Platform.isAndroid) {
+        if (widget.automaticTour) await _prepareFirstTour();
+        try {
+          await _offerRestoreOnFirstLaunch();
+        } catch (error) {
+          _androidDiscoveryPending = true;
+          unawaited(DiagnosticLogStore.instance.recordError(
+              'Android first-launch setup', error));
+        } finally {
+          if (mounted) setState(() => _startupContentReady = true);
+        }
+      }
+      if (!mounted) return;
       // No automatic migration on launch: moving legacy PDFs must require
       // an explicit action in Settings and must never delete an original.
       // Initialize best-effort Android background jobs without blocking first paint.
@@ -210,10 +229,14 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       if (pendingDocumentId != null) await _openReminderDocument(pendingDocumentId);
       // Keep incoming share and first-run recovery sequential: both may show
       // dialogs, so running them concurrently would lose or stack user prompts.
-      if (widget.automaticTour) await _prepareFirstTour();
-      await _consumeSharedPdfs();
-      await _offerRestoreOnFirstLaunch();
-      if (_firstTourPending && mounted) await _startFirstTour();
+      if (!Platform.isAndroid && widget.automaticTour) await _prepareFirstTour();
+      try {
+        await _consumeSharedPdfs();
+        if (!Platform.isAndroid) await _offerRestoreOnFirstLaunch();
+      } finally {
+        _firstLaunchFlowRunning = false;
+      }
+      if (_firstTourPending && mounted && !_androidDiscoveryPending) await _startFirstTour();
       unawaited(BackupAutomation.runDueForegroundBackups());
       unawaited(_maintainPortableSnapshots());
     });
@@ -222,9 +245,17 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      final waiting = _storageSettingsReturn;
+      if (waiting != null && !waiting.isCompleted) waiting.complete();
+      if (Platform.isAndroid && _firstLaunchFlowRunning) return;
+      if (_androidDiscoveryPending) {
+        unawaited(_resumeAndroidDiscovery());
+      }
       _gridExternalSync.refreshWatches(reconcile: true);
       unawaited(_refreshReminderSchedules());
-      unawaited(_consumeSharedPdfs());
+      if (!_androidDiscoveryPending && !_firstLaunchFlowRunning) {
+        unawaited(_consumeSharedPdfs());
+      }
       _schedulePortableSnapshot();
       unawaited(BackupAutomation.runDueForegroundBackups());
       unawaited(_maintainPortableSnapshots());
@@ -345,6 +376,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   }
 
   Future<void> _maintainPortableSnapshots() async {
+    if (!_startupContentReady) return;
     final now = DateTime.now().toUtc();
     if (_lastSnapshotCleanup != null &&
         now.difference(_lastSnapshotCleanup!) < const Duration(hours: 6)) {
@@ -367,7 +399,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   }
 
   Future<void> _writePortableSnapshotIfDirty() async {
-    if (!mounted || _snapshotWriteInFlight) return;
+    if (!mounted || !_startupContentReady || _snapshotWriteInFlight) return;
     _snapshotWriteInFlight = true;
     try {
       if (!await AppDatabase.instance.isPortableSnapshotDirty()) return;
@@ -402,6 +434,8 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _gridExternalSync.dispose();
+    final waiting = _storageSettingsReturn;
+    if (waiting != null && !waiting.isCompleted) waiting.complete();
     _snapshotChangesSubscription?.cancel();
     _snapshotDebounce?.cancel();
     _snapshotPoll?.cancel();
@@ -409,15 +443,82 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     super.dispose();
   }
 
-  Future<void> _offerRestoreOnFirstLaunch() async {
+  Future<void> _resumeAndroidDiscovery() async {
+    if (!mounted || _firstLaunchFlowRunning || !_androidDiscoveryPending ||
+        _checkingIncomingShare || _tourRunning ||
+        ModalRoute.of(context)?.isCurrent != true) return;
+    final lock = widget.tourLock ?? AppLockController.instance;
+    await lock.load();
+    if (!mounted || lock.locked || _firstLaunchFlowRunning ||
+        ModalRoute.of(context)?.isCurrent != true) return;
+    _firstLaunchFlowRunning = true;
+    try {
+      await _offerRestoreOnFirstLaunch(offerPermission: false);
+    } catch (error) {
+      unawaited(DiagnosticLogStore.instance.recordError(
+          'Resume Android first-launch discovery', error));
+    } finally {
+      _firstLaunchFlowRunning = false;
+    }
+    if (mounted) {
+      await _consumeSharedPdfs();
+      if (_firstTourPending && !_androidDiscoveryPending) await _startFirstTour();
+    }
+  }
+
+  Future<bool> _requestFirstLaunchStoragePermission(StorageLocationService storage) async {
     final prefs = await SharedPreferences.getInstance();
-    if (prefs.getBool('docsgrid_restore_prompt_shown') == true) return;
+    if (!mounted) return false;
+    // No recovery claims here: fresh and returning users see the same honest
+    // explanation before opening Android's app-specific all-files setting.
+    final allow = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.folder_open),
+        title: const Text('Allow storage access'),
+        content: const Text('Allow DocsGrid to find and organise PDF documents '
+            'on your phone. After access is granted, DocsGrid can also check '
+            'whether you have a previous library. You can continue without '
+            'full storage access and enable it later in Settings.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Not now')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Open settings')),
+        ],
+      ),
+    );
+    await prefs.setBool('docsgrid_first_storage_permission_explained_v1', true);
+    if (allow != true || !mounted) return false;
+    final returned = Completer<void>();
+    _storageSettingsReturn = returned;
+    try {
+      final alreadyGranted = await storage.requestAllFilesAccess();
+      if (!alreadyGranted) await returned.future;
+      if (!mounted) return false;
+      return storage.hasAllFilesAccess();
+    } finally {
+      _storageSettingsReturn = null;
+    }
+  }
+
+  Future<void> _offerRestoreOnFirstLaunch({bool offerPermission = true}) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('docsgrid_restore_prompt_shown') == true) {
+      _androidDiscoveryPending = false;
+      return;
+    }
     final snoozedUntil = DateTime.tryParse(
       prefs.getString('docsgrid_restore_prompt_snoozed_until') ?? '',
     );
-    if (snoozedUntil != null && snoozedUntil.isAfter(DateTime.now())) return;
+    if (snoozedUntil != null && snoozedUntil.isAfter(DateTime.now())) {
+      _androidDiscoveryPending = false;
+      return;
+    }
     if (!mounted) return;
     if (Platform.isAndroid) {
+      _androidDiscoveryPending = true;
       // A kept app-private SQLite database is already the live library.
       // Never offer an automatic restore over meaningful retained user data.
       // Manual recovery of other sources remains available through Settings.
@@ -425,62 +526,62 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
         if (await AppDatabase.instance.hasPortableUserData()) {
           await prefs.setBool('docsgrid_restore_prompt_shown', true);
           await prefs.remove('docsgrid_restore_prompt_snoozed_until');
+          _androidDiscoveryPending = false;
           return;
         }
       } catch (error) {
-        // DB errors are NOT proof that old PDFs disappeared. Keep the existing
-        // read-only recovery discovery flow available and log the failure.
+        // Do not offer unsolicited restore over an unreadable retained DB.
+        // Keep the decision pending; manual recovery remains available.
         unawaited(DiagnosticLogStore.instance.recordError(
             'Existing database recovery check', error));
+        return;
       }
       if (!mounted) return;
       final storage = StorageLocationService.instance;
       Map<String, String>? oldSource;
-      bool storageInspected = false;
       try {
-        storageInspected = await storage.hasAllFilesAccess();
-        if (storageInspected) {
-          oldSource = await storage.discoverOldDocsGridStorage();
+        var granted = await storage.hasAllFilesAccess();
+        if (!granted && offerPermission &&
+            prefs.getBool('docsgrid_first_storage_permission_explained_v1') != true) {
+          granted = await _requestFirstLaunchStoragePermission(storage);
         }
+        // A denial is neither a fresh installation nor a recovery candidate.
+        if (!granted || !mounted) return;
+        oldSource = await storage.discoverFirstLaunchStorage(retryFailed: true);
+        if (!await storage.hasAllFilesAccess()) return;
       } catch (error) {
-        // Discovery is read-only and optional. A provider failure is NOT
-        // evidence that the user's old files do not exist.
         unawaited(DiagnosticLogStore.instance.recordError(
             'First launch old storage discovery', error));
-        storageInspected = false;
-      }
-      if (!mounted) return;
-
-      // An empty folder made by this fresh install is not proof of old data.
-      // Do not show a misleading "existing database" prompt.
-      if (storageInspected && oldSource == null) {
-        await prefs.setBool('docsgrid_restore_prompt_shown', true);
         return;
       }
+      if (!mounted) return;
+      _androidDiscoveryPending = false;
 
-      final found = oldSource != null;
+      // Only a completed read-only scan may choose an automatic fresh start.
+      if (oldSource == null) {
+        await prefs.setBool('docsgrid_restore_prompt_shown', true);
+        await prefs.remove('docsgrid_restore_prompt_snoozed_until');
+        return;
+      }
+      final detectedSource = oldSource;
       final descriptions = <String>[
-        if (oldSource?['detectedSnapshot'] == 'true')
+        if (detectedSource['detectedSnapshot'] == 'true')
           'saved library information',
-        if (oldSource?['detectedBackup'] == 'true')
+        if (detectedSource['detectedBackup'] == 'true')
           'a backup ZIP',
-        if (oldSource?['detectedPdfs'] == 'true')
+        if (detectedSource['detectedPdfs'] == 'true')
           'previous PDF files',
       ];
       final action = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
           icon: const Icon(Icons.folder_open),
-          title: Text(found
-              ? 'Welcome Back!'
-              : 'Check for previous DocsGrid data'),
-          content: Text(found
-              ? 'Your previous DocsGrid library has been found.\n\n'
-                'Available: ${descriptions.join(', ')}.\n'
-                'Storage: ${oldSource?['rootUri'] ?? 'DocsGrid'}\n\n'
-                'Starting fresh never deletes the old folder.'
-              : 'Allow Android storage access so DocsGrid can find your previous '
-                'library. You can also start fresh without deleting old files.'),
+          title: const Text('Welcome Back!'),
+          content: Text(
+              'Your previous DocsGrid library has been found.\n\n'
+              'Available: ${descriptions.join(', ')}.\n'
+              'Storage: ${detectedSource['rootUri'] ?? 'DocsGrid'}\n\n'
+              'Starting fresh never deletes the old folder.'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, 'later'),
@@ -490,11 +591,10 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
               onPressed: () => Navigator.pop(ctx, 'fresh'),
               child: const Text('Start fresh'),
             ),
-            if (found)
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, 'choose'),
-                child: const Text('Choose Another Location'),
-              ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'choose'),
+              child: const Text('Choose Another Location'),
+            ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, 'restore'),
               child: const Text('Restore My Data'),
@@ -514,25 +614,9 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
         return;
       }
 
-      // A clean reinstall has lost Android's special storage permission.
-      // Do not send the user into a read-only SAF source restore before the
-      // active Grid destination is writable. Resume automatic discovery once
-      // Android Settings returns with permission granted.
-      if (!storageInspected) {
-        await Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => Scaffold(
-            appBar: AppBar(title: const Text('Restore previous DocsGrid data')),
-            body: const DocumentToolsScreen(
-              quickAction: 'restore_portable', section: 'backup_restore',
-            ),
-          ),
-        ));
-        return;
-      }
-
       // A detected old root is already a read-only recovery candidate.
       // Restore My Data uses it directly; a different source is optional.
-      Map<String, String>? source = oldSource;
+      Map<String, String>? source = detectedSource;
       if (action == 'choose') {
         try {
           source = await storage.chooseRecoveryFolder();
@@ -723,6 +807,10 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       ),
     );
     final startTour = await Navigator.of(context).push(settingsRoute);
+    if (_androidDiscoveryPending) {
+      await settingsRoute.completed;
+      if (mounted) await _resumeAndroidDiscovery();
+    }
     if (startTour == true) {
       await settingsRoute.completed;
       if (mounted) await _runAppTour();
@@ -885,6 +973,18 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
 
   @override
   Widget build(BuildContext context) {
+    if (!_startupContentReady) {
+      return const Scaffold(
+        body: Center(child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('DocsGrid', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
+            SizedBox(height: 16),
+            CircularProgressIndicator(),
+          ],
+        )),
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: Row(mainAxisSize: MainAxisSize.min, children: [

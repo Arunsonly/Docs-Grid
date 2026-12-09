@@ -1159,6 +1159,21 @@ class MainActivity : FlutterActivity() {
                             "getFreeStorageBytes" -> {
                                 result.success(android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes)
                             }
+                            "getOldDocsGridRoots" -> {
+                                // Discovery must never call getPortableDataLocations:
+                                // that method creates directories and updates storage preferences.
+                                if (android.os.Build.VERSION.SDK_INT >= 30 &&
+                                    !Environment.isExternalStorageManager()) {
+                                    throw SecurityException("Allow Full internal storage access before checking previous DocsGrid data.")
+                                }
+                                val internal = Environment.getExternalStorageDirectory().canonicalFile
+                                val media = java.io.File(internal, "Android/media")
+                                result.success(listOf(
+                                    java.io.File(internal, "DocsGrid"),
+                                    java.io.File(media, packageName),
+                                    java.io.File(media, "DocsGrid")
+                                ).map { Uri.fromFile(it).toString() }.distinct())
+                            }
                             "getDocsGridInstallTime" -> {
                                 @Suppress("DEPRECATION")
                                 val info = packageManager.getPackageInfo(packageName, 0)

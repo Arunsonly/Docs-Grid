@@ -5,8 +5,31 @@ void main() {
   test('clean reinstall uses permission-first recovery and resumes the source', () {
     final main = File('lib/main.dart').readAsStringSync();
     final screen = File('lib/features/tools/document_tools_screen.dart').readAsStringSync();
-    expect(main, contains('if (!storageInspected) {'));
-    expect(main, contains("quickAction: 'restore_portable', section: 'backup_restore'"));
+    final storageService = File('lib/core/storage/storage_location_service.dart').readAsStringSync();
+    final native = File('platform/android/MainActivity.kt').readAsStringSync();
+    final firstLaunch = main.substring(main.indexOf('Future<void> _offerRestoreOnFirstLaunch('),
+        main.indexOf('if (Platform.isIOS) {', main.indexOf('Future<void> _offerRestoreOnFirstLaunch(')));
+    final permission = firstLaunch.indexOf('await _requestFirstLaunchStoragePermission(storage)');
+    final scan = firstLaunch.indexOf('await storage.discoverFirstLaunchStorage(retryFailed: true)');
+    final fresh = firstLaunch.indexOf('if (oldSource == null)');
+    final restore = firstLaunch.indexOf("title: const Text('Welcome Back!')");
+    expect(permission, greaterThanOrEqualTo(0));
+    expect(scan, greaterThan(permission));
+    expect(fresh, greaterThan(scan));
+    expect(restore, greaterThan(fresh));
+    expect(firstLaunch, contains('if (!granted || !mounted) return;'));
+    expect(firstLaunch, isNot(contains('Check for previous DocsGrid data')));
+    expect(firstLaunch, contains("quickAction: 'restore_selected_portable'"));
+    expect(main, contains('if (!_startupContentReady)'));
+    final probe = storageService.substring(storageService.indexOf('Future<Map<String, String>?> _discoverOldDocsGridStorage('),
+        storageService.indexOf('Future<Map<String, String>> cachedPortableDataLocations()'));
+    expect(probe, contains("'getOldDocsGridRoots'"));
+    expect(probe, isNot(contains('portableDataLocations')));
+    final roots = native.substring(native.indexOf('"getOldDocsGridRoots" ->'),
+        native.indexOf('"getDocsGridInstallTime" ->'));
+    expect(roots, isNot(contains('mkdir')));
+    expect(roots, isNot(contains('ensureDirectory')));
+    expect(roots, contains('java.io.File(internal, "DocsGrid")'));
     final start = screen.indexOf('Future<void> _restorePortableSnapshot({');
     final verify = screen.indexOf('final snapshot = await _tools.verifyLatestPortableMetadataSnapshot', start);
     final preflight = screen.substring(start, verify);

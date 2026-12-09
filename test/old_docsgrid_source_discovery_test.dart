@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:async';
 
 import 'package:docs_grid/core/storage/old_docsgrid_source_discovery.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +13,71 @@ void main() {
   });
   tearDown(() async {
     if (await temporary.exists()) await temporary.delete(recursive: true);
+  });
+
+  test('missing managed roots are read-only and classify as fresh', () async {
+    final root = Directory(p.join(temporary.path, 'DocsGrid'));
+    expect(await OldDocsGridSourceDiscovery.findIn([root], strict: true), isNull);
+    expect(await root.exists(), isFalse);
+  });
+
+  test('a partial canonical tree with only an old backup is detected', () async {
+    final root = Directory(p.join(temporary.path, 'DocsGrid'));
+    final archive = File(p.join(root.path, 'System', 'Backups', 'Database', 'old.zip'));
+    await archive.parent.create(recursive: true);
+    await archive.writeAsString('candidate archive');
+    final found = await OldDocsGridSourceDiscovery.inspect(root, strict: true);
+    expect(found?['detectedBackup'], 'true');
+    expect(await Directory(p.join(root.path, 'My Files')).exists(), isFalse);
+  });
+
+  test('an empty canonical tree cannot hide a previous legacy PDF', () async {
+    final root = Directory(p.join(temporary.path, 'DocsGrid'));
+    await Directory(p.join(root.path, 'My Files', 'Folders')).create(recursive: true);
+    await Directory(p.join(root.path, 'System')).create();
+    final pdf = File(p.join(root.path, 'Folders', 'old.pdf'));
+    await pdf.parent.create();
+    await pdf.writeAsString('%PDF-1.4');
+    final found = await OldDocsGridSourceDiscovery.inspect(root, strict: true);
+    expect(found?['detectedPdfs'], 'true');
+    expect(found?['libraryUri'], isNot(contains('My%20Files')));
+    expect(await pdf.readAsString(), '%PDF-1.4');
+  });
+
+  test('incomplete bounded discovery cannot be classified as fresh', () async {
+    final root = Directory(p.join(temporary.path, 'DocsGrid'));
+    final deep = Directory(p.joinAll([root.path, 'Folders',
+      ...List.generate(14, (i) => 'nested$i')]));
+    await deep.create(recursive: true);
+    await expectLater(OldDocsGridSourceDiscovery.inspect(root, strict: true),
+        throwsStateError);
+  });
+
+  test('first-launch probe shares one scan including an empty result', () async {
+    final probe = FirstLaunchStorageProbe();
+    final scan = Completer<Map<String, String>?>();
+    var calls = 0;
+    Future<Map<String, String>?> inspect() {
+      calls++;
+      return scan.future;
+    }
+    final a = probe.run(inspect);
+    final b = probe.run(inspect);
+    expect(identical(a, b), isTrue);
+    scan.complete(null);
+    expect(await a, isNull);
+    expect(await b, isNull);
+    expect(await probe.run(inspect), isNull);
+    expect(calls, 1);
+  });
+
+  test('a failed probe is not fresh and can be retried after permission', () async {
+    final probe = FirstLaunchStorageProbe();
+    await expectLater(probe.run(() async => throw StateError('permission unavailable')),
+        throwsStateError);
+    final found = await probe.run(() async => {'detectedPdfs': 'true'},
+        retryFailed: true);
+    expect(found?['detectedPdfs'], 'true');
   });
 
   test('empty freshly initialized tree does NOT count as old user data', () async {

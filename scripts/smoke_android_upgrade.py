@@ -9,7 +9,7 @@ import re
 import time
 from tempfile import TemporaryDirectory
 from benchmark_android_cold_launch import ACTIVITY, PACKAGE, adb, file_sha256
-from smoke_android_fresh_grid import nodes, label, tap, find_grid_tab, recover_launcher
+from smoke_android_fresh_grid import nodes, label, tap, find_grid_tab, recover_launcher, grant_first_launch_storage
 from profile_android_resources import select
 
 FOLDER = "DocsGridUpgradeFixtureFolder"
@@ -107,13 +107,16 @@ def enter_folder_name():
 def click(text,timeout=40,prefix=False):
     tap(wait_node(text,timeout,prefix))
 
-def home_ready():
+def home_ready(*, no_recovery_prompt=False):
     deadline=time.monotonic()+60
     recovered=False
     while time.monotonic()<deadline:
         current=nodes()
         skip_tour=unique_node(current,"Skip tour")
         fresh=unique_node(current,"Start fresh")
+        if no_recovery_prompt and any(unique_node(current, x) is not None
+                for x in ("Welcome Back!", "Restore My Data", "Start fresh", "Open settings")):
+            raise RuntimeError("Unexpected recovery/permission prompt after ordinary upgrade")
         if skip_tour is not None:
             tap(skip_tour)
         elif fresh is not None:
@@ -125,9 +128,9 @@ def home_ready():
         time.sleep(.4)
     raise RuntimeError("Home navigation unavailable")
 
-def launch():
+def launch(*, no_recovery_prompt=False):
     adb("shell","am","start","-W","-n",ACTIVITY)
-    home_ready()
+    home_ready(no_recovery_prompt=no_recovery_prompt)
 
 def publish_fixture(fixture, expected_hash):
     # Share a readable MediaStore item with a display name, as an Android
@@ -348,7 +351,7 @@ def main():
         # Never uninstall or clear application data between these two installs.
         adb("install","-r",str(new),timeout=240)
         grant()
-        launch()
+        launch(no_recovery_prompt=True)
         show_fixture(name)
         if pdf_path()!=path or digest(path)!=expected:
             raise RuntimeError("Upgrade changed the fixture PDF path or bytes")
@@ -394,6 +397,24 @@ def main():
         report["stage"]="native_device_credential"
         test_native_lock(name,path,expected,report)
         report["pdf_sha256"]=expected
+        # Only after all non-destructive in-place upgrade and lock checks.
+        # This is a disposable CI emulator with synthetic fixture data.
+        report["stage"]="clean_reinstall_previous_library"
+        adb("uninstall",PACKAGE,timeout=120)
+        if digest(path)!=expected:
+            raise RuntimeError("Shared DocsGrid fixture did not survive uninstall")
+        adb("install",str(new),timeout=240)
+        adb("shell","appops","set",PACKAGE,"MANAGE_EXTERNAL_STORAGE","deny")
+        adb("shell","am","start","-W","-n",ACTIVITY)
+        grant_first_launch_storage()
+        wait_node("Welcome Back!")
+        wait_node("Restore My Data")
+        # Declining recovery must leave the original bytes untouched.
+        click("Start fresh")
+        home_ready(no_recovery_prompt=True)
+        if digest(path)!=expected:
+            raise RuntimeError("First-launch choice modified previous PDF bytes")
+        report["clean_reinstall_prompt_verified"]=True
         report["status"]="passed"
         report["stage"]="passed"
     except Exception as error:

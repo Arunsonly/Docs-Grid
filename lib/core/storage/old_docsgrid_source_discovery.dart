@@ -3,7 +3,31 @@ import 'dart:convert';
 
 import 'package:path/path.dart' as p;
 
-/// Inspects only the two known DocsGrid-managed Android/media roots.
+/// Coalesce first-launch checks, including a successful empty result.
+/// Permission and I/O failures can be retried but never become an empty result.
+class FirstLaunchStorageProbe {
+  Future<Map<String, String>?>? _result;
+  bool _failed = false;
+
+  Future<Map<String, String>?> run(
+    Future<Map<String, String>?> Function() inspect, {
+    bool retryFailed = false,
+  }) {
+    if (retryFailed && _failed) {
+      _result = null;
+      _failed = false;
+    }
+    return _result ??= Future<Map<String, String>?>.sync(inspect).then(
+      (value) => value,
+      onError: (Object error, StackTrace stack) {
+        _failed = true;
+        Error.throwWithStackTrace(error, stack);
+      },
+    );
+  }
+}
+
+/// Inspects only known DocsGrid-managed shared-storage roots.
 /// It never creates directories, changes the active root, or reads PDF bytes.
 /// The result is a candidate, NOT a verification of snapshot/ZIP integrity.
 class OldDocsGridSourceDiscovery {
@@ -12,10 +36,11 @@ class OldDocsGridSourceDiscovery {
   static Future<Map<String, String>?> findIn(
     Iterable<Directory> possibleRoots, {
     DateTime? currentInstallAtUtc,
+    bool strict = false,
   }) async {
     for (final root in possibleRoots) {
       final result = await inspect(root,
-          currentInstallAtUtc: currentInstallAtUtc);
+          currentInstallAtUtc: currentInstallAtUtc, strict: strict);
       if (result != null) return result;
     }
     return null;
@@ -23,11 +48,24 @@ class OldDocsGridSourceDiscovery {
 
   static Future<Map<String, String>?> inspect(Directory root, {
     DateTime? currentInstallAtUtc,
+    bool strict = false,
   }) async {
     if (!await root.exists()) return null;
     final canonical = Directory(p.join(root.path, 'My Files'));
     final system = Directory(p.join(root.path, 'System'));
-    final newLayout = await canonical.exists() && await system.exists();
+    // A prior installation may have only a backup or only PDF folders.
+    // Inspect canonical and legacy layouts independently; an empty new
+    // hierarchy must never hide an existing legacy library in the same root.
+    if (await canonical.exists() || await system.exists()) {
+      final found = await _inspectLayout(root, true, currentInstallAtUtc, strict);
+      if (found != null) return found;
+    }
+    return _inspectLayout(root, false, currentInstallAtUtc, strict);
+  }
+
+  static Future<Map<String, String>?> _inspectLayout(
+      Directory root, bool newLayout, DateTime? currentInstallAtUtc,
+      bool strict) async {
     final library = Directory(newLayout
         ? p.join(root.path, 'My Files', 'Folders')
         : p.join(root.path, 'Folders'));
@@ -44,10 +82,10 @@ class OldDocsGridSourceDiscovery {
         ? p.join(root.path, 'System', 'Backups')
         : p.join(root.path, 'Backups'));
 
-    final hasMetadata = await _hasCompletedSnapshot(database, currentInstallAtUtc);
-    final hasArchive = await _hasArchivedBackup(backups, currentInstallAtUtc);
-    final hasPdfs = await _containsPdf(documents, currentInstallAtUtc) ||
-        await _containsPdf(library, currentInstallAtUtc);
+    final hasMetadata = await _hasCompletedSnapshot(database, currentInstallAtUtc, strict: strict);
+    final hasArchive = await _hasArchivedBackup(backups, currentInstallAtUtc, strict: strict);
+    final hasPdfs = await _containsPdf(documents, currentInstallAtUtc, strict: strict) ||
+        await _containsPdf(library, currentInstallAtUtc, strict: strict);
     if (!hasMetadata && !hasArchive && !hasPdfs) return null;
 
     return <String, String>{
@@ -71,7 +109,7 @@ class OldDocsGridSourceDiscovery {
           installedAt.toUtc());
 
   static Future<bool> _hasCompletedSnapshot(
-      Directory database, DateTime? installedAt) async {
+      Directory database, DateTime? installedAt, {required bool strict}) async {
     if (!await database.exists()) return false;
     try {
       await for (final entry in database.list(followLinks: false)) {
@@ -101,18 +139,21 @@ class OldDocsGridSourceDiscovery {
                   tables[key] is int && (tables[key] as int) > 0)) {
             return true;
           }
+        } on FileSystemException {
+          if (strict) rethrow;
         } catch (_) {
           // A malformed snapshot cannot trigger a false old-data prompt.
         }
       }
     } on FileSystemException {
+      if (strict) rethrow;
       return false;
     }
     return false;
   }
 
   static Future<bool> _hasArchivedBackup(
-      Directory backupRoot, DateTime? installedAt) async {
+      Directory backupRoot, DateTime? installedAt, {required bool strict}) async {
     if (!await backupRoot.exists()) return false;
     final candidates = <Directory>[
       backupRoot,
@@ -138,6 +179,7 @@ class OldDocsGridSourceDiscovery {
           }
         }
       } on FileSystemException {
+        if (strict) rethrow;
         continue;
       }
     }
@@ -145,7 +187,7 @@ class OldDocsGridSourceDiscovery {
   }
 
   static Future<bool> _containsPdf(
-      Directory directory, DateTime? installedAt) async {
+      Directory directory, DateTime? installedAt, {required bool strict}) async {
     if (!await directory.exists()) return false;
     final pending = <({Directory dir, int depth})>[(dir: directory, depth: 0)];
     var scanned = 0;
@@ -153,20 +195,30 @@ class OldDocsGridSourceDiscovery {
       final current = pending.removeLast();
       try {
         await for (final entity in current.dir.list(followLinks: false)) {
-          if (++scanned > 4000) return false; // A bounded discovery scan.
+          if (++scanned > 4000) {
+            if (strict) throw StateError('Previous PDF discovery limit reached.');
+            return false;
+          }
           if (entity is File &&
               p.extension(entity.path).toLowerCase() == '.pdf' &&
               _predatesInstall(await entity.lastModified(), installedAt)) {
             return true;
           }
-          if (entity is Directory && current.depth < 12 &&
-              !p.basename(entity.path).startsWith('.')) {
-            pending.add((dir: entity, depth: current.depth + 1));
+          if (entity is Directory && !p.basename(entity.path).startsWith('.')) {
+            if (current.depth < 12) {
+              pending.add((dir: entity, depth: current.depth + 1));
+            } else if (strict) {
+              throw StateError('Previous PDF discovery depth limit reached.');
+            }
           }
         }
       } on FileSystemException {
         // A provider failure does not imply an empty tree.
+        if (strict) rethrow;
       }
+    }
+    if (strict && pending.isNotEmpty) {
+      throw StateError('Previous PDF discovery limit reached.');
     }
     return false;
   }

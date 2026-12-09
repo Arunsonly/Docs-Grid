@@ -105,6 +105,45 @@ def verify_home_display_after_grid():
         time.sleep(.4)
     raise RuntimeError("Fresh install did not report core Home readiness")
 
+def grant_first_launch_storage(*, require_missing_parent=False):
+    """Verify the actual first prompt and Android Settings round-trip.
+    Only used on disposable CI emulators; appops simulates the user grant.
+    """
+    deadline = time.monotonic() + 45
+    recovered_launcher = False
+    while time.monotonic() < deadline:
+        current = nodes()
+        if not recovered_launcher and recover_launcher(current):
+            recovered_launcher = True
+            continue
+        labels = [label(n) for n in current]
+        if any(x in labels for x in ("Restore My Data", "Start fresh", "Welcome Back!")):
+            raise RuntimeError("Recovery appeared before storage permission: " + repr(labels))
+        buttons = [n for n in current if label(n) == "Open settings"
+                   and n.get("package") == PACKAGE]
+        if "Allow storage access" in labels and len(buttons) == 1:
+            if require_missing_parent:
+                adb("shell", "test ! -e /sdcard/DocsGrid")
+            tap(buttons[0])
+            break
+        time.sleep(.35)
+    else:
+        raise RuntimeError("First-launch storage permission popup not found: " + repr(labels))
+
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        current = nodes()
+        if any(n.get("package") == "com.android.settings" for n in current):
+            break
+        time.sleep(.35)
+    else:
+        raise RuntimeError("Android all-files access Settings did not open")
+    adb("shell", "appops", "set", PACKAGE, "MANAGE_EXTERNAL_STORAGE", "allow")
+    if "allow" not in adb("shell", "appops", "get", PACKAGE, "MANAGE_EXTERNAL_STORAGE"):
+        raise RuntimeError("Disposable emulator permission grant failed")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", required=True)
@@ -115,7 +154,7 @@ def main():
     if PACKAGE in adb("shell", "pm", "list", "packages"):
         raise RuntimeError("Fresh-install smoke requires a previously uninstalled app")
     adb("install", args.apk, timeout=240)
-    adb("shell", "appops", "set", PACKAGE, "MANAGE_EXTERNAL_STORAGE", "allow")
+    adb("shell", "appops", "set", PACKAGE, "MANAGE_EXTERNAL_STORAGE", "deny")
     adb("logcat", "-c")
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
     # Save evidence on failures too, so a navigation failure is distinguishable
@@ -127,6 +166,10 @@ def main():
               "last_labels": []}
     start = None
     try:
+        report["stage"] = "first_storage_permission"
+        grant_first_launch_storage(require_missing_parent=True)
+        report["first_launch_permission_verified"] = True
+        report["stage"] = "home_navigation"
         deadline = time.monotonic() + 45
         grid = None
         launcher_recoveries = 0
@@ -146,10 +189,8 @@ def main():
                 tap(skip_tour)
                 report["first_launch_tour_skipped"] = True
                 continue
-            fresh = next((n for n in current if label(n) == "Start fresh"), None)
-            if fresh is not None:
-                tap(fresh)
-                continue
+            if any(x in report["last_labels"] for x in ("Start fresh", "Restore My Data", "Welcome Back!")):
+                raise RuntimeError("A genuinely fresh install showed a recovery popup")
             grid = find_grid_tab(current)
             if (grid is not None and home_tab(current) is not None
                     and report["first_launch_tour_skipped"]
@@ -183,6 +224,7 @@ def main():
                     verify_home_display_after_grid()
                     report["home_display_ready"] = True
                 report["empty_grid_visible"] = True
+                report["no_restore_on_fresh_verified"] = True
                 report["grid_screen_seen"] = True
                 report["stage"] = "passed"
                 print(report, flush=True)
