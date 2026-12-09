@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../data/document_repository.dart';
+import '../data/quick_access_repository.dart';
 
 class PdfDetailsDialog {
   static String fullName(String name) => name.toLowerCase().endsWith('.pdf') ? name : '$name.pdf';
@@ -38,9 +39,26 @@ class PdfDetailsDialog {
     return uri.isEmpty || uri.contains('://') ? 'Unavailable' : uri;
   }
 
-  static Future<void> showGrid(BuildContext context, DocumentRecord doc) =>
-    show(context, name: doc.name, uri: doc.storagePath, bytes: doc.sizeBytes,
-      updated: doc.updatedAt, grid: true);
+  // Grid paths describe the logical library hierarchy, never the physical
+  // storage provider. Resolve only this document's active ancestors by ID.
+  static Future<void> showGrid(BuildContext context, DocumentRecord doc,
+      {QuickAccessRepository? folderPaths}) async {
+    var gridPath = 'Grid';
+    final folderId = doc.folderId;
+    if (folderId != null) {
+      try {
+        final folders = await (folderPaths ?? QuickAccessRepository()).folderPath(folderId);
+        gridPath = ['Grid', ...folders.map((folder) => folder.name)].join(' / ');
+      } catch (_) {
+        // A missing or invalid hierarchy must not expose the physical path
+        // or prevent the other PDF details from being displayed.
+        gridPath = 'Unavailable';
+      }
+    }
+    if (!context.mounted) return;
+    await show(context, name: doc.name, uri: doc.storagePath, bytes: doc.sizeBytes,
+      updated: doc.updatedAt, grid: true, gridPath: gridPath);
+  }
 
   static Future<void> showPhone(BuildContext context, Map<String,Object?> row) =>
     show(context, name: row['name'] as String? ?? 'PDF', uri: row['uri'] as String? ?? '',
@@ -49,7 +67,8 @@ class PdfDetailsDialog {
       folder: (row['folderPath'] ?? row['path'])?.toString(), grid: false);
 
   static Future<void> show(BuildContext context, {required String name, required String uri,
-    required int? bytes, required DateTime? updated, String? folder, required bool grid}) async {
+    required int? bytes, required DateTime? updated, String? folder, required bool grid,
+    String? gridPath}) async {
     // Read metadata only. Do not open, copy or scan the PDF.
     if (uri.startsWith('file://') || uri.startsWith('/')) {
       try {
@@ -68,7 +87,7 @@ class PdfDetailsDialog {
           ('Full PDF name', fullName(name)),
           ('File size', sizeLabel(bytes)),
           ('Last updated', dateLabel(updated)),
-          ('Path', location(uri, folder, name)),
+          ('Path', grid ? (gridPath ?? 'Unavailable') : location(uri, folder, name)),
         ]) ...[
           const SizedBox(height:12),
           Text(field.$1, style: Theme.of(ctx).textTheme.labelLarge),
