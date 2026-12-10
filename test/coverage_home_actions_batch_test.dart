@@ -662,7 +662,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     final before = prefs.getStringList(PhoneRecentHistory.storageKey);
     await action(tester, 'Phone policy.pdf', 'Delete');
-    await tap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move')));
+    await tap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move to recycle bin')));
     await waitFor(tester, find.textContaining('Could not safely move PDF to Recycle Bin.'));
     expect(prefs.getStringList(PhoneRecentHistory.storageKey), before);
     expect(await db.query('documents'), isEmpty);

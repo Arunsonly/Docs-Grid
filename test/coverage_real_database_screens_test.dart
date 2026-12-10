@@ -836,7 +836,7 @@ void main() {
     await waitFor(tester, find.byKey(const ValueKey('folder-nav-leaf')));
     await tap(tester, find.widgetWithText(TextButton, 'Navigation parent'));
     await waitFor(tester, find.byKey(const ValueKey('folder-nav-child')));
-    await tap(tester, find.widgetWithText(OutlinedButton, 'Folders'));
+    await tap(tester, find.widgetWithText(TextButton, 'Folders'));
     await waitFor(tester, find.byKey(const ValueKey('folder-nav-parent')));
     expect(await db.query('folders'), before);
     await disposeScreen(tester);

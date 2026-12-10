@@ -1173,11 +1173,11 @@ class _SettingsScreenState extends State<_SettingsScreen> {
         ),
       );
 
-  Widget _settingsCard(List<Widget> children) => Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceContainerLow,
+  Widget _settingsCard(List<Widget> children) => Material(
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(
+          side: BorderSide(
             color: Theme.of(context).dividerColor.withAlpha(89),
           ),
         ),
