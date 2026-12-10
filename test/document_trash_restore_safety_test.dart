@@ -108,7 +108,7 @@ void main() {
   });
 
   // Real repository, SQLite and file bytes; only the OS provider is simulated.
-  for (final scenario in ['verified', 'bad checksum', 'shared original', 'deleted destination']) {
+  for (final scenario in ['verified', 'bad checksum', 'shared original', 'deleted destination', 'storage full']) {
     test('provider move preserves data: $scenario', () async {
       final database = await db();
       addTearDown(database.close);
@@ -141,6 +141,9 @@ void main() {
           case 'copyPdf':
             expect(args['sourceUri'], original.uri.toString());
             expect(args['parentUri'], 'content://fixture/destination');
+            if (scenario == 'storage full') {
+              throw PlatformException(code: 'ENOSPC', message: 'No space left on device');
+            }
             if (scenario == 'bad checksum') {
               await target.writeAsBytes([5, 6, 7, 8]);
             } else {
@@ -161,8 +164,11 @@ void main() {
       final repo = DocumentRepository(database: AppDatabase.forTesting(() async => database));
       final record = (await repo.getById('move'))!;
       final move = repo.moveToFolder(record, 'target', destinationUri: 'content://fixture/destination');
-      if (scenario == 'bad checksum' || scenario == 'deleted destination') {
-        await expectLater(move, throwsStateError);
+      if (scenario == 'bad checksum' || scenario == 'deleted destination' ||
+          scenario == 'storage full') {
+        await expectLater(move, scenario == 'storage full'
+            ? throwsA(isA<PlatformException>())
+            : throwsStateError);
         final preserved = (await repo.getById(record.id))!;
         expect(preserved.storagePath, original.path);
         expect(preserved.folderId, isNull);

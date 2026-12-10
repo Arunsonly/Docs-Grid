@@ -129,6 +129,33 @@ class ReminderNotifications {
   static int stableSnoozeNotificationId(String id) => stableNotificationId('$id:snooze');
   int _snoozeId(String id) => stableSnoozeNotificationId(id);
 
+  /// Read the OS queue independently of the saved database records.
+  /// A pending request does not prove delivery; a missing future request
+  /// means the user should be warned and offered a reconciliation retry.
+  Future<Set<int>> pendingAlertIds() async {
+    await initialize();
+    return (await _plugin.pendingNotificationRequests())
+        .map((request) => request.id).toSet();
+  }
+
+  static bool missingFutureAlert({
+    required String id,
+    required bool enabled,
+    required String status,
+    required DateTime at,
+    required DateTime now,
+    required Set<int> pendingIds,
+    String? recurrence,
+    DateTime? snoozedUntil,
+  }) {
+    if (!enabled || status == 'completed' || status == 'cancelled') return false;
+    final normalExpected = !(recurrence == null && snoozedUntil != null) &&
+        nextScheduledOccurrence(at: at, now: now, recurrence: recurrence) != null;
+    final snoozeExpected = snoozedUntil?.isAfter(now) == true;
+    return (normalExpected && !pendingIds.contains(stableNotificationId(id))) ||
+        (snoozeExpected && !pendingIds.contains(stableSnoozeNotificationId(id)));
+  }
+
   /// Computes the next wall-clock occurrence without changing the stored
   /// original date. This keeps daily/weekly reminders alive after their first
   /// occurrence when the app is reopened or the device timezone changes.

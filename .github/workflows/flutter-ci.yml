@@ -8,7 +8,7 @@ on:
   push:
     branches: [development, main, feature/complete-ten-features, fix/crop-ocr-performance, feature/docsgrid-document-engine-upgrade, feature/docsgrid-completion-pr19, fix/grid-ui-selection-search-import, feature/document-management-major, quality/complete-gate-preparation]
   pull_request:
-    branches: [main]
+    branches: [main, development]
   workflow_dispatch:
   schedule:
     - cron: '30 2 * * 0'
