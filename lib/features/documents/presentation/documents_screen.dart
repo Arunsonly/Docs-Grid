@@ -3175,7 +3175,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const Text('Location'),
             DropdownButtonFormField<String>(
-              value: location,
+              initialValue: location,
               items: [
                 const DropdownMenuItem(value: 'grid', child: Text('Grid')),
                 DropdownMenuItem(value: 'internal', enabled: phoneRoot != null, child: const Text('Internal storage')),
@@ -3199,7 +3199,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               )
             else
               DropdownButtonFormField<String>(
-                value: phoneFolderUri,
+                initialValue: phoneFolderUri,
                 isExpanded: true,
                 items: [
                   if (phoneRoot != null) DropdownMenuItem(value: phoneRoot, child: const Text('Root')),

@@ -227,7 +227,7 @@ class _HomeOrganizationCardState extends State<HomeOrganizationCard> {
             else SizedBox(height: 162, child: ListView.separated(
               key: ValueKey('home-organize-previews-${section.name}-${_group?.id}'),
               scrollDirection: Axis.horizontal, primary: false,
-              itemCount: _rows.length, cacheExtent: 0,
+              itemCount: _rows.length, scrollCacheExtent: const ScrollCacheExtent.pixels(0),
               separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (_, index) {
                 final row = _rows[index];

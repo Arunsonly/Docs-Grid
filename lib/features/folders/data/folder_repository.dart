@@ -136,8 +136,8 @@ class FolderRepository {
       ${previewLimit == null ? '' : 'LIMIT ?'}
       ''',
       <Object?>[
-        if (parentId != null) parentId,
-        if (previewLimit != null) previewLimit,
+        ?parentId,
+        ?previewLimit,
       ],
     );
     return _verifyVisibleFolders(rows.map(Folder.fromMap).toList(growable: false));

@@ -533,7 +533,7 @@ class _SmartCollectionEditorState extends State<_SmartCollectionEditor> {
           decoration:const InputDecoration(labelText:'PDF name contains (optional)')),
         const SizedBox(height: 12),
         DropdownButtonFormField<String>(
-          value: _category, isExpanded: true,
+          initialValue: _category, isExpanded: true,
           decoration: const InputDecoration(labelText: 'Category'),
           items: [
             const DropdownMenuItem(value: '', child: Text('Any category')),

@@ -2551,7 +2551,7 @@ class _FoldersScreenState extends State<FoldersScreen>
                       notificationPredicate: (notification) =>
                           !_isReorderingFolders && notification.depth == 0,
                       child: CustomScrollView(
-                        cacheExtent: 360,
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(360),
                         // Stable folder/view identity, independent of data-load
                         // epochs. PageStorage restores the parent's offset
                         // after the child route or temporary loading UI.

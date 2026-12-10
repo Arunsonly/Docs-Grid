@@ -1,6 +1,7 @@
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/features/documents/data/document_profile_repository.dart';
 import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -44,7 +45,7 @@ void main() {
       expect((await quick.list()).length,24);
       expect((await db.rawQuery('SELECT COUNT(*) AS total FROM documents')).single['total'],10000);
       expect((await db.query('documents',where:'id = ?',whereArgs:['d0'])).single['storage_uri'],'file:///d0.pdf');
-      print('DOCSGRID_MAJOR_SCALE documents=10000 expiry_20_queries_ms=$countMs links=200 pins=24');
+      debugPrintSynchronously('DOCSGRID_MAJOR_SCALE documents=10000 expiry_20_queries_ms=$countMs links=200 pins=24');
     } finally {await db.close();}
   },timeout:const Timeout(Duration(minutes:2)));
 }

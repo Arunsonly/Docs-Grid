@@ -57,9 +57,8 @@ enum BackupRestoreSection {
 /// This service never uploads document contents to a remote server.
 class DocumentToolsService {
   DocumentToolsService({AppDatabase? database,
-    @visibleForTesting Future<Map<String, String>> Function()? snapshotLocations,
-  }) : _database = database ?? AppDatabase.instance,
-       _snapshotLocations = snapshotLocations;
+    @visibleForTesting this._snapshotLocations,
+  }) : _database = database ?? AppDatabase.instance;
 
   final Future<Map<String, String>> Function()? _snapshotLocations;
 
@@ -3595,7 +3594,7 @@ Future<int?> _restoreBackupLocked(
             }
             metadata.remove('docsGridRecoveryStatus');
             await txn.update('documents', {
-              if (linkedUri != null) 'storage_uri': linkedUri,
+              'storage_uri': ?linkedUri,
               if (linkedUri != null) 'relative_path': null,
               'metadata_json': jsonEncode(metadata),
               'updated_at': DateTime.now().toUtc().toIso8601String(),

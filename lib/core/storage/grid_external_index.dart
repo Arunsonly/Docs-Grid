@@ -61,7 +61,7 @@ class GridExternalIndex {
   }
 
   Future<List<Map<String, Object?>>> _at(DatabaseExecutor executor, String path, String? nativeUri) {
-    final locations = <String>{path, if (localPath(path) != null) Uri.file(path).toString(), if (nativeUri != null) nativeUri}.toList();
+    final locations = <String>{path, if (localPath(path) != null) Uri.file(path).toString(), ?nativeUri}.toList();
     // SQLite can otherwise prefer the deleted_at index and walk every
     // active record. Force the exact storage locator index for this lookup.
     return executor.rawQuery(

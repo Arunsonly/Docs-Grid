@@ -221,7 +221,7 @@ class _EditPinsScreen extends StatefulWidget {
 
 class _EditPinsScreenState extends State<_EditPinsScreen> {
   final _repository = QuickAccessRepository();
-  late List<QuickPin> _pins = [...widget.initial];
+  late final List<QuickPin> _pins = [...widget.initial];
   bool _busy = false;
 
   Future<void> _remove(QuickPin pin) async {

@@ -26,7 +26,7 @@ class RecentHorizontalPreview extends StatelessWidget {
         key: const ValueKey('recent-horizontal-strip'),
         scrollDirection: Axis.horizontal,
         primary: false,
-        cacheExtent: 0,
+        scrollCacheExtent: const ScrollCacheExtent.pixels(0),
         itemCount: itemCount,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, index) => SizedBox(

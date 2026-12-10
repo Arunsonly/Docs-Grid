@@ -206,9 +206,8 @@ PdfImportDestination resolvePdfImportDestination({
 class DocumentRepository {
   DocumentRepository({
     AppDatabase? database,
-    Future<List<Map<String, String>>> Function()? phoneRootsForTesting,
-  }) : _database = database ?? AppDatabase.instance,
-       _phoneRootsForTesting = phoneRootsForTesting;
+    this._phoneRootsForTesting,
+  }) : _database = database ?? AppDatabase.instance;
 
   final AppDatabase _database;
   // Native Android root discovery is unavailable on desktop test runners.
@@ -436,7 +435,7 @@ class DocumentRepository {
         '(d.name COLLATE NOCASE = ? AND d.id > ?))',
     ];
     final args = <Object?>[
-      if (folderId != null) folderId,
+      ?folderId,
       if (afterName != null) ...[afterName, afterName, afterId!],
       pageSize + 1,
     ];

@@ -245,7 +245,7 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
       color: color ?? scheme.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: scheme.outlineVariant.withOpacity(0.65)),
+        side: BorderSide(color: scheme.outlineVariant.withAlpha(166)),
       ),
       clipBehavior: Clip.antiAlias,
       child: Padding(padding: padding ?? const EdgeInsets.all(14), child: child),
@@ -266,7 +266,7 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Container(
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: Colors.white.withOpacity(0.13),
+            decoration: BoxDecoration(color: Colors.white.withAlpha(33),
               borderRadius: BorderRadius.circular(14)),
             child: const Icon(Icons.picture_as_pdf_outlined, color: Color(0xFFD9E8FF), size: 32),
           ),
@@ -283,7 +283,7 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
         const SizedBox(height: 14),
         FilledButton.tonalIcon(
           style: FilledButton.styleFrom(
-            backgroundColor: Colors.white.withOpacity(0.14),
+            backgroundColor: Colors.white.withAlpha(36),
             foregroundColor: Colors.white,
             disabledForegroundColor: Colors.white54,
           ),

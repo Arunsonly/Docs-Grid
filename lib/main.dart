@@ -1178,7 +1178,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
           color: Theme.of(context).colorScheme.surfaceContainerLow,
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
-            color: Theme.of(context).dividerColor.withOpacity(0.35),
+            color: Theme.of(context).dividerColor.withAlpha(89),
           ),
         ),
         clipBehavior: Clip.antiAlias,
@@ -1190,7 +1190,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
     final mutedDivider = Divider(
       height: 1,
       indent: 64,
-      color: Theme.of(context).dividerColor.withOpacity(0.35),
+      color: Theme.of(context).dividerColor.withAlpha(89),
     );
 
     return ListView(
