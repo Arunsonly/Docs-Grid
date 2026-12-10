@@ -78,7 +78,9 @@ class _BackupService extends DocumentToolsService {
     if (failRestore) throw StateError('Fixture restore failed');
     if (await confirmPlan?.call({'folders': 1, 'matchedFolders': 1, 'newFolders': 0,
       'documents': 2, 'verifiedPdfs': 1, 'newPdfs': 1, 'needsRelinking': 0,
-      'conflicts': 0}) != true) return null;
+      'conflicts': 0}) != true) {
+      return null;
+    }
     if (await confirm?.call(2) != true) return null;
     return 2;
   }
