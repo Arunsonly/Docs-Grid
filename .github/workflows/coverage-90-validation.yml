@@ -1,0 +1,79 @@
+name: Coverage 90 validation (isolated)
+on:
+  push:
+    branches: [quality/coverage-90-validation-20261210]
+permissions:
+  contents: read
+concurrency:
+  group: coverage90-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  coverage:
+    name: Targeted regressions then full coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Generate platform scaffolding and resolve packages
+        run: |
+          flutter create --no-pub --platforms=android,ios --org com.docsgrid .
+          flutter pub get
+          sudo apt-get install -y libsqlite3-dev
+      - name: Require zero analyzer findings
+        run: flutter analyze --fatal-infos
+      - name: Run targeted regression files
+        run: |
+          flutter test --no-pub --reporter expanded test/coverage_real_database_screens_test.dart test/coverage_backup_screen_workflows_test.dart test/coverage_library_integrity_test.dart test/coverage_storage_contracts_test.dart test/quick_access_reorder_widget_test.dart
+      - name: Run all existing and new tests with actual coverage
+        run: flutter test --no-pub --coverage --reporter expanded
+      - name: Report unchanged coverage metric and file gaps
+        run: |
+          python3 scripts/quality_coverage.py coverage/lcov.info
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from collections import defaultdict
+          from scripts.quality_coverage import coverage
+          source = None
+          files = defaultdict(dict)
+          report = Path('coverage/lcov.info').read_text()
+          for line in report.splitlines():
+              if line.startswith('SF:'):
+                  source = line[3:].strip().replace('\\', '/')
+              elif line == 'end_of_record':
+                  source = None
+              elif line.startswith('DA:') and source and (source.startswith('lib/') or '/lib/' in source):
+                  number, hits = map(int, line[3:].split(',')[:2])
+                  files[source][number] = max(hits, files[source].get(number, 0))
+          gaps = []
+          for path, lines in files.items():
+              missed = sorted(n for n, h in lines.items() if h == 0)
+              gaps.append(dict(path=path, total=len(lines), covered=len(lines)-len(missed), missed=missed))
+          gaps.sort(key=lambda g: len(g['missed']), reverse=True)
+          Path('coverage/file-gaps.json').write_text(json.dumps(gaps, indent=2))
+          hit, total = coverage(report)
+          print(f'Coverage target: {hit}/{total} ({100*hit/total:.2f}%), missing to 90%: {max(0, (9*total+9)//10-hit)}')
+          for g in gaps[:30]:
+              print(f"{g['path']}: {g['covered']}/{g['total']} covered; {len(g['missed'])} missed")
+          PY
+      - name: Upload real coverage evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage90-evidence
+          path: coverage/
+          if-no-files-found: warn
+      - name: Verify 90 percent target without rounding
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from scripts.quality_coverage import coverage
+          hit,total = coverage(Path('coverage/lcov.info').read_text())
+          if 10*hit < 9*total:
+              raise SystemExit(f'90% target not reached: {hit}/{total} ({100*hit/total:.2f}%)')
+          print('90% actual measured application line coverage verified.')
+          PY

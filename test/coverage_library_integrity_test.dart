@@ -33,7 +33,9 @@ void main() {
     messenger.setMockMethodCallHandler(pathChannel, (call) async {
       if (call.method == 'getApplicationDocumentsDirectory' ||
           call.method == 'getApplicationSupportDirectory' ||
-          call.method == 'getTemporaryDirectory') return root.path;
+          call.method == 'getTemporaryDirectory') {
+        return root.path;
+      }
       throw MissingPluginException(call.method);
     });
     final schema = AppDatabase.forTesting(() => throw StateError('unused'));

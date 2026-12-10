@@ -122,7 +122,7 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
 
   Future<void> _refresh() async {
     final next = _repository.list();
-    if (mounted) setState(() => _future = next);
+    if (mounted) setState(() { _future = next; });
     await next;
     await _refreshNotificationPermission();
   }

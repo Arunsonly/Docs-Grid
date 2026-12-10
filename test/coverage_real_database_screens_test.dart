@@ -112,7 +112,8 @@ void main() {
     await tap(tester, find.text('Cancel'));
     expect(await db.query('history'), hasLength(4));
     await tap(tester, find.byTooltip('Clear history'));
-    await tap(tester, find.widgetWithText(FilledButton, 'Clear history'));
+    await tap(tester, find.descendant(of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, 'Clear history')));
     await waitFor(tester, find.text('No activity yet'));
     expect(find.text('No activity yet'), findsOneWidget);
     expect(await db.query('history'), isEmpty);
@@ -232,6 +233,7 @@ void main() {
     }
     await action('Disable');
     expect((await db.query('reminders')).single['enabled'], 0);
+    expect(tester.takeException(), isNull);
     await action('Mark completed');
     expect((await db.query('reminders')).single['status'], 'completed');
     await waitFor(tester, find.textContaining('Completed'));
@@ -307,13 +309,15 @@ void main() {
     await tester.enterText(find.byType(TextField), 'Coverage Beta');
     await tester.pumpAndSettle();
     expect(find.text('Coverage Alpha'), findsNothing);
-    await tap(tester, find.text('Coverage Beta'));
-    await waitFor(tester, find.byIcon(Icons.check_circle_outline));
+    final beta = find.widgetWithText(ListTile, 'Coverage Beta');
+    await tap(tester, beta);
+    await waitFor(tester, find.descendant(of: beta, matching: find.byIcon(Icons.check_circle_outline)));
     expect((await repo.list()).single.id, 'coverage-folder-b');
     await tester.enterText(find.byType(TextField), 'Coverage Alpha');
     await tester.pumpAndSettle();
-    await tap(tester, find.text('Coverage Alpha'));
-    await waitFor(tester, find.byIcon(Icons.check_circle_outline));
+    final alpha = find.widgetWithText(ListTile, 'Coverage Alpha');
+    await tap(tester, alpha);
+    await waitFor(tester, find.descendant(of: alpha, matching: find.byIcon(Icons.check_circle_outline)));
     expect((await repo.list()).map((p) => p.id), ['coverage-folder-b', 'coverage-folder-a']);
     await tester.pageBack();
     await tester.pumpAndSettle();
