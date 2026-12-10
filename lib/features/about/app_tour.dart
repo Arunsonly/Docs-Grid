@@ -126,7 +126,7 @@ class AppTour {
       barrierColor: Colors.transparent,
       barrierLabel: 'App tour',
       transitionDuration: Duration.zero,
-      pageBuilder: (context, _, __) => TourSpotlight(
+      pageBuilder: (context, _, _) => TourSpotlight(
         target: target, step: step, first: first, last: last,
         position: position, total: total,
       ),

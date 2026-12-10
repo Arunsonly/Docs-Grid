@@ -939,7 +939,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
         };
         final route = PageRouteBuilder<void>(transitionDuration: Duration.zero,
           reverseTransitionDuration: Duration.zero,
-          pageBuilder: (ctx, _, __) => Builder(builder: (pageContext) {
+          pageBuilder: (ctx, _, _) => Builder(builder: (pageContext) {
             routeContext = pageContext;
             return screen;
           }));

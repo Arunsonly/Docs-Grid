@@ -58,7 +58,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home:DuplicateFilesScreen(
       index:index,phoneEntries:()=>[],indexReady:()=>ready,indexEpoch:()=>'',
       onOpen:(_) async {},onLocation:(_) async {},onDetails:(_) async {},
-      onTrash:(_,__,___) async => false,
+      onTrash:(_,_,_) async => false,
     )));
     await tester.pump();
     expect(find.text('Motor Copy.pdf'),findsOneWidget);
@@ -169,7 +169,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home:DuplicateFilesScreen(
       index:index,phoneEntries:()=>[],indexReady:()=>false,indexEpoch:()=>'',
       onOpen:(_) async {},onLocation:(_) async {},onDetails:(_) async {},
-      onTrash:(_,__,___) async => throw StateError('Unexpected keeper move'),
+      onTrash:(_,_,_) async => throw StateError('Unexpected keeper move'),
       onTrashAllCopy:(f,d) async { moved.add(f.uri); return true; },
     )));
     await tester.pumpAndSettle();
@@ -207,7 +207,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home:DuplicateFilesScreen(
       index:index,phoneEntries:()=>[],indexReady:()=>false,indexEpoch:()=>'',
       onOpen:(_) async {},onLocation:(_) async {},onDetails:(_) async {},
-      onTrash:(_,__,___) async => false,
+      onTrash:(_,_,_) async => false,
       onTrashAllCopy:(f,d) async { moved++; return true; },
     )));
     await tester.pumpAndSettle();

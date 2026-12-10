@@ -24,7 +24,7 @@ String thumbnailCacheFileName({
 }) {
   final identity = _thumbnailIdentity(documentId, storagePath);
   final revision = sha256.convert(utf8.encode(fingerprint)).toString().substring(0, 32);
-  return '${identity}_${sizeBytes}_${revision}.png';
+  return '${identity}_${sizeBytes}_$revision.png';
 }
 
 // Keep SAF, MediaStore, and shared-storage URIs on the verified Android
@@ -356,7 +356,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
       if (localPdf != null) {
         final actualSize = await localPdf.length();
         final modified = await localPdf.lastModified();
-        localFingerprint = 'file:${actualSize}:${modified.microsecondsSinceEpoch}';
+        localFingerprint = 'file:$actualSize:${modified.microsecondsSinceEpoch}';
         if (actualSize != request.sizeBytes) trustedSha = null;
       }
       final modifiedAt = request.sourceLastModifiedMillis;

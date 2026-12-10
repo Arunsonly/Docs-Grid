@@ -425,7 +425,7 @@ class _FoldersScreenState extends State<FoldersScreen>
         afterId: id,
       ).then<FolderDocumentPage?>(
         (page) => page,
-        onError: (Object _, StackTrace __) => null,
+        onError: (Object _, StackTrace _) => null,
       );
     });
   }
@@ -508,7 +508,7 @@ class _FoldersScreenState extends State<FoldersScreen>
     final token = Object();
     _gridReadToken = token;
     unawaited(Future.wait<Object?>([folderFuture, documentFuture])
-        .then<void>((_) {}, onError: (Object _, StackTrace __) {})
+        .then<void>((_) {}, onError: (Object _, StackTrace _) {})
         .whenComplete(() {
       if (!mounted || !identical(_gridReadToken, token)) return;
       _gridReadToken = null;
