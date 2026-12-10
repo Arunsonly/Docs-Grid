@@ -36,6 +36,7 @@ jobs:
           - coverage_snapshot_selection_batch_test.dart
           - coverage_home_actions_batch_test.dart
           - coverage_archive_validation_batch_test.dart
+          - storage_location_channel_test.dart
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -94,6 +95,16 @@ jobs:
               missed = sorted(n for n, h in lines.items() if h == 0)
               gaps.append(dict(path=path, total=len(lines), covered=len(lines)-len(missed), missed=missed))
           gaps.sort(key=lambda g: len(g['missed']), reverse=True)
+          source_files = sorted(str(path) for path in Path('lib').rglob('*.dart'))
+          measured = sorted({path[path.index('lib/'):] for path in files})
+          unmeasured = sorted(set(source_files) - set(measured))
+          Path('coverage/source-inventory.json').write_text(json.dumps({
+              'source_files': source_files, 'measured': measured,
+              'unmeasured': unmeasured,
+          }, indent=2))
+          print(f'Dart source inventory: {len(source_files)} files; {len(measured)} measured; {len(unmeasured)} absent from LCOV')
+          for path in unmeasured:
+              print(f'Unmeasured Dart source: {path}')
           Path('coverage/file-gaps.json').write_text(json.dumps(gaps, indent=2))
           hit, total = coverage(report)
           print(f'Coverage target: {hit}/{total} ({100*hit/total:.2f}%), missing to 90%: {max(0, (9*total+9)//10-hit)}')
