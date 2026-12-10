@@ -1,0 +1,276 @@
+import 'dart:io';
+
+import 'package:docs_grid/core/database/app_database.dart';
+import 'package:docs_grid/core/database/document_defaults.dart';
+import 'package:docs_grid/features/documents/data/document_repository.dart';
+import 'package:docs_grid/features/documents/presentation/profile_document_picker.dart';
+import 'package:docs_grid/features/documents/presentation/documents_screen.dart';
+import 'package:docs_grid/features/documents/presentation/smart_collections_screen.dart';
+import 'package:docs_grid/features/history/presentation/history_screen.dart';
+import 'package:docs_grid/features/reminders/presentation/reminders_screen.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  late Database db;
+  const stamp = '2026-01-01T00:00:00.000Z';
+  const paths = MethodChannel('plugins.flutter.io/path_provider');
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  setUpAll(() async {
+    sqfliteFfiInit();
+    // The library's supported widget-test factory keeps SQLite calls in the
+    // test isolate; exercise production schema and repositories, not mock SQL.
+    databaseFactory = databaseFactoryFfiNoIsolate;
+    root = await Directory.systemTemp.createTemp('docsgrid_coverage_ui_');
+    messenger.setMockMethodCallHandler(paths, (call) async {
+      if (call.method == 'getApplicationDocumentsDirectory' ||
+          call.method == 'getTemporaryDirectory' ||
+          call.method == 'getApplicationSupportDirectory') {
+        return root.path;
+      }
+      throw MissingPluginException(call.method);
+    });
+    db = await AppDatabase.instance.database;
+  });
+
+  tearDownAll(() async {
+    await db.close();
+    messenger.setMockMethodCallHandler(paths, null);
+    await root.delete(recursive: true);
+  });
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    for (final table in ['history', 'reminders', 'document_tags', 'smart_collections', 'documents']) {
+      await db.delete(table);
+    }
+    await db.delete('settings', where: 'key = ?', whereArgs: [DocumentDefaults.hiddenKey]);
+  });
+
+  Future<void> insertPdf(String id, String name, {bool deleted = false}) async {
+    await db.insert('documents', {'id': id, 'name': name,
+      'storage_uri': '${root.path}/$id.pdf', 'size_bytes': 100,
+      'created_at': stamp, 'updated_at': stamp, 'deleted_at': deleted ? stamp : null});
+  }
+
+  Future<void> open(WidgetTester tester, Widget screen) async {
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MaterialApp(home: screen));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> disposeScreen(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  }
+
+  testWidgets('Activity screen labels real saved actions and clears only history after confirmation', (tester) async {
+    await insertPdf('a', 'Policy');
+    for (final (id, action) in [('1', 'reminder_created'), ('2', 'backup_restored'),
+        ('3', 'moved_to_recycle_bin'), ('4', 'opened')]) {
+      await db.insert('history', {'id': id, 'action': action,
+        'document_id': 'a', 'details_json': '{}', 'created_at': stamp});
+    }
+    await open(tester, const HistoryScreen());
+    expect(find.text('Reminder created'), findsOneWidget);
+    expect(find.text('Backup restored'), findsOneWidget);
+    expect(find.text('Moved to Recycle Bin'), findsOneWidget);
+    expect(find.text('PDF opened'), findsNothing);
+    await tap(tester, find.byTooltip('Clear history'));
+    await tap(tester, find.text('Cancel'));
+    expect(await db.query('history'), hasLength(4));
+    await tap(tester, find.byTooltip('Clear history'));
+    await tap(tester, find.widgetWithText(FilledButton, 'Clear history'));
+    expect(find.text('No activity yet'), findsOneWidget);
+    expect(await db.query('history'), isEmpty);
+    expect((await db.query('documents')).single['id'], 'a');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Profile picker excludes current and recycled IDs and returns exact selected PDF', (tester) async {
+    await insertPdf('current', 'Current policy');
+    await insertPdf('target', 'Target policy');
+    await insertPdf('other', 'Other invoice');
+    await insertPdf('deleted', 'Target deleted', deleted: true);
+    DocumentRecord? picked;
+    await open(tester, Scaffold(body: Builder(builder: (context) => TextButton(
+      onPressed: () async {
+        picked = await ProfileDocumentPicker.show(context, excluded: {'current'});
+      }, child: const Text('Choose'),
+    ))));
+    await tap(tester, find.text('Choose'));
+    expect(find.text('Current policy.pdf'), findsNothing);
+    expect(find.text('Target deleted.pdf'), findsNothing);
+    expect(find.text('Target policy.pdf'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'unmatched');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.text('No matching Grid PDFs'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Target');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.text('Other invoice.pdf'), findsNothing);
+    await tap(tester, find.text('Target policy.pdf'));
+    expect(picked?.id, 'target');
+    expect(await db.query('documents'), hasLength(4));
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Smart collections hide and restore built-in group without deleting tagged PDFs', (tester) async {
+    await insertPdf('important', 'Important policy');
+    await insertPdf('other', 'Other invoice');
+    await db.insert('document_tags', {'document_id': 'important',
+      'tag_id': DocumentDefaults.tagId('Important')});
+    await open(tester, const SmartCollectionsScreen());
+    final important = find.ancestor(of: find.text('Important Documents'), matching: find.byType(ListTile));
+    await tap(tester, find.descendant(of: important, matching: find.byTooltip('Hide collection')));
+    expect(find.text('Important Documents'), findsNothing);
+    await tap(tester, find.byTooltip('Show hidden collections'));
+    expect(find.text('Important Documents'), findsOneWidget);
+    await tap(tester, find.descendant(of: important, matching: find.byTooltip('Show collection')));
+    await tap(tester, find.text('Important Documents'));
+    expect(find.text('Important policy.pdf'), findsOneWidget);
+    expect(find.text('Other invoice.pdf'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect((await db.query('documents')).length, 2);
+    expect((await db.query('document_tags')).single['document_id'], 'important');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Smart collection create, edit and delete affects only virtual collection metadata', (tester) async {
+    await insertPdf('policy', 'Policy');
+    await insertPdf('invoice', 'Invoice');
+    await open(tester, const SmartCollectionsScreen());
+    await tap(tester, find.text('New collection'));
+    await tester.enterText(find.byType(TextField).at(0), 'My policies');
+    await tester.enterText(find.byType(TextField).at(1), 'Policy');
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Save collection'));
+    final list = await db.query('smart_collections');
+    expect(list.single['name'], 'My policies');
+    expect(list.single['query_text'], 'Policy');
+    final title = find.text('My policies');
+    await tester.scrollUntilVisible(title, 160);
+    await tap(tester, title);
+    expect(find.text('Policy.pdf'), findsOneWidget);
+    expect(find.text('Invoice.pdf'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(title, 160);
+    final tile = find.ancestor(of: title, matching: find.byType(ListTile));
+    await tap(tester, find.descendant(of: tile, matching: find.byType(PopupMenuButton<String>)));
+    await tap(tester, find.text('Edit'));
+    await tester.enterText(find.byType(TextField).at(0), 'Renamed collection');
+    await tap(tester, find.text('Save changes'));
+    final renamed = (await db.query('smart_collections')).single;
+    expect(renamed['id'], list.single['id']);
+    expect(renamed['name'], 'Renamed collection');
+    final newTitle = find.text('Renamed collection');
+    await tester.scrollUntilVisible(newTitle, 160);
+    final renamedTile = find.ancestor(of: newTitle, matching: find.byType(ListTile));
+    await tap(tester, find.descendant(of: renamedTile, matching: find.byType(PopupMenuButton<String>)));
+    await tap(tester, find.text('Delete'));
+    await tap(tester, find.text('Cancel'));
+    expect(await db.query('smart_collections'), hasLength(1));
+    await tap(tester, find.descendant(of: renamedTile, matching: find.byType(PopupMenuButton<String>)));
+    await tap(tester, find.text('Delete'));
+    await tap(tester, find.widgetWithText(FilledButton, 'Delete'));
+    expect(await db.query('smart_collections'), isEmpty);
+    expect((await db.query('documents')).map((r) => r['id']).toSet(), {'policy', 'invoice'});
+    expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Reminder screen changes saved state without deleting linked PDF', (tester) async {
+    await insertPdf('policy', 'Policy');
+    final when = DateTime.now().add(const Duration(days: 10)).toUtc().toIso8601String();
+    await db.insert('reminders', {'id': 'r', 'document_id': 'policy', 'title': 'Renew policy',
+      'note': 'Check terms', 'remind_at_utc': when, 'timezone_id': 'UTC',
+      'recurrence_rule': 'weekly', 'enabled': 1, 'status': 'scheduled',
+      'next_fire_at_utc': when, 'created_at': stamp, 'updated_at': stamp});
+    await open(tester, const RemindersScreen());
+    expect(find.text('Renew policy'), findsOneWidget);
+    expect(find.textContaining('Repeats weekly'), findsOneWidget);
+    Future<void> action(String text) async {
+      await tap(tester, find.byType(PopupMenuButton<String>));
+      await tap(tester, find.text(text));
+    }
+    await action('Disable');
+    expect((await db.query('reminders')).single['enabled'], 0);
+    await action('Mark completed');
+    expect((await db.query('reminders')).single['status'], 'completed');
+    expect(find.textContaining('Completed'), findsOneWidget);
+    await action('Delete');
+    await tap(tester, find.text('Cancel'));
+    expect(await db.query('reminders'), hasLength(1));
+    await action('Delete');
+    await tap(tester, find.widgetWithText(FilledButton, 'Delete'));
+    expect(await db.query('reminders'), isEmpty);
+    expect(find.textContaining('No reminders yet'), findsOneWidget);
+    expect((await db.query('documents')).single['id'], 'policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid search and view switch preserve original document identity', (tester) async {
+    await insertPdf('recent', 'Recent policy');
+    await insertPdf('never', 'Never opened');
+    await insertPdf('trashed', 'Deleted policy', deleted: true);
+    await db.update('documents', {'last_opened_at': stamp},
+        where: 'id IN (?, ?)', whereArgs: ['recent', 'trashed']);
+    await open(tester, const Scaffold(body: DocumentsScreen(recentOnly: true)));
+    expect(find.text('Recent policy.pdf'), findsOneWidget);
+    expect(find.text('Never opened.pdf'), findsNothing);
+    expect(find.text('Deleted policy.pdf'), findsNothing);
+    await tap(tester, find.byTooltip('Switch to grid view'));
+    expect(find.byTooltip('Switch to list view'), findsOneWidget);
+    expect(find.byKey(const ValueKey('recent')), findsOneWidget);
+    await tap(tester, find.byTooltip('Switch to list view'));
+    await tester.enterText(find.byKey(const ValueKey('tour-home-search')), 'unmatched');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(find.text('Recent policy.pdf'), findsNothing);
+    await tester.enterText(find.byKey(const ValueKey('tour-home-search')), 'Recent');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('recent')), findsOneWidget);
+    expect((await db.query('documents')).length, 3);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Removing a saved star changes only favorite metadata, not the PDF row', (tester) async {
+    await insertPdf('star', 'Saved policy');
+    await insertPdf('other', 'Other policy');
+    await db.update('documents', {'is_favorite': 1}, where: 'id = ?', whereArgs: ['star']);
+    await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+    expect(find.text('Saved policy.pdf'), findsOneWidget);
+    expect(find.text('Other policy.pdf'), findsNothing);
+    await tap(tester, find.byTooltip('Actions for Saved policy'));
+    await tap(tester, find.text('Remove from Star'));
+    expect(find.text('Saved policy.pdf'), findsNothing);
+    final row = (await db.query('documents', where: 'id = ?', whereArgs: ['star'])).single;
+    expect(row['is_favorite'], 0);
+    expect(row['deleted_at'], isNull);
+    expect(row['storage_uri'], '${root.path}/star.pdf');
+    expect((await db.query('documents')).length, 2);
+    await disposeScreen(tester);
+  });
+
+}
