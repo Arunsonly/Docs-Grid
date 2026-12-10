@@ -300,8 +300,16 @@ void main() {
     await waitFor(tester, find.text('1 selected'));
     await tap(tester, find.text('Move'));
     await waitFor(tester, find.text('Move selected PDFs to'));
-    await tap(tester, find.text('Cancel'));
-    expect((await db.query('documents')).single['folder_id'], isNull);
+    expect(find.byKey(const ValueKey('grid-confirm-destination')), findsOneWidget);
+    // This destination picker is a modal sheet, not a Cancel-button dialog.
+    // Dismiss it via the platform back action without confirming a destination.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Move selected PDFs to'), findsNothing);
+    final row = (await db.query('documents')).single;
+    expect(row['id'], 'policy');
+    expect(row['folder_id'], isNull);
+    expect(File('${root.path}/policy.pdf').readAsStringSync(), '%PDF-1.4 policy');
     await disposeScreen(tester);
   });
 
