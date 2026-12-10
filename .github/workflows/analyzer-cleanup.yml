@@ -16,7 +16,15 @@ jobs:
         with:
           flutter-version: '3.47.9'
           cache: true
+      - name: Prepare dependencies using the existing CI setup
+        run: flutter create --no-pub --platforms=android,ios --org com.docsgrid .
       - run: flutter pub get
+      - name: Capture setup-only tracked changes
+        run: |
+          git diff --name-only > "$RUNNER_TEMP/setup-changes"
+          git diff --binary > "$RUNNER_TEMP/setup.patch"
+          git add -u
+          git diff --cached --stat
       - name: Apply only approved analyzer fixes
         run: |
           set -euo pipefail
@@ -31,7 +39,7 @@ jobs:
       - name: Analyze candidate
         run: flutter analyze --no-fatal-infos
       - name: Test candidate
-        run: flutter test
+        run: flutter test --no-pub
       - uses: actions/upload-artifact@v4
         if: always()
         with:
