@@ -37,6 +37,12 @@ jobs:
           - coverage_home_actions_batch_test.dart
           - coverage_archive_validation_batch_test.dart
           - storage_location_channel_test.dart
+          - coverage_400_snapshot_rows_test.dart
+          - coverage_400_repository_query_test.dart
+          - coverage_400_storage_contract_test.dart
+          - coverage_400_lock_test.dart
+          - coverage_400_phone_index_test.dart
+          - coverage_400_chain_graph_test.dart
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2

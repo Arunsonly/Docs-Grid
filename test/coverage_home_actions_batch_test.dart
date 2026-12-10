@@ -112,7 +112,7 @@ void main() {
   }
 
 
-  Future<void> home(WidgetTester tester, {bool phone = false, bool two = false, bool noPath = false}) async {
+  Future<void> home(WidgetTester tester, {bool phone = false, bool two = false, bool noPath = false, String gridId = 'policy'}) async {
     if (phone) {
       final first = {'uri': 'content://fixture/a', 'name': 'Phone policy.pdf',
         'referenceId': 'phone-a', 'sizeBytes': 100, 'openedAt': stamp,
@@ -135,7 +135,7 @@ void main() {
       await tap(tester, find.descendant(of: recent, matching: find.text('Phone')));
       await waitFor(tester, find.byKey(const ValueKey('phone-recent-content://fixture/a')));
     } else {
-      await waitFor(tester, find.byKey(const ValueKey('recent-policy')));
+      await waitFor(tester, find.byKey(ValueKey('recent-$gridId')));
     }
   }
 
@@ -533,8 +533,12 @@ void main() {
   });
 
   testWidgets('Recent Grid bulk delete confirmation retains archived PDF bytes', (tester) async {
-    await gridPolicy(tester);
-    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
+    // This operation must have a fresh resource identity: preceding widget
+    // cases can still be releasing OS locks for their own fixture PDF.
+    await insertPdf('bulk-policy', 'Policy');
+    File('${root.path}/bulk-policy.pdf').writeAsStringSync('%PDF-1.4 bulk policy');
+    await home(tester, gridId: 'bulk-policy');
+    await tester.longPress(find.byKey(const ValueKey('recent-bulk-policy')));
     await tester.pumpAndSettle();
     await waitFor(tester, find.text('1 selected'));
     await tap(tester, find.text('Delete'));
@@ -553,12 +557,12 @@ void main() {
     final journal = await db.query('file_operation_journal',
         where: 'kind = ?', whereArgs: ['bulk-trash-pdfs']);
     expect(failure, findsNothing, reason: 'Bulk trash error; journal: $journal');
-    expect(row['id'], 'policy');
+    expect(row['id'], 'bulk-policy');
     expect(row['deleted_at'], isNotNull, reason: 'Bulk trash did not commit: $journal');
     expect(journal, isNotEmpty);
     expect(journal.last['state'], 'completed');
     expect(homeCard, findsOneWidget, reason: 'Bulk trash committed but selection route stayed open');
-    expect(File(row['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
+    expect(File(row['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 bulk policy');
     await disposeScreen(tester);
   });
 
