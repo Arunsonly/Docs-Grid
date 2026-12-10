@@ -13,6 +13,11 @@ class PhoneRecentHistory {
   static const storageKey = 'docsgrid_phone_recent_v1';
   static const observedFilesKey = 'docsgrid_phone_scanned_pdf_uris_v1';
   static Future<void> _operationsTail = Future<void>.value();
+  static final _openedChanges = StreamController<void>.broadcast();
+
+  /// Published only after a confirmed open is durably recorded. Home and
+  /// Phone Storage may be distinct mounted tabs.
+  static Stream<void> get openedChanges => _openedChanges.stream;
 
   // MediaStore notifications, Open, Move and Clear can arrive simultaneously.
   // Serialize preference read/modify/write to avoid undoing a recent action.
@@ -211,6 +216,7 @@ class PhoneRecentHistory {
         storageKey, [jsonEncode(active), ...kept].take(20).toList())) {
       throw StateError('Could not save the opened Phone PDF.');
     }
+    _openedChanges.add(null);
   });
 
   /// A rename changes the locator, not the logical user's Added/Opened time.

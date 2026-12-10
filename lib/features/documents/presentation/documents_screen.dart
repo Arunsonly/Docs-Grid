@@ -108,6 +108,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   bool _phoneMediaStoreReady = false;
   final PhoneRefreshQueue _phoneChangeQueue = PhoneRefreshQueue();
   StreamSubscription<void>? _libraryChangesSubscription;
+  StreamSubscription<void>? _phoneRecentOpenedSubscription;
   Timer? _libraryRefreshDebounce;
   bool _libraryRefreshPendingWhileHidden = false;
   bool _phoneRefreshPendingWhileHidden = false;
@@ -193,6 +194,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       _loadViewPreference();
       _loadTrashSummary();
       _loadRecentDocuments();
+      _phoneRecentOpenedSubscription = PhoneRecentHistory.openedChanges.listen((_) {
+        if (mounted) unawaited(_loadPhoneRecent());
+      });
       _libraryChangesSubscription = PortableSnapshotEvents.libraryChanges.listen((_) {
         _scheduleLibraryRefresh();
       });
@@ -215,6 +219,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   void didUpdateWidget(covariant DocumentsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_isStartupHome) StartupTimeline.setHomeVisible(widget.active);
+    if (!oldWidget.active && widget.active && !widget.phoneOnly) {
+      unawaited(_loadPhoneRecent());
+    }
     if (!oldWidget.active && widget.active &&
         _phoneRefreshPendingWhileHidden) {
       _phoneRefreshPendingWhileHidden = false;
@@ -567,6 +574,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     WidgetsBinding.instance.removeObserver(this);
     _storageChangesSubscription?.cancel();
     _libraryChangesSubscription?.cancel();
+    _phoneRecentOpenedSubscription?.cancel();
     _libraryRefreshDebounce?.cancel();
     _phoneRefreshDebounce?.cancel();
     _loadGeneration++;
@@ -1963,10 +1971,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       await PhoneRecentHistory.recordOpened(
         uri, name, sizeBytes: bytes, folderPath: folderPath,
       );
-      if (mounted && !widget.phoneOnly) {
-        // Do not wait for the Grid boundary provider, Grid queries or a scan.
-        await _loadPhoneRecent();
-      }
+      // The durable write publishes openedChanges to the mounted Home tab.
+      // No Grid query or full Phone scan is needed to show this shortcut.
     } catch (_) {
       // Failure to save optional recent metadata must not affect PDF opening.
     }
