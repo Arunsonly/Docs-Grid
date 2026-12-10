@@ -696,4 +696,53 @@ void main() {
     await disposeScreen(tester);
   });
 
+
+  testWidgets('Clear Recent removes activity but preserves the actual Grid PDF', (tester) async {
+    await gridPolicy(tester);
+    await db.update('documents', {'last_opened_at': stamp});
+    await tap(tester, find.byTooltip('Recent options'));
+    await tap(tester, find.text('Clear Recent'));
+    await waitFor(tester, find.text('No recent Grid PDFs'));
+    final row = (await db.query('documents')).single;
+    expect(row['id'], 'policy');
+    expect(row['last_opened_at'], isNull);
+    expect(row['deleted_at'], isNull);
+    expect(File(row['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent menu switches to starred Grid and returns without modifying documents', (tester) async {
+    await gridPolicy(tester);
+    final before = await db.query('documents');
+    await tap(tester, find.byTooltip('Recent options'));
+    await tap(tester, find.text('Starred'));
+    await waitFor(tester, find.text('No starred Grid PDFs'));
+    await tap(tester, find.byTooltip('Starred options'));
+    await tap(tester, find.text('Refresh Starred'));
+    await waitFor(tester, find.text('No starred Grid PDFs'));
+    await tap(tester, find.byTooltip('Starred options'));
+    await tap(tester, find.text('Recent'));
+    await waitFor(tester, find.byKey(const ValueKey('recent-policy')));
+    expect(await db.query('documents'), before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent confirmed Grid move with inaccessible source keeps original shortcut', (tester) async {
+    final calls = <String>[];
+    mockNative((call) async {
+      calls.add(call.method);
+      throw PlatformException(code: 'DENIED');
+    });
+    await home(tester, phone: true);
+    final prefs = await SharedPreferences.getInstance();
+    final before = prefs.getStringList(PhoneRecentHistory.storageKey);
+    await action(tester, 'Phone policy.pdf', 'Move to Grid');
+    await waitFor(tester, find.text('Move PDF to Grid'));
+    await tap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.widgetWithText(FilledButton, 'Move')));
+    await waitFor(tester, find.byKey(const ValueKey('phone-recent-content://fixture/a')));
+    expect(await db.query('documents'), isEmpty);
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), before);
+    expect(calls, isNot(contains('deletePdf')));
+    await disposeScreen(tester);
+  });
 }
