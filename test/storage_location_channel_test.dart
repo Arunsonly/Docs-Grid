@@ -785,4 +785,81 @@ void main() {
     );
   });
 
+
+
+  test('Phone storage refuses malformed capacity response instead of inventing free space', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'getStorageUsage');
+      return {'usedBytes': 500, 'totalBytes': 1000};
+    });
+    await expectLater(StorageLocationService.instance.phoneStorageUsage(), throwsStateError);
+  });
+
+  test('MediaStore index refuses a malformed entries payload', () {
+    expect(() => StorageLocationService.normalizePhonePdfIndexResponse({
+      'complete': true, 'entries': 'invalid',
+    }), throwsStateError);
+  });
+
+  test('MediaStore incomplete scan does not become a complete empty inventory', () {
+    final response = StorageLocationService.normalizePhonePdfIndexResponse({
+      'complete': false, 'entries': [false, {'uri': 'content://pdf/a', 'name': 'A.pdf'}],
+      'volumes': 'unavailable',
+    });
+    expect(response['complete'], isFalse);
+    expect(response['volumes'], isEmpty);
+    expect((response['entries'] as List).single['uri'], 'content://pdf/a');
+  });
+
+  test('PDF storage copy refuses to claim success if no destination is returned', () async {
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      expect(call.arguments, {
+        'sourceUri': 'content://source/policy',
+        'parentUri': 'content://folder/destination',
+        'name': 'Policy.pdf',
+      });
+      return null;
+    });
+    await expectLater(StorageLocationService.instance.copyPdf(
+      sourceUri: 'content://source/policy',
+      parentUri: 'content://folder/destination',
+      name: 'Policy.pdf',
+    ), throwsStateError);
+    expect(calls, ['copyPdf']);
+  });
+
+  test('Grid cached boundary prevents a managed root from leaking into Phone results', () async {
+    SharedPreferences.setMockInitialValues({
+      'docsgrid_portable_locations_v1': '{"rootUri":"file:///storage/emulated/0/Android/media/com.docsgrid.mobile"}',
+    });
+    addTearDown(() => SharedPreferences.setMockInitialValues({}));
+    final boundary = await StorageLocationService.instance.gridStorageBoundary();
+    final entries = boundary.filterEntries([
+      {'uri': 'file:///storage/emulated/0/Android/media/com.docsgrid.mobile/My%20Files/Unfiled/Policy.pdf'},
+      {'uri': 'file:///storage/emulated/0/Download/Independent.pdf'},
+    ]);
+    expect(entries.map((row) => row['uri']), ['file:///storage/emulated/0/Download/Independent.pdf']);
+  });
+
+  test('Phone folder traversal fails closed on a depth overflow instead of returning a truncated library', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'listDirectory');
+      return [{'name': 'Nested', 'uri': 'content://nested', 'isDirectory': true}];
+    });
+    await expectLater(StorageLocationService.instance.listStorageTreeRecursively(
+      'content://root', maxDepth: 0,
+    ), throwsStateError);
+  });
+
+  test('Phone folder traversal fails closed if entry limit is exceeded', () async {
+    messenger.setMockMethodCallHandler(channel, (_) async => [
+      {'name': 'A.pdf', 'uri': 'content://a', 'isDirectory': false},
+      {'name': 'B.pdf', 'uri': 'content://b', 'isDirectory': false},
+    ]);
+    await expectLater(StorageLocationService.instance.listStorageTreeRecursively(
+      'content://root', maxEntries: 1,
+    ), throwsStateError);
+  });
 }
