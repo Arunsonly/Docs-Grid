@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import '../data/reminder_repository.dart';
@@ -15,6 +16,8 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
   late Future<List<ReminderRecord>> _future;
   bool? _notificationsEnabled;
   bool? _soundEnabled;
+  bool _preciseEnabled = false;
+  bool _changingPrecision = false;
   Set<int>? _pendingAlertIds;
   int _notificationCheckGeneration = 0;
 
@@ -44,8 +47,12 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
     try {
       final enabled = await ReminderNotifications.instance.areNotificationsEnabled();
       final sound = await ReminderNotifications.instance.isReminderSoundEnabled();
+      var precise = false;
+      if (Platform.isAndroid) {
+        try { precise = await ReminderNotifications.instance.preciseRemindersEnabled(); } catch (_) {}
+      }
       if (mounted && generation == _notificationCheckGeneration) {
-        setState(() { _notificationsEnabled = enabled; _soundEnabled = sound; });
+        setState(() { _notificationsEnabled = enabled; _soundEnabled = sound; _preciseEnabled = precise; });
       }
     } catch (_) {
       if (mounted && generation == _notificationCheckGeneration) {
@@ -71,6 +78,29 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
       at: item.remindAt, now: DateTime.now(), pendingIds: pending,
       recurrence: item.recurrenceRule, snoozedUntil: item.snoozedUntil,
     );
+  }
+
+  Future<void> _changePrecision() async {
+    if (_changingPrecision) return;
+    setState(() => _changingPrecision = true);
+    try {
+      if (_preciseEnabled) {
+        await ReminderNotifications.instance.disablePreciseReminders();
+      } else if (!await ReminderNotifications.instance.enablePreciseReminders()) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Precise alarms were not enabled. Standard reminders remain available.')));
+        return;
+      }
+      await _repository.rescheduleEnabled();
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Could not change reminder timing. Your reminders remain saved.')));
+    } finally {
+      if (mounted) {
+        await _refreshNotificationPermission();
+        if (mounted) setState(() => _changingPrecision = false);
+      }
+    }
   }
 
   Future<void> _retryAlerts() async {
@@ -190,6 +220,15 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
               icon: const Icon(Icons.notifications_active_outlined),
               label: const Text('Allow notifications'),
             )),
+            if (Platform.isAndroid) ...[
+              Text(_preciseEnabled
+                  ? 'Precise reminder timing enabled. Device restrictions can still affect delivery.'
+                  : 'Standard reminders may arrive late. Precise timing requires optional Android alarm access.'),
+              Align(alignment: Alignment.centerRight, child: TextButton(
+                onPressed: _changingPrecision ? null : _changePrecision,
+                child: Text(_preciseEnabled ? 'Use standard timing' : 'Enable precise reminders'),
+              )),
+            ],
           ]),
         ),
       ),

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
@@ -76,6 +77,52 @@ class ReminderNotifications {
     final launchDetails = await _plugin.getNotificationAppLaunchDetails();
     if (launchDetails?.didNotificationLaunchApp == true) {
       _dispatchDocumentTap(launchDetails?.notificationResponse?.payload);
+    }
+  }
+
+  static const precisePreferenceKey = 'docsgrid_precise_reminders_v1';
+
+  /// Exact timing is optional; only the user can opt in from Reminders.
+  Future<bool> preciseRemindersEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(precisePreferenceKey) != true) return false;
+    final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    return await android?.canScheduleExactNotifications() == true;
+  }
+
+  Future<bool> enablePreciseReminders() async {
+    await initialize();
+    final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    if (android == null) return false;
+    final granted = await android.canScheduleExactNotifications() == true ||
+        await android.requestExactAlarmsPermission() == true;
+    if (!granted) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.setBool(precisePreferenceKey, true);
+  }
+
+  Future<void> disablePreciseReminders() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setBool(precisePreferenceKey, false)) {
+      throw StateError('Could not save reminder timing preference.');
+    }
+  }
+
+  static AndroidScheduleMode scheduleModeFor(bool precise) => precise
+      ? AndroidScheduleMode.exactAllowWhileIdle
+      : AndroidScheduleMode.inexactAllowWhileIdle;
+
+  Future<void> _withScheduleMode(
+      Future<void> Function(AndroidScheduleMode mode) schedule) async {
+    var precise = false;
+    try { precise = await preciseRemindersEnabled(); } catch (_) {}
+    try {
+      await schedule(scheduleModeFor(precise));
+    } on PlatformException catch (_) {
+      // Access can be revoked between checking and scheduling. Fall back
+      // only when the OS no longer permits precise timing.
+      if (!precise || await preciseRemindersEnabled()) rethrow;
+      await schedule(scheduleModeFor(false));
     }
   }
 
@@ -297,7 +344,7 @@ class ReminderNotifications {
             : recurrence == 'monthly'
                 ? DateTimeComponents.dayOfMonthAndTime
                 : null;
-    await _plugin.zonedSchedule(
+    await _withScheduleMode((mode) => _plugin.zonedSchedule(
       _id(id),
       title,
       body,
@@ -320,12 +367,10 @@ class ReminderNotifications {
           presentSound: true,
         ),
       ),
-      // Document reminders do not need minute-level precision. Inexact scheduling
-      // avoids the restricted exact-alarm special access and its settings prompt.
-      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      androidScheduleMode: mode,
       matchDateTimeComponents: match,
       payload: documentId,
-    );
+    ));
   }
 
   Future<void> scheduleSnooze({
@@ -340,7 +385,7 @@ class ReminderNotifications {
       await _plugin.cancel(_snoozeId(id));
       return;
     }
-    await _plugin.zonedSchedule(
+    await _withScheduleMode((mode) => _plugin.zonedSchedule(
       _snoozeId(id),
       title,
       body,
@@ -361,9 +406,9 @@ class ReminderNotifications {
           presentSound: true,
         ),
       ),
-      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      androidScheduleMode: mode,
       payload: documentId,
-    );
+    ));
   }
 
   Future<void> cancel(String id) async {

@@ -244,7 +244,7 @@ def main():
             report["tour_diagnostics"] = [line for line in logs.splitlines() if "DOCSGRID_TOUR" in line][-20:]
             print("Tour diagnostics:", report["tour_diagnostics"], flush=True)
             report["startup_diagnostics"] = [line for line in logs.splitlines()
-                if "DOCSGRID_STARTUP" in line or "Unhandled Exception" in line][-80:]
+                if "DOCSGRID_STARTUP" in line or "DOCSGRID_ONBOARDING" in line or "Unhandled Exception" in line][-80:]
             print("Startup diagnostics:", report["startup_diagnostics"], flush=True)
             report["android_runtime"] = adb("logcat", "-d", "-v", "brief",
                 "AndroidRuntime:E", "*:S")[-12000:]
