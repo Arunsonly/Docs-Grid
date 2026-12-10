@@ -2689,15 +2689,24 @@ class DocumentRepository {
       whereArgs: [document.id],
     );
 
-    await lease.phase('deleting-pdf-bytes');
-    // Keep the database record until the physical delete succeeds. The
-    // Recycle Bin remains the recovery point if storage access is unavailable.
-    if (currentStoragePath.startsWith('content://') ||
-        currentStoragePath.startsWith('file://')) {
-      await StorageLocationService.instance.deletePdf(currentStoragePath);
-    } else {
-      final file = File(currentStoragePath);
-      if (await file.exists()) await file.delete();
+    // Another logical record, active or recycled, may own the same bytes.
+    // Match the stored locator just as the verified Move path does. Removing
+    // this recycle entry must not destroy another document's physical PDF.
+    final otherReferences = await db.query(
+      'documents', columns: ['id'],
+      where: 'id != ? AND storage_uri = ?',
+      whereArgs: [document.id, currentStoragePath], limit: 1,
+    );
+    if (otherReferences.isEmpty) {
+      await lease.phase('deleting-pdf-bytes');
+      // Keep the record until physical deletion succeeds.
+      if (currentStoragePath.startsWith('content://') ||
+          currentStoragePath.startsWith('file://')) {
+        await StorageLocationService.instance.deletePdf(currentStoragePath);
+      } else {
+        final file = File(currentStoragePath);
+        if (await file.exists()) await file.delete();
+      }
     }
 
     await lease.phase('deleting-pdf-record');

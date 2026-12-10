@@ -118,6 +118,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   List<Map<String, Object?>> _phoneRecent = [];
   List<DocumentRecord> _gridRecent = [];
   int _recentLoadGeneration = 0;
+  int _phoneRecentLoadGeneration = 0;
   bool _showStarredRecent = false;
   List<DocumentRecord> _starredRecent = [];
   List<Map<String, Object?>> _phoneStarred = [];
@@ -1316,6 +1317,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     // can appear in Recent, without deleting the PDFs themselves.
     final cutoff = DateTime.now().toUtc();
     ++_recentLoadGeneration; // An older async read must not refill Recent.
+    ++_phoneRecentLoadGeneration;
     try {
       await PhoneRecentHistory.clearRecent();
       await _repository.clearOpenedHistory();
@@ -1895,33 +1897,16 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       // not stored documents. Reopening or adding a PDF makes it recent again.
       final boundary =
           await StorageLocationService.instance.gridStorageBoundary();
+      if (!mounted || generation != _recentLoadGeneration) return;
       _gridBoundary = boundary;
+      // Phone Recent is preference-backed; publish independently of Grid SQL.
+      unawaited(_loadPhoneRecent());
       final since = await GridRecentHistory.lastClearedAt();
       final recentDocuments =
           await _repository.recentActivity(limit: 20, since: since);
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getStringList('docsgrid_phone_recent_v1') ?? const <String>[];
-      final phone = <Map<String, Object?>>[];
-      for (final item in saved) {
-        try {
-          final decoded = jsonDecode(item);
-          if (decoded is Map && decoded['uri'] is String && decoded['name'] is String) {
-            phone.add(Map<String, Object?>.from(decoded));
-          }
-        } catch (_) {
-          // Skip malformed optional recent metadata without affecting PDFs.
-        }
-      }
-      final unlinkedRecent = (await PhonePortableState.pending())
-          .where((item) => item['wasRecent'] == true)
-          .toList(growable: false);
-      final visiblePhone = boundary.filterEntries(
-          [...unlinkedRecent, ...phone]);
       if (!mounted || generation != _recentLoadGeneration) return;
       setState(() {
         _gridRecent = recentDocuments;
-        _phoneRecent =
-            visiblePhone.take(20).toList(growable: false);
         _liveGridRecentLoaded = true;
         _cachedGridRecentNames = const [];
       });
@@ -1938,6 +1923,34 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
+  Future<void> _loadPhoneRecent() async {
+    final generation = ++_phoneRecentLoadGeneration;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList('docsgrid_phone_recent_v1') ?? const <String>[];
+      final phone = <Map<String, Object?>>[];
+      for (final item in saved) {
+        try {
+          final decoded = jsonDecode(item);
+          if (decoded is Map && decoded['uri'] is String && decoded['name'] is String) {
+            phone.add(Map<String, Object?>.from(decoded));
+          }
+        } catch (_) {
+          // Skip malformed optional recent metadata without affecting PDFs.
+        }
+      }
+      final unlinkedRecent = (await PhonePortableState.pending())
+          .where((item) => item['wasRecent'] == true)
+          .toList(growable: false);
+      final visiblePhone = _gridBoundary.filterEntries(
+          [...unlinkedRecent, ...phone]);
+      if (!mounted || generation != _phoneRecentLoadGeneration) return;
+      setState(() => _phoneRecent = visiblePhone.take(20).toList(growable: false));
+    } catch (_) {
+      // Preserve the last successful Phone Recent list on metadata failure.
+    }
+  }
+
   Future<void> _recordPhoneRecent(String uri, String name) async {
     try {
       final matchingEntries =
@@ -1951,7 +1964,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         uri, name, sizeBytes: bytes, folderPath: folderPath,
       );
       if (mounted && !widget.phoneOnly) {
-        await _loadRecentDocuments();
+        // Do not wait for the Grid boundary provider, Grid queries or a scan.
+        await _loadPhoneRecent();
       }
     } catch (_) {
       // Failure to save optional recent metadata must not affect PDF opening.

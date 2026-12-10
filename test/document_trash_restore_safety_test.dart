@@ -55,6 +55,34 @@ void main() {
         where: "state != 'completed'"), isEmpty);
   });
 
+  for (final otherActive in [true, false]) {
+    test('permanent delete retains shared physical PDF (active: $otherActive)', () async {
+      final database = await db();
+      addTearDown(database.close);
+      final dir = await Directory.systemTemp.createTemp('docsgrid_shared_trash_');
+      addTearDown(() async { if (await dir.exists()) await dir.delete(recursive: true); });
+      final file = File('${dir.path}/shared.pdf');
+      const bytes = [1, 2, 3, 4];
+      await file.writeAsBytes(bytes);
+      final checksum = sha256.convert(bytes).toString();
+      await addTrash(database, 'remove', file.path, checksum);
+      await addTrash(database, 'retain', file.path, checksum);
+      if (otherActive) {
+        await database.update('documents', {'deleted_at': null},
+            where: 'id = ?', whereArgs: ['retain']);
+      }
+      final repo = DocumentRepository(database: AppDatabase.forTesting(() async => database));
+      await repo.permanentlyDelete((await repo.listTrash()).firstWhere((row) => row.id == 'remove'));
+      expect(await file.readAsBytes(), bytes);
+      expect(await database.query('documents', where: 'id = ?', whereArgs: ['remove']), isEmpty);
+      expect(await database.query('documents', where: 'id = ?', whereArgs: ['retain']), hasLength(1));
+      if (!otherActive) {
+        await repo.permanentlyDelete((await repo.listTrash()).single);
+        expect(await file.exists(), isFalse);
+      }
+    });
+  }
+
   test('rename preserves bytes, identity and saved hash', () async {
     final database = await db();
     addTearDown(database.close);
