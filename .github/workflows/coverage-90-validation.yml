@@ -5,72 +5,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: coverage90-${{ github.ref }}-${{ github.sha }}
-  cancel-in-progress: false
+  group: coverage90-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  analyzer:
-    name: Test and application static analysis
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.47.9'
-          cache: true
-      - name: Generate platform scaffolding and resolve packages
-        run: |
-          flutter create --no-pub --platforms=android,ios --org com.docsgrid .
-          flutter pub get
-          sudo apt-get install -y libsqlite3-dev
-      - name: Require zero analyzer findings
-        run: flutter analyze --fatal-infos
-  targeted:
-    name: Fixture and behavior - ${{ matrix.file }}
-    needs: analyzer
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        file:
-          - coverage_real_database_screens_test.dart
-          - coverage_backup_screen_workflows_test.dart
-          - coverage_library_integrity_test.dart
-          - coverage_storage_contracts_test.dart
-          - quick_access_reorder_widget_test.dart
-          - coverage_backup_provider_test.dart
-          - document_thumbnail_cache_test.dart
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.47.9'
-          cache: true
-      - name: Generate platform scaffolding and resolve packages
-        run: |
-          flutter create --no-pub --platforms=android,ios --org com.docsgrid .
-          flutter pub get
-          sudo apt-get install -y libsqlite3-dev
-      - name: Independently validate the test file
-        timeout-minutes: 3
-        env:
-          TEST_FILE: ${{ matrix.file }}
-        run: |
-          set -o pipefail
-          mkdir -p test-evidence
-          flutter test --no-pub --reporter expanded "test/$TEST_FILE" 2>&1 | tee "test-evidence/$TEST_FILE.log"
-      - name: Upload independent test result
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: targeted-${{ matrix.file }}
-          path: test-evidence/
-          if-no-files-found: warn
   coverage:
     name: Full regression and unchanged 90 percent coverage gate
-    needs: [analyzer, targeted]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -84,6 +23,8 @@ jobs:
           flutter create --no-pub --platforms=android,ios --org com.docsgrid .
           flutter pub get
           sudo apt-get install -y libsqlite3-dev
+      - name: Require zero analyzer findings
+        run: flutter analyze --fatal-infos
       - name: Run all existing and new tests with actual coverage
         run: flutter test --no-pub --coverage --reporter expanded
       - name: Report unchanged coverage metric and file gaps
