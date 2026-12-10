@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'backup_chain_test.dart' as chain_fixture;
 import 'dart:convert';
 import 'package:archive/archive.dart';
 
@@ -317,5 +318,88 @@ void main() {
     expect(await db.query('documents'), before);
     expect(await original.exists(), isTrue);
     expect(await File(before.single['storage_uri'] as String).exists(), isTrue);
+  });
+
+
+  test('External series picker rejects an unauthorized path before reading any file', () async {
+    install();
+    await expectLater(service().stageSelectedBackupChain('/untrusted/path'), throwsArgumentError);
+    expect(readUris, isEmpty);
+    expect(copiedUris, isEmpty);
+  });
+
+  test('External series picker rejects incremental-only folder before staging', () async {
+    install();
+    dirs[provider] = [await archiveEntry(provider, 'I001.zip')];
+    await expectLater(service().stageSelectedBackupChain(provider), throwsStateError);
+    expect(copiedUris, isEmpty);
+    expect(await sourceFiles['$provider/I001.zip']!.exists(), isTrue);
+  });
+
+  test('External series picker rejects two Full roots without choosing one', () async {
+    install();
+    dirs[provider] = [await archiveEntry(provider, 'A001.zip'), await archiveEntry(provider, 'A002.zip')];
+    await expectLater(service().stageSelectedBackupChain(provider), throwsStateError);
+    expect(copiedUris, isEmpty);
+    expect(sourceFiles, hasLength(2));
+  });
+
+  test('External series picker refuses unknown folder and removes private staging only', () async {
+    install();
+    dirs[provider] = [await archiveEntry(provider, 'A001.zip'), directory('Unexpected', '$provider/unexpected')];
+    await expectLater(service().stageSelectedBackupChain(provider), throwsStateError);
+    expect(await sourceFiles['$provider/A001.zip']!.readAsString(), 'source A001.zip');
+    expect(root.listSync().whereType<Directory>().where((d) => d.path.contains('docsgrid_external_chain_')), isEmpty);
+  });
+
+  test('External series picker refuses unrelated file and preserves both originals', () async {
+    install();
+    dirs[provider] = [await archiveEntry(provider, 'A001.zip'), await archiveEntry(provider, 'unrelated.zip')];
+    await expectLater(service().stageSelectedBackupChain(provider), throwsStateError);
+    expect(copiedUris, ['$provider/A001.zip']);
+    expect(await sourceFiles['$provider/unrelated.zip']!.readAsString(), 'source unrelated.zip');
+    expect(root.listSync().whereType<Directory>().where((d) => d.path.contains('docsgrid_external_chain_')), isEmpty);
+  });
+
+  test('External series picker cleans partial copy after provider denies next member', () async {
+    install();
+    dirs[provider] = [await archiveEntry(provider, 'A001.zip'), await archiveEntry(provider, 'I001.zip')];
+    denied.add('$provider/I001.zip');
+    await expectLater(service().stageSelectedBackupChain(provider), throwsStateError);
+    expect(copiedUris, ['$provider/A001.zip', '$provider/I001.zip']);
+    expect(await sourceFiles['$provider/A001.zip']!.exists(), isTrue);
+    expect(await sourceFiles['$provider/I001.zip']!.exists(), isTrue);
+    expect(root.listSync().whereType<Directory>().where((d) => d.path.contains('docsgrid_external_chain_')), isEmpty);
+  });
+
+  test('External series picker stages verified Full and Incremental and retains provider originals', () async {
+    install();
+    final local = Directory('${root.path}/provider_series');
+    final full = await chain_fixture.makeArchive(local, 'A001', 'A001',
+        parent: null, documents: ['one'], payloadDocuments: ['one']);
+    final inc = await chain_fixture.makeArchive(local, 'A001', 'I001',
+        parent: 'A001', documents: ['one', 'two'], payloadDocuments: ['two']);
+    sourceFiles['$provider/A001.zip'] = full;
+    sourceFiles['$provider/I001.zip'] = inc;
+    dirs[provider] = [
+      {'name': 'A001.zip', 'uri': '$provider/A001.zip', 'isDirectory': false},
+      {'name': 'I001.zip', 'uri': '$provider/I001.zip', 'isDirectory': false},
+    ];
+    final result = await service().stageSelectedBackupChain(provider);
+    expect(result.path, endsWith('/A001/I001.zip'));
+    expect(await result.readAsBytes(), await inc.readAsBytes());
+    expect(await File('${result.parent.path}/A001.zip').readAsBytes(), await full.readAsBytes());
+    expect(await full.exists(), isTrue);
+    expect(await inc.exists(), isTrue);
+    expect(await db.query('documents'), isEmpty);
+  });
+
+  test('External series picker rejects malformed base after copying and keeps source', () async {
+    install();
+    dirs[provider] = [await archiveEntry(provider, 'A001.zip')];
+    await expectLater(service().stageSelectedBackupChain(provider), throwsA(isA<StateError>()));
+    expect(copiedUris, ['$provider/A001.zip']);
+    expect(await sourceFiles['$provider/A001.zip']!.readAsString(), 'source A001.zip');
+    expect(root.listSync().whereType<Directory>().where((d) => d.path.contains('docsgrid_external_chain_')), isEmpty);
   });
 }
