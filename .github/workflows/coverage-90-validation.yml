@@ -42,6 +42,7 @@ jobs:
           - coverage_400_storage_contract_test.dart
           - coverage_400_lock_test.dart
           - coverage_400_phone_index_test.dart
+          - document_thumbnail_cache_test.dart
           - coverage_400_chain_graph_test.dart
     steps:
       - uses: actions/checkout@v4

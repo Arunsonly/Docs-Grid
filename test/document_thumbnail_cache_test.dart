@@ -162,4 +162,49 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+
+  testWidgets('An uncached local PDF survives unavailable native rendering', (tester) async {
+    final root = Directory.systemTemp.createTempSync('docsgrid_uncached_preview_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    const renderer = MethodChannel('io.scer.pdf_renderer');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var nativeCalls = 0;
+    messenger.setMockMethodCallHandler(paths, (call) async {
+      if (call.method == 'getApplicationSupportDirectory' ||
+          call.method == 'getTemporaryDirectory') {
+        return root.path;
+      }
+      throw MissingPluginException(call.method);
+    });
+    messenger.setMockMethodCallHandler(renderer, (call) async {
+      nativeCalls++;
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(paths, null);
+      messenger.setMockMethodCallHandler(renderer, null);
+    });
+    final source = File('${root.path}/uncached.pdf')
+      ..writeAsStringSync('%PDF-1.4 uncached fixture');
+    final bytes = source.readAsBytesSync();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: DocumentThumbnail(
+      documentId: 'uncached-renderer-fixture', storagePath: source.path,
+      sizeBytes: bytes.length,
+    ))));
+    for (var attempt = 0; attempt < 100 &&
+        find.byTooltip('PDF preview unavailable').evaluate().isEmpty; attempt++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(find.byTooltip('PDF preview unavailable'), findsOneWidget);
+    expect(find.byType(Image), findsNothing);
+    if (Platform.isLinux) {
+      expect(nativeCalls, 0, reason: 'Do not call an unsupported PDF renderer');
+    }
+    expect(source.readAsBytesSync(), bytes);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 }

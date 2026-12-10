@@ -465,6 +465,11 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
         return reused;
       }
 
+      // pdfx has no Linux renderer. Its support check can report an
+      // asynchronous error outside openFile's Future on that platform.
+      // Retain verified cache hits, otherwise use the normal placeholder.
+      // Android/iOS and other supported rendering paths are unchanged.
+      if (Platform.isLinux) return null;
       document = await pdfx.PdfDocument.openFile(pdfPath);
       if (document.pagesCount < 1) return null;
       page = await document.getPage(1);
