@@ -80,6 +80,18 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  // A route transition can settle before an asynchronous SQLite write,
+  // activity-log write and subsequent FutureBuilder refresh have completed.
+  // Keep the original UI assertions, with a bounded wait for actual rendering.
+  Future<void> waitFor(WidgetTester tester, Finder finder) async {
+    for (var attempt = 0; attempt < 50; attempt++) {
+      if (finder.evaluate().length == 1) return;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(finder, findsOneWidget);
+  }
+
   Future<void> tap(WidgetTester tester, Finder finder) async {
     await waitFor(tester, finder);
     await tester.ensureVisible(finder);
@@ -91,18 +103,6 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     }
     await tester.pumpAndSettle();
-  }
-
-  // A route transition can settle before an asynchronous SQLite write,
-  // activity-log write and subsequent FutureBuilder refresh have completed.
-  // Keep the original UI assertions, with a bounded wait for actual rendering.
-  Future<void> waitFor(WidgetTester tester, Finder finder) async {
-    for (var attempt = 0; attempt < 50; attempt++) {
-      if (finder.evaluate().length == 1) return;
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
-      await tester.pump(const Duration(milliseconds: 50));
-    }
-    expect(finder, findsOneWidget);
   }
 
   Future<void> disposeScreen(WidgetTester tester) async {
