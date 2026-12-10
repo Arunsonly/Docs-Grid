@@ -33,7 +33,9 @@ jobs:
       fail-fast: false
       matrix:
         file:
-          - coverage_document_operations_batch_test.dart
+          - coverage_snapshot_selection_batch_test.dart
+          - coverage_home_actions_batch_test.dart
+          - coverage_archive_validation_batch_test.dart
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2

@@ -1,0 +1,442 @@
+import 'dart:io';
+import 'dart:convert';
+
+import 'package:docs_grid/core/database/app_database.dart';
+import 'package:docs_grid/core/database/document_defaults.dart';
+import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
+import 'package:docs_grid/features/documents/presentation/documents_screen.dart';
+import 'package:docs_grid/features/documents/data/phone_recent_history.dart';
+import 'package:docs_grid/features/documents/presentation/home_customisation_screen.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  late Database db;
+  const stamp = '2026-01-01T00:00:00.000Z';
+  const paths = MethodChannel('plugins.flutter.io/path_provider');
+  const storageChanges = MethodChannel('docsgrid/storage_changes');
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  setUpAll(() async {
+    sqfliteFfiInit();
+    // The library's supported widget-test factory keeps SQLite calls in the
+    // test isolate; exercise production schema and repositories, not mock SQL.
+    databaseFactory = databaseFactoryFfiNoIsolate;
+    root = await Directory.systemTemp.createTemp('docsgrid_coverage_ui_');
+    messenger.setMockMethodCallHandler(paths, (call) async {
+      if (call.method == 'getApplicationDocumentsDirectory' ||
+          call.method == 'getTemporaryDirectory' ||
+          call.method == 'getApplicationSupportDirectory') {
+        return root.path;
+      }
+      throw MissingPluginException(call.method);
+    });
+    db = await AppDatabase.instance.database;
+  });
+
+  tearDownAll(() async {
+    await db.close();
+    messenger.setMockMethodCallHandler(paths, null);
+    messenger.setMockMethodCallHandler(storageChanges, null);
+    await root.delete(recursive: true);
+  });
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    // The host widget runner does not register Android's EventChannel.
+    // Keep the real Dart listener and acknowledge only native subscription calls.
+    messenger.setMockMethodCallHandler(storageChanges, (call) async {
+      if (call.method == 'listen' || call.method == 'cancel') return null;
+      throw MissingPluginException(call.method);
+    });
+    for (final table in ['history', 'reminders', 'document_tags', 'smart_collections', 'documents']) {
+      await db.delete(table);
+    }
+    await db.delete('settings', where: 'key IN (?, ?)',
+        whereArgs: [DocumentDefaults.hiddenKey, QuickAccessRepository.settingsKey]);
+    // This is an isolated test database. Remove child relationships before
+    // deleting fixtures, preserving the production foreign-key constraints.
+    await db.update('folders', {'parent_id': null});
+    await db.delete('folders');
+  });
+
+  Future<void> insertPdf(String id, String name, {bool deleted = false}) async {
+    await db.insert('documents', {'id': id, 'name': name,
+      'storage_uri': '${root.path}/$id.pdf', 'size_bytes': 100,
+      'created_at': stamp, 'updated_at': stamp, 'deleted_at': deleted ? stamp : null});
+  }
+
+  Future<void> open(WidgetTester tester, Widget screen) async {
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MaterialApp(home: screen));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
+  // A route transition can settle before an asynchronous SQLite write,
+  // activity-log write and subsequent FutureBuilder refresh have completed.
+  // Keep the original UI assertions, with a bounded wait for actual rendering.
+  Future<void> waitFor(WidgetTester tester, Finder finder) async {
+    for (var attempt = 0; attempt < 50; attempt++) {
+      if (finder.evaluate().length == 1) return;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(finder, findsOneWidget);
+  }
+
+  Future<void> disposeScreen(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  }
+
+
+  Future<void> home(WidgetTester tester, {bool phone = false, bool two = false, bool noPath = false}) async {
+    if (phone) {
+      final first = {'uri': 'content://fixture/a', 'name': 'Phone policy.pdf',
+        'referenceId': 'phone-a', 'sizeBytes': 100, 'openedAt': stamp,
+        if (!noPath) 'folderPath': 'Download/Insurance'};
+      final second = {'uri': 'content://fixture/b', 'name': 'Phone invoice.pdf',
+        'referenceId': 'phone-b', 'sizeBytes': 200, 'openedAt': stamp};
+      SharedPreferences.setMockInitialValues({
+        PhoneRecentHistory.storageKey: [jsonEncode(first), if (two) jsonEncode(second)],
+      });
+    }
+    for (final key in HomeSections.keys) {
+      await HomeSections.setVisible(key, false);
+    }
+    await open(tester, const Scaffold(body: DocumentsScreen()));
+    final recent = find.byKey(const ValueKey('tour-recent'));
+    await waitFor(tester, recent);
+    if (phone) {
+      await tap(tester, find.descendant(of: recent, matching: find.text('Phone')));
+      await waitFor(tester, find.byKey(const ValueKey('phone-recent-content://fixture/a')));
+    } else {
+      await waitFor(tester, find.byKey(const ValueKey('recent-policy')));
+    }
+  }
+
+  Future<void> gridPolicy(WidgetTester tester) async {
+    await insertPdf('policy', 'Policy');
+    File('${root.path}/policy.pdf').writeAsStringSync('%PDF-1.4 policy');
+    await home(tester);
+  }
+  Future<void> action(WidgetTester tester, String name, String action) async {
+    await tap(tester, find.byTooltip('Actions for $name'));
+    await tap(tester, find.text(action));
+  }
+  Future<void> leaveSelection(WidgetTester tester) async {
+    await tap(tester, find.descendant(of: find.byType(AppBar), matching: find.byIcon(Icons.arrow_back)));
+    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
+  }
+  Future<void> settleIO(WidgetTester tester, bool Function() ready) async {
+    for (var i = 0; i < 100 && !ready(); i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(ready(), isTrue);
+  }
+  const native = MethodChannel('docsgrid/storage');
+  void mockNative(Future<Object?> Function(MethodCall) handler) {
+    messenger.setMockMethodCallHandler(native, handler);
+    addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+  }
+  testWidgets('Recent Grid details opens metadata without changing bytes or identity', (tester) async {
+    await gridPolicy(tester);
+    final before = await db.query('documents');
+    await action(tester, 'Policy', 'Details');
+    expect(find.text('Full PDF name'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    expect(await db.query('documents'), before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid rename cancellation leaves stable metadata and physical name', (tester) async {
+    await gridPolicy(tester);
+    await action(tester, 'Policy', 'Rename');
+    await tester.enterText(find.byType(TextField).last, 'Different');
+    await tap(tester, find.text('Cancel'));
+    expect((await db.query('documents')).single['name'], 'Policy');
+    expect(File('${root.path}/policy.pdf').existsSync(), isTrue);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid rename validates empty name and keeps source', (tester) async {
+    await gridPolicy(tester);
+    await action(tester, 'Policy', 'Rename');
+    await tester.enterText(find.byType(TextField).last, ' ');
+    await tap(tester, find.text('Save'));
+    expect((await db.query('documents')).single['name'], 'Policy');
+    expect(File('${root.path}/policy.pdf').readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid rename successful changes display and verified file locator', (tester) async {
+    await gridPolicy(tester);
+    await action(tester, 'Policy', 'Rename');
+    await tester.enterText(find.byType(TextField).last, 'Renewed policy');
+    await tap(tester, find.text('Save'));
+    await waitFor(tester, find.text('Renewed policy.pdf'));
+    final row = (await db.query('documents')).single;
+    expect(row['id'], 'policy');
+    expect(File(row['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid star action saves favorite without duplicating row', (tester) async {
+    await gridPolicy(tester);
+    await action(tester, 'Policy', 'Add to Star');
+    expect((await db.query('documents')).single['is_favorite'], 1);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid category menu cancel leaves saved category unchanged', (tester) async {
+    await gridPolicy(tester);
+    await action(tester, 'Policy', 'Set category');
+    await waitFor(tester, find.text('Choose category'));
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect((await db.query('documents')).single['category_id'], isNull);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid tags save records a chosen tag on original identity', (tester) async {
+    await gridPolicy(tester);
+    await action(tester, 'Policy', 'Edit tags');
+    await waitFor(tester, find.text('Document tags'));
+    final important = find.widgetWithText(CheckboxListTile, 'Important');
+    await tester.scrollUntilVisible(important, 120, scrollable: find.descendant(of: find.byType(BottomSheet), matching: find.byType(Scrollable)));
+    await tap(tester, important);
+    await tap(tester, find.text('Save tags'));
+    expect((await db.query('document_tags')).single['document_id'], 'policy');
+    expect((await db.query('document_tags')).single['tag_id'], DocumentDefaults.tagId('Important'));
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid trash cancel leaves file and active identity', (tester) async {
+    await gridPolicy(tester);
+    await action(tester, 'Policy', 'Move to Recycle Bin');
+    await tap(tester, find.text('Cancel'));
+    expect((await db.query('documents')).single['deleted_at'], isNull);
+    expect(File('${root.path}/policy.pdf').existsSync(), isTrue);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid trash confirm retains PDF bytes in recoverable record', (tester) async {
+    await gridPolicy(tester);
+    await action(tester, 'Policy', 'Move to Recycle Bin');
+    await tap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move')));
+    await settleIO(tester, () => find.byKey(const ValueKey('recent-policy')).evaluate().isEmpty);
+    expect((await db.query('documents')).single['deleted_at'], isNotNull);
+    expect(File('${root.path}/policy.pdf').readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid move dialog can create nested destination without moving cancelled document', (tester) async {
+    await gridPolicy(tester);
+    await action(tester, 'Policy', 'Move to folder');
+    await tap(tester, find.text('Create folder'));
+    await tester.enterText(find.byType(TextField).last, 'Renewals');
+    await tap(tester, find.text('Create'));
+    await waitFor(tester, find.text('Renewals'));
+    await tap(tester, find.text('Cancel'));
+    expect((await db.query('documents')).single['folder_id'], isNull);
+    expect((await db.query('folders')).single['name'], 'Renewals');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid bulk selection toggles two items without changing documents', (tester) async {
+    await insertPdf('policy', 'Policy');
+    await insertPdf('other', 'Invoice');
+    await home(tester);
+    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Invoice.pdf'));
+    expect(find.text('2 selected'), findsOneWidget);
+    await tap(tester, find.text('Invoice.pdf'));
+    expect(find.text('1 selected'), findsOneWidget);
+    await tap(tester, find.text('Select all'));
+    await tap(tester, find.text('Select all'));
+    await leaveSelection(tester);
+    expect(await db.query('documents'), hasLength(2));
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid bulk move cancellation preserves selection source', (tester) async {
+    await gridPolicy(tester);
+    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Move'));
+    await waitFor(tester, find.text('Move selected PDFs to'));
+    await tap(tester, find.text('Cancel'));
+    expect((await db.query('documents')).single['folder_id'], isNull);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent missing path dialog does not invent a location', (tester) async {
+    await home(tester, phone: true, noPath: true);
+    await action(tester, 'Phone policy.pdf', 'File Location');
+    expect(find.text('Folder location unavailable for Phone policy.pdf.'), findsOneWidget);
+    expect(find.text('Open folder'), findsNothing);
+    await tap(tester, find.text('Close'));
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent rename cancellation never invokes native rename', (tester) async {
+    final calls = <String>[];
+    mockNative((call) async { calls.add(call.method); throw MissingPluginException(call.method); });
+    await home(tester, phone: true);
+    await action(tester, 'Phone policy.pdf', 'Rename');
+    await tester.enterText(find.byType(TextField).last, 'New name');
+    await tap(tester, find.text('Cancel'));
+    expect(calls, isNot(contains('renamePdf')));
+    expect(find.text('Phone policy.pdf'), findsOneWidget);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent rejects unsafe path in rename without native write', (tester) async {
+    final calls = <String>[];
+    mockNative((call) async { calls.add(call.method); throw MissingPluginException(call.method); });
+    await home(tester, phone: true);
+    await action(tester, 'Phone policy.pdf', 'Rename');
+    await tester.enterText(find.byType(TextField).last, '../unsafe');
+    await tap(tester, find.text('Rename'));
+    expect(find.text('Enter a valid file name.'), findsOneWidget);
+    expect(calls, isNot(contains('renamePdf')));
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent native rename failure preserves shortcut and shows diagnostic', (tester) async {
+    mockNative((call) async { if (call.method == 'renamePdf') throw PlatformException(code: 'DENIED'); throw MissingPluginException(call.method); });
+    await home(tester, phone: true);
+    await action(tester, 'Phone policy.pdf', 'Rename');
+    await tester.enterText(find.byType(TextField).last, 'New name');
+    await tap(tester, find.text('Rename'));
+    expect(find.textContaining('Could not rename PDF:'), findsOneWidget);
+    expect(find.text('Phone policy.pdf'), findsOneWidget);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent move to Grid cancellation never imports or deletes', (tester) async {
+    final calls = <String>[];
+    mockNative((call) async { calls.add(call.method); throw MissingPluginException(call.method); });
+    await home(tester, phone: true);
+    await action(tester, 'Phone policy.pdf', 'Move to Grid');
+    await waitFor(tester, find.text('Move PDF to Grid'));
+    await tap(tester, find.text('Cancel'));
+    expect(await db.query('documents'), isEmpty);
+    expect(calls, isNot(contains('deletePdf')));
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent delete cancellation preserves provider reference', (tester) async {
+    final calls = <String>[];
+    mockNative((call) async { calls.add(call.method); throw MissingPluginException(call.method); });
+    await home(tester, phone: true);
+    await action(tester, 'Phone policy.pdf', 'Delete');
+    await tap(tester, find.text('Cancel'));
+    expect(find.text('Phone policy.pdf'), findsOneWidget);
+    expect(calls, isNot(contains('deletePdf')));
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent selection move directs user to safe folder browser', (tester) async {
+    await home(tester, phone: true, two: true);
+    await tester.longPress(find.byKey(const ValueKey('phone-recent-content://fixture/a')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Move'));
+    expect(find.text('Use the Phone folder browser for file-management actions.'), findsOneWidget);
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent selection copy directs user to safe folder browser', (tester) async {
+    await home(tester, phone: true, two: true);
+    await tester.longPress(find.byKey(const ValueKey('phone-recent-content://fixture/a')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Copy'));
+    expect(find.text('Use the Phone folder browser for file-management actions.'), findsOneWidget);
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent selection more directs user to safe folder browser', (tester) async {
+    await home(tester, phone: true, two: true);
+    await tester.longPress(find.byKey(const ValueKey('phone-recent-content://fixture/a')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('More'));
+    expect(find.text('Use the Phone folder browser for file-management actions.'), findsOneWidget);
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent selection selects all and clears without modifying source shortcuts', (tester) async {
+    await home(tester, phone: true, two: true);
+    await tester.longPress(find.byKey(const ValueKey('phone-recent-content://fixture/a')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Select all'));
+    expect(find.text('2 selected'), findsOneWidget);
+    await tap(tester, find.text('Select all'));
+    expect(find.text('2 selected'), findsNothing);
+    await leaveSelection(tester);
+    expect((await SharedPreferences.getInstance()).getStringList(PhoneRecentHistory.storageKey), hasLength(2));
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent selection toggles an individual checkbox then cancels', (tester) async {
+    await home(tester, phone: true, two: true);
+    await tester.longPress(find.byKey(const ValueKey('phone-recent-content://fixture/a')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Phone invoice.pdf'));
+    expect(find.text('2 selected'), findsOneWidget);
+    await tap(tester, find.text('Phone invoice.pdf'));
+    expect(find.text('1 selected'), findsOneWidget);
+    await tap(tester, find.descendant(of: find.byType(AppBar), matching: find.byIcon(Icons.close)));
+    await leaveSelection(tester);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent selection delete cancellation keeps selected items and no Grid copy', (tester) async {
+    await home(tester, phone: true, two: true);
+    await tester.longPress(find.byKey(const ValueKey('phone-recent-content://fixture/a')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Select all'));
+    await tap(tester, find.text('Delete'));
+    await tap(tester, find.text('Cancel'));
+    expect(find.text('2 selected'), findsOneWidget);
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent failed native open preserves original saved reference', (tester) async {
+    mockNative((call) async { if (call.method == 'openPdf') return false; throw MissingPluginException(call.method); });
+    await home(tester, phone: true);
+    await tap(tester, find.byKey(const ValueKey('phone-recent-content://fixture/a')));
+    expect(find.textContaining('Could not open Phone policy.pdf'), findsOneWidget);
+    expect((await SharedPreferences.getInstance()).getStringList(PhoneRecentHistory.storageKey), hasLength(1));
+    await disposeScreen(tester);
+  });
+}
