@@ -46,7 +46,9 @@ List<String> sharedPdfNames(List<String> displayNames) {
       final candidate = _boundedName(stem, ' ($counter)', extension);
       counter++;
       if (!reserved.contains(candidate.toLowerCase()) &&
-          used.add(candidate.toLowerCase())) return candidate;
+          used.add(candidate.toLowerCase())) {
+        return candidate;
+      }
     }
   }).toList(growable: false);
 }

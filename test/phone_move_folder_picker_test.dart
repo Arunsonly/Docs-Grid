@@ -41,7 +41,7 @@ void main() {
                 roots: const [{'uri': root, 'name': 'Internal storage'}],
                 sourceFolderPath: 'Internal/Download',
                 listDirectory: list,
-                createDirectory: (_, __) async =>
+                createDirectory: (_, _) async =>
                     throw StateError('Not creating a folder in this test'),
               ),
             ),
@@ -93,7 +93,7 @@ void main() {
                 roots: const [{'uri': 'file:///root', 'name': 'Internal storage'}],
                 allowGridDestination: true,
                 listDirectory: (_) async { reads++; return []; },
-                createDirectory: (_, __) async => throw StateError('Not needed'),
+                createDirectory: (_, _) async => throw StateError('Not needed'),
               ),
             ),
           );
@@ -130,7 +130,7 @@ void main() {
                   calls++;
                   return const [];
                 },
-                createDirectory: (_, __) async =>
+                createDirectory: (_, _) async =>
                     throw StateError('No directory should be created.'),
               ),
             ),

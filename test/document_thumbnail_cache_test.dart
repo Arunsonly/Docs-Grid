@@ -34,8 +34,7 @@ void main() {
   });
   group('PDF thumbnail cache keys', () {
     test('long Phone content URIs produce short, safe cache filenames', () {
-      final uri = 'content://com.example.documents/tree/' +
-          List<String>.filled(180, 'nested-folder-with-a-long-name').join('/');
+      final uri = 'content://com.example.documents/tree/${List<String>.filled(180, 'nested-folder-with-a-long-name').join('/')}';
       final name = thumbnailCacheFileName(
         documentId: 'phone_$uri',
         storagePath: uri,

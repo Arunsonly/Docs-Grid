@@ -79,7 +79,7 @@ Future<void> main(List<String> args) async {
     exitCode=1;
   } finally {
     await out.parent.create(recursive:true);
-    await out.writeAsString(const JsonEncoder.withIndent('  ').convert(report)+'\n');
+    await out.writeAsString('${const JsonEncoder.withIndent('  ').convert(report)}\n');
     await service.dispose();
   }
 }

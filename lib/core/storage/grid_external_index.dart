@@ -233,7 +233,9 @@ class GridExternalIndex {
         final a = uri.pathSegments;
         final b = parent.pathSegments;
         if (uri.authority != parent.authority || a.length < 4 || b.length < 2 ||
-            a[0] != 'tree' || b[0] != 'tree' || a[1] != b[1]) continue;
+            a[0] != 'tree' || b[0] != 'tree' || a[1] != b[1]) {
+          continue;
+        }
         // An unfiled row can also belong to a previously selected SAF tree.
         // Do not infer absence for an opaque root locator never seen in this directory.
         if (folderId == null && !entries.containsKey(key)) {
@@ -289,7 +291,9 @@ class GridExternalIndex {
       for (final item in entries.entries) {
         if (!expected.containsKey(item.key) &&
             (missingSizes.contains(0) || item.value['sizeKnown'] != true ||
-             missingSizes.contains(item.value['size']))) candidates.add(item.key);
+             missingSizes.contains(item.value['size']))) {
+          candidates.add(item.key);
+        }
         if (candidates.length > 32) break;
       }
       // A mass/ambiguous change must not turn a metadata reconciliation
@@ -314,7 +318,9 @@ class GridExternalIndex {
         final v = verified[entry.key];
         return v == null || v['name'] != entry.value['name'] || v['size'] != entry.value['size'] ||
           v['lastModified'] != entry.value['lastModified'];
-      })) return empty;
+      })) {
+        return empty;
+      }
       final result = await applyPaths(changed, scopeFor: (key) => all.contains(key) ? directory : null,
         probe: (key) async {
           final item = verified[key];

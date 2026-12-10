@@ -92,11 +92,15 @@ class PhoneRecentHistory {
       for (final file in entry.value) {
         if (file['isDirectory'] == true ||
             file['isInaccessible'] == true ||
-            file['isInaccessibleSummary'] == true) continue;
+            file['isInaccessibleSummary'] == true) {
+          continue;
+        }
         final uri = file['uri'];
         final name = file['name'];
         if (uri is! String || uri.isEmpty ||
-            name is! String || !name.toLowerCase().endsWith('.pdf')) continue;
+            name is! String || !name.toLowerCase().endsWith('.pdf')) {
+          continue;
+        }
         // Grid, backups and DocsGrid recycle folders are not Phone PDFs.
         final location = (file['folderPath'] ?? file['path'] ?? '')
             .toString().replaceAll('\\', '/').toLowerCase();
@@ -104,7 +108,9 @@ class PhoneRecentHistory {
             location.endsWith('android/media/com.docsgrid.mobile') ||
             location.contains('android/media/com.docsgrid/') ||
             location.endsWith('android/media/com.docsgrid') ||
-            location.contains('android/media/docsgrid/')) continue;
+            location.contains('android/media/docsgrid/')) {
+          continue;
+        }
         available.add(uri);
         validFiles.add(file);
       }

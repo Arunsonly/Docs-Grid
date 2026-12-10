@@ -112,10 +112,12 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
     try {
       final sets = await _tools.manualBackupUsage()
           .timeout(const Duration(seconds: 20));
-      if (mounted) setState(() {
+      if (mounted) {
+        setState(() {
         _manualBackupSets = sets;
         _backupUsageReady = true;
       });
+      }
     } catch (_) {
       if (mounted) setState(() => _backupUsageReady = false);
     }
@@ -143,19 +145,23 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         if (folder == null || prefs.getString('docsgrid_ios_external_${type}_destination') != folder['uri']) return null;
         return DateTime.tryParse(prefs.getString('docsgrid_ios_external_${type}_verified_at') ?? '')?.toLocal();
       }
-      if (mounted) setState(() {
+      if (mounted) {
+        setState(() {
         _iosProtectionName = folder?['name'];
         _iosProtectionError = null;
         _iosExternalFullAt = verified('full');
         _iosExternalDatabaseAt = verified('database');
       });
+      }
     } catch (_) {
-      if (mounted) setState(() {
+      if (mounted) {
+        setState(() {
         _iosProtectionName = null;
         _iosProtectionError = 'Recovery folder unavailable. Reconnect it in Files.';
         _iosExternalFullAt = null;
         _iosExternalDatabaseAt = null;
       });
+      }
     }
   }
 
@@ -239,10 +245,12 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
     setState(() => _message = 'Preparing your Full Backup…');
     final archive = await _tools.createStandaloneFullBackup(
       onStage: (stage) {
-        if (mounted) setState(() {
+        if (mounted) {
+          setState(() {
           _message = UserGuidance.progress(stage);
           _backupProgress = null;
         });
+        }
       },
       onProgress: (completed, total) {
         if (!mounted) return;
@@ -317,9 +325,11 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
     if (selected == null) return;
     if (mounted) setState(() => _message = 'Exporting verified $id…');
     final bytes = await _tools.exportManualBackupSeries(id, selected['uri']!);
-    if (mounted) setState(() => _message =
+    if (mounted) {
+      setState(() => _message =
         'Exported $id successfully (${_formatSize(bytes)}). '
         'The original backup remains unchanged.');
+    }
   }
 
   Future<void> _showCleanBackups() => _run(() async {
@@ -403,9 +413,11 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         unawaited(DiagnosticLogStore.instance.recordError('Clean backup $id', e));
       }
     }
-    if (mounted) setState(() => _message =
+    if (mounted) {
+      setState(() => _message =
         'Deleted $deleted backup(s). My Files was not changed.'
         '${failures.isEmpty ? '' : ' Could not delete: ${failures.join(', ')}'}');
+    }
     unawaited(_refreshBackupUsage());
   });
 
@@ -549,8 +561,10 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
       additionalFolderUri: selected['uri'],
       onFailure: failures.record,
       onProgress: (completed, total) {
-        if (mounted) setState(() => _message =
+        if (mounted) {
+          setState(() => _message =
             'Finding PDFs: $completed of $total');
+        }
       },
     );
     await _showRecoveryResult(RecoveryResultData.fromPdfFolder(
@@ -562,8 +576,10 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
   Future<void> _restoreBackup({String source = 'zip'}) => _run(() async {
     if (source != 'zip' && source != 'series') return;
     if (Platform.isAndroid) {
-      if (mounted) setState(() => _message =
+      if (mounted) {
+        setState(() => _message =
           'Checking restore access and existing DocsGrid folders…');
+      }
       try {
         await StorageLocationService.instance.zipRestoreFileLocations();
       } on StateError catch (error) {
@@ -589,9 +605,11 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
           ),
         );
         if (openSettings == true) {
-          if (mounted) setState(() => _message =
+          if (mounted) {
+            setState(() => _message =
               'Open Android Settings, allow DocsGrid full storage access, '
               'then return and choose Restore again.');
+          }
           await StorageLocationService.instance.requestAllFilesAccess();
         } else if (mounted) {
           setState(() => _message = 'Restore cancelled. Nothing was changed.');
@@ -599,9 +617,11 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         return;
       }
     }
-    if (mounted) setState(() => _message =
+    if (mounted) {
+      setState(() => _message =
         source == 'series' ? 'Choose your A-series backup folder…'
             : 'Choose the ZIP backup to restore…');
+    }
     final chosenSeriesFolder = source == 'series'
         ? await StorageLocationService.instance.chooseBackupChainFolder()
         : null;
@@ -614,8 +634,10 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
             type: FileType.custom, allowedExtensions: ['zip'])
         : null;
     if (source == 'zip' && platformFile == null) {
-      if (mounted) setState(() => _message =
+      if (mounted) {
+        setState(() => _message =
           'Restore cancelled. Nothing was changed.');
+      }
       return;
     }
     final temporaryCopy = source == 'zip' &&
@@ -627,9 +649,11 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
             'DocsGrid_restore_${DateTime.now().microsecondsSinceEpoch}.zip'))
         : File(platformFile!.path!));
     try {
-      if (mounted) setState(() => _message =
+      if (mounted) {
+        setState(() => _message =
           temporaryCopy ? 'Preparing a local copy of your backup…'
               : 'Preparing the selected backup ZIP…');
+      }
       if (temporaryCopy) {
         // Backup ZIPs may contain many large PDFs. Stage provider data as a
         // stream rather than materializing the entire archive in RAM.
@@ -785,8 +809,10 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         // original tags, reminders, and category records automatically.
         relink = await _tools.recoverLoosePortablePdfs(
           onProgress: (completed, total) {
-            if (mounted) setState(() => _message =
+            if (mounted) {
+              setState(() => _message =
                 'Reconnecting PDFs: $completed of $total');
+            }
           },
         );
       }
@@ -895,8 +921,10 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
               additionalFolderUri: sourceLocations?['libraryUri'],
               additionalDocumentsUri: sourceLocations?['documentsUri'],
               onProgress: (completed, total) {
-                if (mounted) setState(() => _message =
+                if (mounted) {
+                  setState(() => _message =
                     'Reconnecting PDFs: $completed of $total');
+                }
               },
             );
           } catch (error) {
@@ -975,8 +1003,10 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
       _resumeAutoDetect = autoDetect;
       _resumeRecoverySource = selectedSource;
       _awaitingAllFilesPermission = true;
-      if (mounted) setState(() => _message =
+      if (mounted) {
+        setState(() => _message =
           'Allow Full internal storage access and return to resume recovery.');
+      }
       try {
         await storage.requestAllFilesAccess();
       } catch (_) {
@@ -1008,11 +1038,13 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
             item['isDirectory'] == true &&
             BackupChain.validSeriesName(item['name'] as String? ?? ''));
         if (hasExternalChain) {
-          if (mounted) setState(() => _message =
+          if (mounted) {
+            setState(() => _message =
               'An old A-series backup folder was found. To recover it safely, '
               'choose Emergency Recovery → Older backup formats → Incremental series folder, then select '
               'the A001 (or relevant A-series) folder. All parent ZIPs will '
               'be verified before restore; nothing has been changed.');
+          }
           return;
         }
       }
@@ -1127,8 +1159,10 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
         additionalDocumentsUri: recoverySource?['documentsUri'],
         onFailure: failures.record,
         onProgress: (completed, total) {
-          if (mounted) setState(() => _message =
+          if (mounted) {
+            setState(() => _message =
               'Recovering PDFs: $completed of $total');
+          }
         },
       );
       await _showRecoveryResult(RecoveryResultData.fromPdfFolder(
@@ -1250,10 +1284,9 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
             leading: const Icon(Icons.archive_outlined),
             title: const Text('Full Backup'),
             subtitle: Text(_backupUsageReady
-                ? 'Storage used: ' + _formatSize(
-                      _manualBackupSets.fold<int>(0, (n, e) => n + e.bytes)) +
-                    ' · ' + _manualBackupSets.fold<int>(
-                      0, (n, e) => n + e.files).toString() + ' ZIP files'
+                ? 'Storage used: ${_formatSize(
+                      _manualBackupSets.fold<int>(0, (n, e) => n + e.bytes))} · ${_manualBackupSets.fold<int>(
+                      0, (n, e) => n + e.files)} ZIP files'
                 : 'Backup storage: checking availability…'),
           ),
           Padding(
@@ -1277,13 +1310,11 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
           ListTile(key: const ValueKey('tour-database-backup'), leading: const Icon(Icons.storage_outlined),
             title: const Text('Database Backup'),
             subtitle: Text(
-              (Platform.isAndroid || widget.forceAndroidBackupForTesting
+              '${Platform.isAndroid || widget.forceAndroidBackupForTesting
                 ? 'Automatic • Every 24 hours' : Platform.isIOS
-                    ? 'Automatic when app opens • Manual' : 'Manual database backup') +
-              '\nLast successful backup: ' + (_lastDatabaseBackup == null ? '—'
-                : MaterialLocalizations.of(context).formatShortDate(_lastDatabaseBackup!) +
-                  ' ' + MaterialLocalizations.of(context).formatTimeOfDay(
-                    TimeOfDay.fromDateTime(_lastDatabaseBackup!))))),
+                    ? 'Automatic when app opens • Manual' : 'Manual database backup'}\nLast successful backup: ${_lastDatabaseBackup == null ? '—'
+                : '${MaterialLocalizations.of(context).formatShortDate(_lastDatabaseBackup!)} ${MaterialLocalizations.of(context).formatTimeOfDay(
+                    TimeOfDay.fromDateTime(_lastDatabaseBackup!))}'}')),
           Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Align(alignment: Alignment.centerLeft,
               child: FilledButton.tonalIcon(onPressed: _busy ? null : _databaseBackup,

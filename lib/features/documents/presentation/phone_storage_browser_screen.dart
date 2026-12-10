@@ -121,7 +121,9 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
         (!_hasMoreFolderRows && !_hasMorePdfRows) ||
         _nextRenderPageScheduled ||
         (notification is! ScrollUpdateNotification &&
-            notification is! OverscrollNotification)) return;
+            notification is! OverscrollNotification)) {
+      return;
+    }
     _nextRenderPageScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _nextRenderPageScheduled = false;
@@ -198,13 +200,17 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
 
   Future<void> _restoreSelectedPreview(String path) async {
     if (widget.cacheScope.isEmpty ||
-        (_directPdfFolders[path]?.isNotEmpty ?? false)) return;
+        (_directPdfFolders[path]?.isNotEmpty ?? false)) {
+      return;
+    }
     final scope = widget.cacheScope;
     final saved = await FolderPreviewCache.read(
       FolderPreviewCache.phoneKey(scope, path),
     );
     if (saved == null || !mounted ||
-        _selectedFolderPath != path || widget.cacheScope != scope) return;
+        _selectedFolderPath != path || widget.cacheScope != scope) {
+      return;
+    }
     setState(() => _savedSelectedPreview = saved);
   }
 
@@ -331,7 +337,9 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
 
   List<Map<String, Object?>> get _pdfs {
     if (identical(widget.entries, _cachedPdfSource) &&
-        _cachedPdfRows != null) return _cachedPdfRows!;
+        _cachedPdfRows != null) {
+      return _cachedPdfRows!;
+    }
     final result = widget.entries.where(_isPdfFile).toList(growable: false);
     _cachedPdfSource = widget.entries;
     _cachedPdfRows = result;
@@ -368,7 +376,9 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     if (cached != null &&
         identical(_groupedEntries, widget.entries) &&
         _groupedSortField == _sortField &&
-        _groupedSortAscending == _sortAscending) return cached;
+        _groupedSortAscending == _sortAscending) {
+      return cached;
+    }
     final grouped = <String, List<Map<String, Object?>>>{};
     // Cache directory dates once. Calculating them during every sort
     // comparison would turn large libraries into quadratic work.

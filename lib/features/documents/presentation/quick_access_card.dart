@@ -82,8 +82,10 @@ class _QuickAccessCardState extends State<QuickAccessCard> {
   Future<void> _open(QuickPin pin) async {
     try { await widget.onOpen(pin); }
     catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Shortcut is unavailable.')));
+      }
     }
     if (mounted) await _load();
   }
@@ -167,9 +169,11 @@ class _AddPinScreenState extends State<_AddPinScreen> {
     try {
       final choices = await _repository.choices(_kind);
       final pins = await _repository.list();
-      if (mounted && generation == _generation) setState(() {
+      if (mounted && generation == _generation) {
+        setState(() {
         _choices = choices; _pinned = pins.map((p) => p.key).toSet(); _loading = false;
       });
+      }
     } catch (_) {
       if (mounted && generation == _generation) setState(() { _loading = false; _error = true; });
     }

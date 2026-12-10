@@ -290,7 +290,8 @@ class ReminderNotifications {
       }
       try {
         final until = DateTime.tryParse(row['snoozed_until'] as String? ?? '');
-        if (!(row['recurrence_rule'] == null && until != null)) await schedule(
+        if (!(row['recurrence_rule'] == null && until != null)) {
+          await schedule(
           id: row['id'] as String,
           title: row['title'] as String,
           body: row['note'] as String?,
@@ -298,6 +299,7 @@ class ReminderNotifications {
           recurrence: row['recurrence_rule'] as String?,
           documentId: row['document_id'] as String?,
         );
+        }
         final snoozedUntil = row['snoozed_until'] as String?;
         if (snoozedUntil != null) {
           final snoozeAt = DateTime.parse(snoozedUntil).toLocal();

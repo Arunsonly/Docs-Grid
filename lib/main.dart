@@ -453,11 +453,15 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   Future<void> _resumeAndroidDiscovery() async {
     if (!mounted || _firstLaunchFlowRunning || !_androidDiscoveryPending ||
         _checkingIncomingShare || _tourRunning ||
-        ModalRoute.of(context)?.isCurrent != true) return;
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     final lock = widget.tourLock ?? AppLockController.instance;
     await lock.load();
     if (!mounted || lock.locked || _firstLaunchFlowRunning ||
-        ModalRoute.of(context)?.isCurrent != true) return;
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     _firstLaunchFlowRunning = true;
     try {
       await _offerRestoreOnFirstLaunch(offerPermission: false);
@@ -845,7 +849,9 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       if (!AppTour.shouldOfferFirstLaunch(
           seen: prefs.getBool(AppTour.seenKey) == true,
           pending: prefs.getBool(AppTour.pendingKey) == true,
-          restorePromptShown: prefs.getBool('docsgrid_restore_prompt_shown') == true)) return;
+          restorePromptShown: prefs.getBool('docsgrid_restore_prompt_shown') == true)) {
+        return;
+      }
       _firstTourPending = true;
       await prefs.setBool(AppTour.pendingKey, true);
     } catch (_) { /* Optional guidance cannot interrupt normal startup. */ }
@@ -858,11 +864,15 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       // contain startup-generated history or restored records even on first
       // use; that does not establish that the user has seen this tour.
       if (prefs.getBool(AppTour.seenKey) == true ||
-          prefs.getBool(AppTour.pendingKey) != true) return;
+          prefs.getBool(AppTour.pendingKey) != true) {
+        return;
+      }
       final lock = widget.tourLock ?? AppLockController.instance;
       await lock.load();
       if (!mounted || lock.locked || _selectedIndex != 1 ||
-          _checkingIncomingShare) return;
+          _checkingIncomingShare) {
+        return;
+      }
       // Recovery has returned, but its route can still be transitioning.
       // Wait for the real root to be current, without changing any recovery
       // action or opening a guide over a permission/authentication prompt.
@@ -886,7 +896,9 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
 
   Future<void> _runAppTour({bool firstLaunch = false}) async {
     if (_tourRunning || !mounted || _checkingIncomingShare ||
-        ModalRoute.of(context)?.isCurrent != true) return;
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     final lock = widget.tourLock ?? AppLockController.instance;
     if (lock.locked) return;
     _tourRunning = true;
@@ -955,7 +967,9 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
         final step = steps[index];
         final root = await openPage(step.page);
         if (root == null || !root.mounted || lock.locked ||
-            ModalRoute.of(root)?.isCurrent != true) break;
+            ModalRoute.of(root)?.isCurrent != true) {
+          break;
+        }
         final target = await AppTour.locate(root, step.anchor,
           searchScroll: step.page == 'settings' || step.page == 'backup' ||
               step.page == 'custom' || step.page == 'profile');

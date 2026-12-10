@@ -249,10 +249,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           ? 'home_cache_summary_miss' : 'home_cache_summary_hit');
     }
     if (!mounted || widget.phoneOnly || widget.favoritesOnly ||
-        widget.recentOnly) return;
+        widget.recentOnly) {
+      return;
+    }
     // Live database values always supersede optional cached placeholders.
     if ((_liveHomeSummaryLoaded || summary == null) &&
-        (_liveGridRecentLoaded || names.isEmpty)) return;
+        (_liveGridRecentLoaded || names.isEmpty)) {
+      return;
+    }
     setState(() {
       if (!_liveHomeSummaryLoaded && summary != null) {
         _totalDocumentCount = summary.documentCount;
@@ -294,7 +298,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     if (!_scrollController.hasClients || _loadingMore || !_hasMore) return;
     // Phone-result scrolling must not fetch unrelated Grid pages.
     if (!widget.favoritesOnly && !widget.recentOnly &&
-        _search.text.trim().isNotEmpty && _homeSearchPhoneSelected) return;
+        _search.text.trim().isNotEmpty && _homeSearchPhoneSelected) {
+      return;
+    }
     if (_scrollController.position.extentAfter < 600) _loadMore();
   }
 
@@ -398,10 +404,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     try {
       final permitted = await storage.hasAllFilesAccess();
       if (!permitted) {
-        if (mounted) setState(() {
+        if (mounted) {
+          setState(() {
           _phoneHasAllFilesAccess = false;
           _phonePdfStorage = null;
         });
+        }
         return false;
       }
       final roots = await storage.accessibleStorageRoots();
@@ -503,7 +511,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         ...observedVolumes,
       };
       if (!patch.changed &&
-          patch.entries.length == _phoneEntries.length) return;
+          patch.entries.length == _phoneEntries.length) {
+        return;
+      }
       setState(() {
         final priorSummary = _phonePdfStorage;
         final previousLength = _phoneEntries.length;
@@ -827,7 +837,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       final signature = roots.map((root) => root['uri']!).join('|');
       if (decoded is! Map || decoded['rootSignature'] != signature ||
           decoded['gridRootSignature'] != boundary.signature ||
-          decoded['entries'] is! List) return false;
+          decoded['entries'] is! List) {
+        return false;
+      }
       // The cache is scoped to the currently granted roots; make that
       // signature available to per-folder previews before the live scan ends.
       _phoneLastRoots = roots;
@@ -1006,11 +1018,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (Platform.isAndroid && !hasAllFilesAccess) {
         final granted = await storage.accessibleStorageRoots();
         if (granted.isEmpty) {
-          if (mounted) setState(() {
+          if (mounted) {
+            setState(() {
             _phoneEntries = [];
             _phonePdfStorage = null;
             _phoneScanCompleted = false;
           });
+          }
           if (openBrowser && mounted) {
             await storage.requestAllFilesAccess();
             _message('Allow storage access in Settings, or select a folder to view your PDFs.');
@@ -1029,11 +1043,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
       if (roots.isEmpty) {
-        if (mounted) setState(() {
+        if (mounted) {
+          setState(() {
           _phoneEntries = [];
           _phonePdfStorage = null;
           _phoneScanCompleted = true;
         });
+        }
         return;
       }
 
@@ -1095,10 +1111,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             } catch (_) {
               // Recent metadata is optional; user PDFs and scan remain intact.
             }
-            if (mounted) setState(() {
+            if (mounted) {
+              setState(() {
               _phoneEntries = List<Map<String, Object?>>.from(entries);
               _phoneScanCompleted = true;
             });
+            }
           }
         } catch (_) {
           // Unsupported provider/API falls back to the bounded SAF/file scan.
@@ -1178,11 +1196,15 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           }
           for (final item in found) {
             if (boundary.isManagedEntry(item,
-                scanRootUri: uri, rootLabel: label)) continue;
+                scanRootUri: uri, rootLabel: label)) {
+              continue;
+            }
             final itemUri = item['uri'] as String? ?? '';
             if (item['isDirectory'] != true &&
                 itemUri.isNotEmpty &&
-                !seen.add(itemUri)) continue;
+                !seen.add(itemUri)) {
+              continue;
+            }
             entries.add(item);
           }
         } catch (error) {
@@ -1709,7 +1731,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         final name = row['name'];
         if (row['isDirectory'] == true || row['isInaccessible'] == true ||
             uri is! String || uri.isEmpty || name is! String ||
-            !name.toLowerCase().endsWith('.pdf')) continue;
+            !name.toLowerCase().endsWith('.pdf')) {
+          continue;
+        }
         candidates.putIfAbsent(uri, () => row);
       }
       final files = candidates.values.toList(growable: false);
@@ -4254,9 +4278,11 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
       await action(_selectedItems);
       if (mounted) Navigator.of(context).pop();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Action failed: $error')),
       );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -4269,9 +4295,11 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
       final completed = await widget.onDelete(_selectedItems);
       if (completed && mounted) Navigator.of(context).pop();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Delete failed: $error')),
       );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -4455,9 +4483,11 @@ class _PhoneRecentSelectionScreenState extends State<_PhoneRecentSelectionScreen
       await action(_chosen);
       if (mounted) Navigator.of(context).pop();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Action failed: $error')),
       );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -4470,9 +4500,11 @@ class _PhoneRecentSelectionScreenState extends State<_PhoneRecentSelectionScreen
       final completed = await widget.onDelete(_chosen);
       if (completed && mounted) Navigator.of(context).pop();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Delete failed: $error')),
       );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }

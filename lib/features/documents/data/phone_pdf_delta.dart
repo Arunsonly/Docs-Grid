@@ -7,7 +7,9 @@ class PhonePdfDelta {
   /// removed merely because a local filename happens to match.
   static String? _localPathKey(Map<String, Object?> item) {
     if (item['volumeName'] != 'external_primary' ||
-        item['isDirectory'] == true) return null;
+        item['isDirectory'] == true) {
+      return null;
+    }
     final name = item['name'];
     if (name is! String || name.isEmpty) return null;
     final folder = item['folderPath'] as String? ?? '';
@@ -34,18 +36,24 @@ class PhonePdfDelta {
     final mountedSet = mounted.toSet();
     if (previous.isEmpty || observed.isEmpty ||
         mountedSet.length != previous.length ||
-        !mountedSet.containsAll(previous.keys)) return false;
+        !mountedSet.containsAll(previous.keys)) {
+      return false;
+    }
     for (final entry in observed.entries) {
       final old = previous[entry.key];
       final current = entry.value;
       if (old is! Map || current is! Map ||
           old['version'] is! String ||
           old['version'] != current['version'] ||
-          old['label'] != current['label']) return false;
+          old['label'] != current['label']) {
+        return false;
+      }
       final oldGeneration = old['generation'];
       final newGeneration = current['generation'];
       if (oldGeneration is! num || newGeneration is! num ||
-          newGeneration < oldGeneration) return false;
+          newGeneration < oldGeneration) {
+        return false;
+      }
     }
     return true;
   }
@@ -59,7 +67,9 @@ class PhonePdfDelta {
   }) {
     if (verifiedAt == null || now.isBefore(verifiedAt) ||
         now.difference(verifiedAt) >= const Duration(minutes: 5) ||
-        baseline.isEmpty || baseline.length != current.length) return false;
+        baseline.isEmpty || baseline.length != current.length) {
+      return false;
+    }
     for (final entry in baseline.entries) {
       final old = entry.value;
       final fresh = current[entry.key];
@@ -68,7 +78,9 @@ class PhonePdfDelta {
           old['version'] == 'legacy' || old['version'] != fresh['version'] ||
           old['generation'] is! int || (old['generation'] as int) < 0 ||
           old['generation'] != fresh['generation'] ||
-          old['label'] != fresh['label']) return false;
+          old['label'] != fresh['label']) {
+        return false;
+      }
     }
     return true;
   }

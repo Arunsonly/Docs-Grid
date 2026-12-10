@@ -109,7 +109,7 @@ class BackupChain {
       if (bn == series) return 1;
       return _compareSerials(an, bn);
     });
-    if (items.isEmpty || p.basename(items.first.path) != series + '.zip') {
+    if (items.isEmpty || p.basename(items.first.path) != '$series.zip') {
       throw StateError('Original Full Backup is missing.');
     }
     var parent = '';
@@ -233,7 +233,7 @@ class BackupChain {
               throw StateError('An incremental PDF payload is missing.');
             }
             final token = sha256.convert(utf8.encode(id)).toString();
-            final target = File(p.join(working.path, token + '.pdf'));
+            final target = File(p.join(working.path, '$token.pdf'));
             final output = OutputFileStream(target.path);
             try {
               entry.writeContent(output);
@@ -246,7 +246,7 @@ class BackupChain {
             }
             payloads[id] = target;
             checksums[id] = digest;
-            displayNames[id] = record['originalName'] as String? ?? id + '.pdf';
+            displayNames[id] = record['originalName'] as String? ?? '$id.pdf';
           }
           // Each Incremental contains a complete *metadata* snapshot, but only
           // new or modified PDF bytes. The latest snapshot governs restore.
@@ -294,11 +294,11 @@ class BackupChain {
         if (payloads[id] == null ||
             (row['sha256'] is String &&
                 checksums[id] != (row['sha256'] as String).toLowerCase())) {
-          throw StateError('A PDF or parent backup is missing for document ' + id);
+          throw StateError('A PDF or parent backup is missing for document $id');
         }
         composedFiles.add({
           'documentId': id,
-          'entry': 'pdfs/' + sha256.convert(utf8.encode(id)).toString() + '.pdf',
+          'entry': 'pdfs/${sha256.convert(utf8.encode(id))}.pdf',
           'sha256': checksums[id],
           'originalName': displayNames[id],
         });

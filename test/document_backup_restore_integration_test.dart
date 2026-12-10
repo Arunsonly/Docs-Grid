@@ -243,11 +243,11 @@ void main() {
     final operations = Directory('${appSupport.path}/docsgrid/recovery/operations');
     final active = await Directory('${operations.path}/active').create(recursive: true);
     final journal = File('${active.path}/interrupted.jsonl');
-    await journal.writeAsString(jsonEncode({
+    await journal.writeAsString('${jsonEncode({
       'format': 'DocsGridRestoreOperation', 'version': 1,
       'status': 'copying', 'destination': destination.path,
       'pending': pending.path, 'sha256': _pdfHash, 'documentId': 'restore-test',
-    }) + '\n', flush: true);
+    })}\n', flush: true);
     await service.recoverInterruptedRestore();
     expect(await pending.exists(), isFalse);
     expect(await destination.readAsBytes(), _pdfBytes);
@@ -1026,10 +1026,12 @@ void main() {
       final directory = Directory('${root.path}/$name');
       await directory.create();
       await File('${directory.path}/folders.json').writeAsString('[]');
-      if (owned) await File('${directory.path}/operation.json').writeAsString(jsonEncode({
+      if (owned) {
+        await File('${directory.path}/operation.json').writeAsString(jsonEncode({
         'format': 'DocsGridSnapshotOperation', 'version': 1, 'directoryName': name,
         'createdAtUtc': DateTime.now().toUtc().subtract(Duration(hours: hours)).toIso8601String(),
       }));
+      }
       return directory;
     }
     final old = await incomplete('snapshot_interrupted_old', 72);
@@ -1241,7 +1243,7 @@ void main() {
     final oldManifest = jsonDecode(utf8.decode(
         decoded.findFile('manifest.json')!.content as List<int>))
         as Map<String, dynamic>;
-    final fullFolder = Directory(temp.path + '/Full/A001');
+    final fullFolder = Directory('${temp.path}/Full/A001');
     await fullFolder.create(recursive: true);
     final fingerprints = [
       {
@@ -1282,10 +1284,10 @@ void main() {
       final manifest = <String, Object?>{
         ...oldManifest,
         'backupType': parent == null ? 'full' : 'incremental',
-        'backupId': 'backup-' + name,
+        'backupId': 'backup-$name',
         'seriesId': 'A001', 'backupName': name,
         'parentName': parent,
-        'parentBackupId': parent == null ? null : 'backup-' + parent,
+        'parentBackupId': parent == null ? null : 'backup-$parent',
         'metadataFiles': metadata,
         'files': includePdf ? oldManifest['files'] : <Object>[],
         'documentFingerprints': fingerprints,
@@ -1293,14 +1295,14 @@ void main() {
       };
       final bytes = utf8.encode(jsonEncode(manifest));
       zip.addFile(ArchiveFile('manifest.json', bytes.length, bytes));
-      await File(fullFolder.path + '/' + name + '.zip')
+      await File('${fullFolder.path}/$name.zip')
           .writeAsBytes(ZipEncoder().encode(zip), flush: true);
     }
     await writeSeries('A001', includePdf: true,
         updatedName: false, parent: null);
     await writeSeries('I001', includePdf: false,
         updatedName: true, parent: 'A001');
-    final incremental = File(fullFolder.path + '/I001.zip');
+    final incremental = File('${fullFolder.path}/I001.zip');
     final incArchive = ZipDecoder().decodeBytes(await incremental.readAsBytes());
     expect(incArchive.findFile('pdfs/document-1.pdf'), isNull);
     expect(await service.restoreBackup(incremental,

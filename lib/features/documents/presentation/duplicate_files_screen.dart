@@ -59,9 +59,11 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
       setState(() { _result = saved; _loading = false; });
       _scheduleInitialScan();
     } catch (_) {
-      if (mounted) setState(() {
+      if (mounted) {
+        setState(() {
         _loading = false; _error = 'Could not load saved results. Refresh to retry.';
       });
+      }
     }
   }
 
@@ -212,7 +214,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
           title: Text('Move $total ${total == 1 ? "copy" : "copies"} to Recycle Bin?'),
           content: Text(allGroups > 0
               ? 'Warning: all copies in $allGroups duplicate group(s) are selected. No active copy from those groups will remain. Every file will be checked and moved to Recycle Bin, not permanently erased. Continue?'
-              : '${total == 1 ? plan.first.targets.first.name + "\n\n" : ""}Only the requested copies will be moved. Each target and an unselected independent copy will be verified again. At least one copy in each group must remain. No permanent deletion.'),
+              : '${total == 1 ? "${plan.first.targets.first.name}\n\n" : ""}Only the requested copies will be moved. Each target and an unselected independent copy will be verified again. At least one copy in each group must remain. No permanent deletion.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
             FilledButton(onPressed: () => Navigator.pop(dialog, true),

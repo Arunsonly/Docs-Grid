@@ -133,8 +133,10 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
             'name = ? COLLATE NOCASE AND id != ?',
         whereArgs: [draft['name'], if (item != null) item['id']], limit: 1);
       if (duplicates.isNotEmpty) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('A Smart Collection with this name already exists.')));
+        }
         return;
       }
       final now = DateTime.now().toUtc().toIso8601String();
@@ -150,8 +152,10 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
       PortableSnapshotEvents.notifyDataChanged();
       await _load();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not save collection: $error')));
+      }
     }
   }
 
@@ -187,7 +191,7 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
         subtitle: Text(builtIn ? (item['rule_label'] as String) + (hidden ? ' · Hidden' : '') :
           [if ((item['category_id'] as String? ?? '').isNotEmpty) 'Category',
            if (_tagIds(item['tag_ids_json']).isNotEmpty) '${_tagIds(item['tag_ids_json']).length} tags',
-           if (SmartCollectionSelection(item).nameRule.isNotEmpty) 'Name: '+SmartCollectionSelection(item).nameRule,
+           if (SmartCollectionSelection(item).nameRule.isNotEmpty) 'Name: ${SmartCollectionSelection(item).nameRule}',
            SmartCollectionSelection(item).mode == 'manual_v2' ? 'Chosen PDFs only' : SmartCollectionSelection(item).mode == 'hybrid_v2' ? 'Automatic + chosen PDFs' : 'Automatic',
            'No file copies'].join(' · ')),
         trailing: Row(mainAxisSize:MainAxisSize.min,children:[
@@ -267,9 +271,11 @@ class _SmartCollectionResultsState extends State<_SmartCollectionResults> {
         document.storagePath, gridPdf: true,
       );
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not open PDF: $error')),
       );
+      }
     }
   }
 
@@ -465,9 +471,11 @@ class _SmartCollectionEditorState extends State<_SmartCollectionEditor> {
       }
       _schedulePreview();
     } catch(error) {
-      if(mounted) await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+      if(mounted) {
+        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
         title:const Text('Could not load Grid PDFs'),content:Text(error.toString()),
         actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
+      }
     } finally {
       if(mounted) setState(()=>_choosing=false);
     }

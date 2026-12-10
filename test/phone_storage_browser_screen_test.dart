@@ -49,7 +49,7 @@ void main() {
               'isDirectory': false, 'lastModified': oldDate,
             },
           ],
-          onOpenPdf: (_, __) async {},
+          onOpenPdf: (_, _) async {},
         ),
       ),
     ));
@@ -106,7 +106,7 @@ void main() {
               'isDirectory': false, 'lastModified': 1700000000000,
             },
           ],
-          onOpenPdf: (_, __) async {},
+          onOpenPdf: (_, _) async {},
         ),
       ),
     ));
@@ -206,7 +206,7 @@ void main() {
             'lastModified': modifiedAt,
           },
         ],
-        onOpenPdf: (_, __) async {},
+        onOpenPdf: (_, _) async {},
       ),
     ));
     await tester.tap(find.byKey(const ValueKey('phone-folder-Download')));
@@ -225,7 +225,7 @@ void main() {
         {'name':'Unrelated.pdf','uri':'content://unrelated','folderPath':'Internal/Insurance','isDirectory':false},
         {'name':'Also unrelated.pdf','uri':'content://child','folderPath':'Internal/Insurance/Child','isDirectory':false},
         {'name':'Insurance Certificate.pdf','uri':'content://certificate','folderPath':'Internal/Download','isDirectory':false},
-      ], onOpenPdf:(_,__) async {},
+      ], onOpenPdf:(_,_) async {},
     )));
     await tester.enterText(find.byType(TextField),'Insurance');
     await tester.pumpAndSettle();
@@ -266,7 +266,7 @@ void main() {
             'pdfCount': 1,
           },
         ],
-        onOpenPdf: (_, __) async {},
+        onOpenPdf: (_, _) async {},
       ),
     ));
 
@@ -310,7 +310,7 @@ void main() {
             'isDirectory': false,
           },
         ],
-        onOpenPdf: (_, __) async {},
+        onOpenPdf: (_, _) async {},
       ),
     ));
     expect(find.text('Android'), findsNothing);
@@ -345,7 +345,7 @@ void main() {
             'isDirectory': false,
           },
         ],
-        onOpenPdf: (_, __) async {},
+        onOpenPdf: (_, _) async {},
         ),
       ),
     ));
@@ -463,7 +463,7 @@ void main() {
               'isDirectory': false,
             },
           ],
-          onOpenPdf: (_, __) async {},
+          onOpenPdf: (_, _) async {},
         ),
       ),
     ));
@@ -485,7 +485,7 @@ void main() {
         entries: const [
           {'name': 'Policy.pdf', 'uri': 'content://policy', 'folderPath': '', 'path': 'Documents/Work Files', 'isDirectory': false},
         ],
-        onOpenPdf: (_, __) async {},
+        onOpenPdf: (_, _) async {},
       ),
     ));
 
@@ -527,7 +527,7 @@ void main() {
                 builder: (_) => PhoneStorageBrowserScreen(
                   rootName: 'Phone Storage',
                   entries: actionEntries,
-                  onOpenPdf: (_, __) async {},
+                  onOpenPdf: (_, _) async {},
                   onMovePdf: onMove,
                   onMoveWithinPhone: onMoveWithinPhone,
                   onRenamePdf: onRename,
@@ -575,15 +575,15 @@ void main() {
             rootName: 'Internal Storage',
             embedded: true,
             entries: entries,
-            onOpenPdf: (_, __) async {},
-            onRenamePdf: (_, __) async {
+            onOpenPdf: (_, _) async {},
+            onRenamePdf: (_, _) async {
               refresh(() => entries = [
                 {'name': 'Renamed.pdf', 'uri': 'content://renamed',
                  'folderPath': 'Internal/Policies', 'isDirectory': false},
               ]);
               return true;
             },
-            onTrashPdf: (_, __) async {
+            onTrashPdf: (_, _) async {
               refresh(() => entries = []);
               return true;
             },
@@ -622,7 +622,7 @@ void main() {
               'isDirectory': false,
             },
           ],
-          onOpenPdf: (_, __) async {},
+          onOpenPdf: (_, _) async {},
         ),
       ),
     ));
@@ -633,12 +633,12 @@ void main() {
   testWidgets('Phone PDF menu adds Move above Move to Grid without changing other actions',
       (tester) async {
     await openActionBrowser(tester,
-      onShare: (_, __) async {},
-      onStar: (_, __) async {},
-      onRename: (_, __) async => false,
-      onMove: (_, __) async => false,
-      onMoveWithinPhone: (_, __) async => false,
-      onTrash: (_, __) async => false,
+      onShare: (_, _) async {},
+      onStar: (_, _) async {},
+      onRename: (_, _) async => false,
+      onMove: (_, _) async => false,
+      onMoveWithinPhone: (_, _) async => false,
+      onTrash: (_, _) async => false,
     );
     await tester.tap(find.byType(PopupMenuButton<String>));
     await tester.pumpAndSettle();
@@ -661,7 +661,7 @@ void main() {
         moved = '$uri|$name';
         return true;
       },
-      onMove: (_, __) => throw StateError('Move to Grid must not run'),
+      onMove: (_, _) => throw StateError('Move to Grid must not run'),
     );
     await selectAction(tester, 'Move');
     expect(moved, 'content://document/policy|Policy.pdf');
@@ -671,7 +671,7 @@ void main() {
   testWidgets('cancelled Phone Move keeps browser in its current folder',
       (tester) async {
     await openActionBrowser(tester,
-      onMoveWithinPhone: (_, __) async => false,
+      onMoveWithinPhone: (_, _) async => false,
     );
     await selectAction(tester, 'Move');
     expect(find.text('Personal Documents'), findsOneWidget);
@@ -729,42 +729,42 @@ void main() {
   });
 
   testWidgets('successful Move closes the stale Phone Storage snapshot', (tester) async {
-    await openActionBrowser(tester, onMove: (_, __) async => true);
+    await openActionBrowser(tester, onMove: (_, _) async => true);
     await selectAction(tester, 'Move to Grid');
     expect(find.text('Open browser'), findsOneWidget);
     expect(find.text('Phone Storage'), findsNothing);
   });
 
   testWidgets('duplicate Move keeps the selected folder browser open', (tester) async {
-    await openActionBrowser(tester, onMove: (_, __) async => false);
+    await openActionBrowser(tester, onMove: (_, _) async => false);
     await selectAction(tester, 'Move to Grid');
     expect(find.text('Personal Documents'), findsOneWidget);
     expect(find.text('Policy.pdf'), findsOneWidget);
   });
 
   testWidgets('successful Rename closes the stale Phone Storage snapshot', (tester) async {
-    await openActionBrowser(tester, onRename: (_, __) async => true);
+    await openActionBrowser(tester, onRename: (_, _) async => true);
     await selectAction(tester, 'Rename');
     expect(find.text('Open browser'), findsOneWidget);
     expect(find.text('Phone Storage'), findsNothing);
   });
 
   testWidgets('failed Rename keeps the selected folder browser open', (tester) async {
-    await openActionBrowser(tester, onRename: (_, __) async => false);
+    await openActionBrowser(tester, onRename: (_, _) async => false);
     await selectAction(tester, 'Rename');
     expect(find.text('Personal Documents'), findsOneWidget);
     expect(find.text('Policy.pdf'), findsOneWidget);
   });
 
   testWidgets('successful Recycle Bin move closes the stale browser', (tester) async {
-    await openActionBrowser(tester, onTrash: (_, __) async => true);
+    await openActionBrowser(tester, onTrash: (_, _) async => true);
     await selectAction(tester, 'Delete');
     expect(find.text('Open browser'), findsOneWidget);
     expect(find.text('Phone Storage'), findsNothing);
   });
 
   testWidgets('Share does not close the selected folder browser', (tester) async {
-    await openActionBrowser(tester, onShare: (_, __) async {});
+    await openActionBrowser(tester, onShare: (_, _) async {});
     await selectAction(tester, 'Share PDF');
     expect(find.text('Personal Documents'), findsOneWidget);
     expect(find.text('Policy.pdf'), findsOneWidget);
@@ -789,7 +789,7 @@ void main() {
           },
         ],
         embedded: true,
-        onOpenPdf: (_, __) async {},
+        onOpenPdf: (_, _) async {},
       )),
     ));
     expect(find.text('Internal'), findsNothing);
@@ -816,7 +816,7 @@ void main() {
           },
         ],
         embedded: true,
-        onOpenPdf: (_, __) async {},
+        onOpenPdf: (_, _) async {},
       )),
     ));
     expect(find.text('My Policies'), findsNothing);
@@ -846,7 +846,7 @@ void main() {
           rootName: 'Internal Storage',
           embedded: true,
           entries: files,
-          onOpenPdf: (_, __) async { opened++; },
+          onOpenPdf: (_, _) async { opened++; },
           onShareSelectedPdfs: (chosen) async { shared = chosen; },
         ),
         bottomNavigationBar: BottomNavigationBar(
@@ -939,7 +939,7 @@ void main() {
              'path': 'Internal/Two', 'folderPath': 'Internal/Two',
              'isDirectory': false, 'sizeBytes': 200},
           ],
-          onOpenPdf: (_, __) async { opened++; },
+          onOpenPdf: (_, _) async { opened++; },
           onMoveSelectedWithinPhone: (chosen) async {
             movedCalls++;
             expect(chosen.length, 2);

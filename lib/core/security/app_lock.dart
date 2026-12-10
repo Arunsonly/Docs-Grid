@@ -202,8 +202,10 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
   Future<void> _unlock() async {
     setState(() => _message = null);
     final success = await _lock.unlock();
-    if (mounted && !success) setState(() => _message =
+    if (mounted && !success) {
+      setState(() => _message =
         'Authentication was not completed. Use your device screen lock and try again.');
+    }
   }
 
   @override
@@ -260,8 +262,10 @@ class _AppLockScreenState extends State<AppLockScreen> {
           content: Text('Unlock was not completed. Set up your phone’s screen lock if needed.')));
       }
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not save App Lock.')));
+      }
     } finally { if (mounted) setState(() => _busy = false); }
   }
 
@@ -269,8 +273,10 @@ class _AppLockScreenState extends State<AppLockScreen> {
     setState(() => _busy = true);
     try { await _lock.setTimeout(seconds); }
     catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not save lock timeout.')));
+      }
     } finally { if (mounted) setState(() => _busy = false); }
   }
 

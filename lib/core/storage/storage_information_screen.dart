@@ -167,10 +167,10 @@ class _StorageInformationScreenState extends State<StorageInformationScreen> {
 
   String _size(Object? value) {
     if(value is! num) return 'Unavailable';
-    if(value>=1073741824) return (value/1073741824).toStringAsFixed(2)+' GB';
-    if(value>=1048576) return (value/1048576).toStringAsFixed(1)+' MB';
-    if(value>=1024) return (value/1024).toStringAsFixed(1)+' KB';
-    return value.toString()+' B';
+    if(value>=1073741824) return '${(value/1073741824).toStringAsFixed(2)} GB';
+    if(value>=1048576) return '${(value/1048576).toStringAsFixed(1)} MB';
+    if(value>=1024) return '${(value/1024).toStringAsFixed(1)} KB';
+    return '$value B';
   }
 
   @override

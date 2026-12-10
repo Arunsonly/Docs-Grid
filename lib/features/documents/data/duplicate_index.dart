@@ -27,7 +27,9 @@ class DuplicateFile {
     final name = row['name'];
     if (row['isDirectory'] == true || row['isInaccessible'] == true ||
         uri is! String || uri.isEmpty || name is! String ||
-        !name.toLowerCase().endsWith('.pdf')) return null;
+        !name.toLowerCase().endsWith('.pdf')) {
+      return null;
+    }
     return DuplicateFile(id: 'phone:$uri', uri: uri, name: name,
       path: (row['folderPath'] ?? row['path'] ?? '').toString(),
       size: (row['sizeBytes'] as num?)?.toInt() ?? 0, grid: false,

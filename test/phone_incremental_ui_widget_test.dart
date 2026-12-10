@@ -33,7 +33,7 @@ void main() {
               embedded: true,
               rootName: 'Internal Storage',
               entries: entries,
-              onOpenPdf: (_, __) async {},
+              onOpenPdf: (_, _) async {},
             ),
           ),
         ));
@@ -75,7 +75,7 @@ void main() {
             for (var i = 0; i < 250; i++)
               pdf('content://media/external_primary/file/$i', 'Item_$i.pdf'),
           ],
-          onOpenPdf: (_, __) async {},
+          onOpenPdf: (_, _) async {},
         ),
       ),
     ));

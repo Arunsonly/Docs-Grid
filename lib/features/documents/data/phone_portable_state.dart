@@ -325,7 +325,9 @@ class PhonePortableState {
       if (!include) return;
       final current = _readRecords(prefs.getStringList(key));
       if (current.any((e) => e['referenceId'] == selectedReferenceId ||
-          e['uri'] == selectedUri)) return;
+          e['uri'] == selectedUri)) {
+        return;
+      }
       current.insert(0, restored);
       if (!await prefs.setStringList(key,
           (key == recentKey ? current.take(20) : current).map(jsonEncode).toList())) {

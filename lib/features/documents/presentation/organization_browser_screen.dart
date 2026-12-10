@@ -284,8 +284,10 @@ class _OrganizationResultsState extends State<_OrganizationResults> {
         await _reload(refreshGroup: true);
       }
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not complete PDF action.')));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -299,8 +301,10 @@ class _OrganizationResultsState extends State<_OrganizationResults> {
       await widget.onBulkAction(ids, action);
       if (mounted) await _reload(refreshGroup: true);
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not complete selected PDF action.')));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }

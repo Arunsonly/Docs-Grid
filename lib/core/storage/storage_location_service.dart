@@ -1285,8 +1285,10 @@ class StorageLocationService {
           'isSizeIncomplete':inaccessible.isNotEmpty || totalUnknownSizes > 0});
       }
     }
-    if(inaccessible.isNotEmpty) entries.add({'name':'${inaccessible.length} inaccessible folder(s)',
+    if(inaccessible.isNotEmpty) {
+      entries.add({'name':'${inaccessible.length} inaccessible folder(s)',
       'uri':'','folderPath':'','isDirectory':true,'isInaccessibleSummary':true,'inaccessibleCount':inaccessible.length});
+    }
     return entries;
   }
 

@@ -87,14 +87,18 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
       if (_preciseEnabled) {
         await ReminderNotifications.instance.disablePreciseReminders();
       } else if (!await ReminderNotifications.instance.enablePreciseReminders()) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Precise alarms were not enabled. Standard reminders remain available.')));
+        }
         return;
       }
       await _repository.rescheduleEnabled();
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('Could not change reminder timing. Your reminders remain saved.')));
+      }
     } finally {
       if (mounted) {
         await _refreshNotificationPermission();
@@ -108,9 +112,11 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
       await _repository.rescheduleEnabled();
       await _refresh();
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not retry alerts. Your reminders remain saved.')),
       );
+      }
     }
   }
 

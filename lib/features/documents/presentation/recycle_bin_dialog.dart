@@ -183,10 +183,12 @@ class _RecycleBinDialogState extends State<RecycleBinDialog> {
         await widget.deleteFolder(id);
       }
       succeeded = true;
-      if (mounted) setState(() {
+      if (mounted) {
+        setState(() {
         _folders.removeWhere((item) => item['id'] == id);
         _selectedFolders.remove(id);
       });
+      }
     } catch (e) {
       await _error('Folder Recycle Bin action failed', e);
     } finally {
@@ -208,10 +210,12 @@ class _RecycleBinDialogState extends State<RecycleBinDialog> {
         await widget.deletePdf(pdf);
       }
       succeeded = true;
-      if (mounted) setState(() {
+      if (mounted) {
+        setState(() {
         _pdfs.removeWhere((item) => item.id == pdf.id);
         _selectedPdfs.remove(pdf.id);
       });
+      }
     } catch (e) {
       await _error('PDF Recycle Bin action failed', e);
     } finally {
@@ -261,7 +265,8 @@ class _RecycleBinDialogState extends State<RecycleBinDialog> {
         failures.add('${pdf.name}.pdf: $e');
       }
     }
-    if (mounted) setState(() {
+    if (mounted) {
+      setState(() {
       _busy = false;
       if (failures.isEmpty) {
         _selecting = false;
@@ -269,6 +274,7 @@ class _RecycleBinDialogState extends State<RecycleBinDialog> {
         _selectedPdfs.clear();
       }
     });
+    }
     if (deleted && mounted) await _refresh(pdfChanged: pdfChanged);
     if (failures.isNotEmpty && mounted) {
       await _error('Some items could not be deleted',

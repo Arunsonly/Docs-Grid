@@ -42,7 +42,9 @@ class PhoneTrashOrigin {
     if (source is! String || source.isEmpty ||
         folder is! String || folder.isEmpty ||
         root is! String || root.isEmpty ||
-        name is! String || name.isEmpty) return null;
+        name is! String || name.isEmpty) {
+      return null;
+    }
     return PhoneTrashOrigin(
       sourceUri: source, folderPath: folder,
       rootUri: root, displayName: name,
@@ -117,7 +119,9 @@ class PhoneTrashOrigin {
       for (final root in granted) {
         final u = Uri.tryParse(root['uri']!);
         if (u == null || u.scheme != 'content' ||
-            u.authority != source.authority) continue;
+            u.authority != source.authority) {
+          continue;
+        }
         final rootParts = u.pathSegments;
         final rootTreeAt = rootParts.indexOf('tree');
         if (rootTreeAt >= 0 && rootTreeAt + 1 < rootParts.length &&

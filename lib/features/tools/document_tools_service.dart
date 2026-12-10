@@ -416,7 +416,7 @@ class DocumentToolsService {
           throw StateError('Backup series contains an unexpected directory.');
         }
         final name = item['name'] as String? ?? '';
-        if (name != series + '.zip' &&
+        if (name != '$series.zip' &&
             !RegExp(r'^I[0-9]{3,}\.zip$').hasMatch(name)) {
           throw StateError('Backup series contains an unknown file.');
         }
@@ -474,8 +474,7 @@ class DocumentToolsService {
     final children = await storage.listDirectory(destinationTreeUri);
     final exportName = legacy ? id : id;
     if (children.any((entry) => entry['name'] == exportName)) {
-      throw StateError('This destination already contains ' + exportName +
-          '. Select another folder; no existing backup will be overwritten.');
+      throw StateError('This destination already contains $exportName. Select another folder; no existing backup will be overwritten.');
     }
     final destination = legacy ? destinationTreeUri :
         await storage.createDirectory(
@@ -1031,7 +1030,9 @@ class DocumentToolsService {
       if (p.basename(directory.path).toLowerCase() == 'full') {
         await for (final child in directory.list(followLinks: false)) {
           if (child is! Directory ||
-              !BackupChain.validSeriesName(p.basename(child.path))) continue;
+              !BackupChain.validSeriesName(p.basename(child.path))) {
+            continue;
+          }
           await for (final member in child.list(followLinks: false)) {
             if (member is File &&
                 p.extension(member.path).toLowerCase() == '.zip') {
@@ -3005,7 +3006,9 @@ Future<int?> _restoreBackupLocked(
     var totalBytes = 0;
     for (final entry in entries) {
       if (entry['isDirectory'] != true ||
-          !(entry['name'] as String? ?? '').startsWith('snapshot_')) continue;
+          !(entry['name'] as String? ?? '').startsWith('snapshot_')) {
+        continue;
+      }
       try {
         final uri = entry['uri'] as String;
         final verified = await _readVerifiedSnapshot(uri);
@@ -3014,7 +3017,9 @@ Future<int?> _restoreBackupLocked(
         final raw = jsonDecode(verified['manifestText'] as String) as Map;
         // Missing ownership/time data in legacy snapshots means retain, not delete.
         if (raw['app'] != 'DocsGrid' || raw['createdAtUtc'] is! String ||
-            !(raw['createdAtUtc'] as String).endsWith('Z')) continue;
+            !(raw['createdAtUtc'] as String).endsWith('Z')) {
+          continue;
+        }
         final at = DateTime.parse(raw['createdAtUtc'] as String);
         final manifest = verified['manifest'] as PortableSnapshotManifest;
         final children = await storage.listDirectory(uri);
@@ -3024,11 +3029,15 @@ Future<int?> _restoreBackupLocked(
         final marker = jsonDecode(await storage.readTextFile(
             await _findChildUri(uri, 'operation.json')));
         if (marker is! Map || marker['format'] != 'DocsGridSnapshotOperation' ||
-            marker['version'] != 1 || marker['directoryName'] != entry['name']) continue;
+            marker['version'] != 1 || marker['directoryName'] != entry['name']) {
+          continue;
+        }
         final expected = {'manifest.json', ...manifest.files.map((f) => f.path),
           if (children.any((child) => child['name'] == 'operation.json')) 'operation.json'};
         if (children.length != expected.length || children.any((child) =>
-            child['isDirectory'] == true || !expected.contains(child['name']))) continue;
+            child['isDirectory'] == true || !expected.contains(child['name']))) {
+          continue;
+        }
         final bytes = manifest.files.fold<int>(0, (n, file) => n + file.sizeBytes) +
             utf8.encode(verified['manifestText'] as String).length;
         totalBytes += bytes;
@@ -3049,12 +3058,16 @@ Future<int?> _restoreBackupLocked(
       final directory = Directory.fromUri(Uri.parse(point.uri));
       try {
         if (await FileSystemEntity.type(directory.path, followLinks: false) !=
-            FileSystemEntityType.directory) continue;
+            FileSystemEntityType.directory) {
+          continue;
+        }
         final children = await directory.list(followLinks: false).toList();
         final expected = {'manifest.json', ...manifests[point.uri]!.files.map((f) => f.path),
           if (children.any((child) => p.basename(child.path) == 'operation.json')) 'operation.json'};
         if (children.length != expected.length || children.any((child) =>
-            child is! File || !expected.contains(p.basename(child.path)))) continue;
+            child is! File || !expected.contains(p.basename(child.path)))) {
+          continue;
+        }
         await _readVerifiedSnapshot(point.uri);
         // Invalidate recovery first. Never recursively remove an unknown child.
         await File(p.join(directory.path, 'manifest.json')).delete();
@@ -3071,13 +3084,17 @@ Future<int?> _restoreBackupLocked(
     if (points.length - removed >= 2) {
       for (final entry in entries) {
         if (entry['isDirectory'] != true ||
-            !(entry['name'] as String? ?? '').startsWith('snapshot_')) continue;
+            !(entry['name'] as String? ?? '').startsWith('snapshot_')) {
+          continue;
+        }
         final uri = entry['uri'] as String;
         if (!uri.startsWith('file://')) continue;
         final directory = Directory.fromUri(Uri.parse(uri));
         try {
           if (await FileSystemEntity.type(directory.path, followLinks: false) !=
-              FileSystemEntityType.directory) continue;
+              FileSystemEntityType.directory) {
+            continue;
+          }
           final children = await directory.list(followLinks: false).toList();
           final allowed = {'operation.json',
             ...PortableSnapshotManifest.supportedTableNames.map((name) => '$name.json')};
@@ -3086,7 +3103,9 @@ Future<int?> _restoreBackupLocked(
           final value = jsonDecode(await marker.readAsString());
           if (value is! Map || value['format'] != 'DocsGridSnapshotOperation' ||
               value['version'] != 1 || value['directoryName'] != entry['name'] ||
-              value['createdAtUtc'] is! String || !(value['createdAtUtc'] as String).endsWith('Z')) continue;
+              value['createdAtUtc'] is! String || !(value['createdAtUtc'] as String).endsWith('Z')) {
+            continue;
+          }
           final age = DateTime.now().toUtc().difference(DateTime.parse(value['createdAtUtc'] as String));
           if (age < const Duration(hours: 48)) continue;
           // Recheck completion immediately before deleting enumerated metadata.

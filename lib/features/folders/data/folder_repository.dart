@@ -57,10 +57,14 @@ class FolderRepository {
           .split('/').where((part) => part.isNotEmpty).toList();
       for (var i = 1; i < parts.length - 1; i++) {
         if (parts[i - 1].toLowerCase() != 'folders' ||
-            !RegExp(r'^Restored_[0-9]{12,}$').hasMatch(parts[i])) continue;
+            !RegExp(r'^Restored_[0-9]{12,}$').hasMatch(parts[i])) {
+          continue;
+        }
         final remaining = parts.skip(i + 1);
         if (remaining.isNotEmpty && remaining.every((part) =>
-            RegExp(r'^.+_[0-9a-fA-F]{8}$').hasMatch(part))) return true;
+            RegExp(r'^.+_[0-9a-fA-F]{8}$').hasMatch(part))) {
+          return true;
+        }
       }
     } catch (_) {
       // Unrecognized URIs must not be classified as legacy restoration.

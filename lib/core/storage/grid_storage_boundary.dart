@@ -95,9 +95,11 @@ class GridStorageBoundary {
     String? volumeName,
   }) {
     final candidate = _normalize(path);
-    if (candidate.isEmpty) return scanRootUri != null &&
+    if (candidate.isEmpty) {
+      return scanRootUri != null &&
         _activeRoot.isNotEmpty &&
         _normalize(scanRootUri) == _activeRoot;
+    }
     if (_atOrUnder(candidate, _activeRoot)) { return true; }
 
     // The old built-in Android managed paths remain protected during recovery
