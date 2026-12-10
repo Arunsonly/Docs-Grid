@@ -466,4 +466,163 @@ void main() {
     expect((await SharedPreferences.getInstance()).getStringList(PhoneRecentHistory.storageKey), hasLength(1));
     await disposeScreen(tester);
   });
+
+
+  testWidgets('Recent Grid unstar preserves file and document identity', (tester) async {
+    await insertPdf('policy', 'Policy');
+    await db.update('documents', {'is_favorite': 1}, where: 'id = ?', whereArgs: ['policy']);
+    File('${root.path}/policy.pdf').writeAsStringSync('%PDF-1.4 policy');
+    await home(tester);
+    await action(tester, 'Policy', 'Remove from Star');
+    final row = (await db.query('documents')).single;
+    expect(row['id'], 'policy');
+    expect(row['is_favorite'], 0);
+    expect(File(row['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid failed native open does not mark PDF opened', (tester) async {
+    final openedUris = <String>[];
+    mockNative((call) async {
+      if (call.method == 'openPdf') {
+        openedUris.add(call.arguments['uri'] as String);
+        return false;
+      }
+      throw MissingPluginException(call.method);
+    });
+    await gridPolicy(tester);
+    await tap(tester, find.byKey(const ValueKey('recent-policy')));
+    await waitFor(tester, find.textContaining('Could not open PDF:'));
+    expect(openedUris, [Uri.file('${root.path}/policy.pdf').toString()]);
+    expect((await db.query('documents')).single['last_opened_at'], isNull);
+    expect(File('${root.path}/policy.pdf').readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid native open success records activity without changing PDF bytes', (tester) async {
+    final openedUris = <String>[];
+    mockNative((call) async {
+      if (call.method == 'openPdf') {
+        openedUris.add(call.arguments['uri'] as String);
+        return true;
+      }
+      throw MissingPluginException(call.method);
+    });
+    await gridPolicy(tester);
+    await tap(tester, find.byKey(const ValueKey('recent-policy')));
+    final row = (await db.query('documents')).single;
+    expect(openedUris, [Uri.file('${root.path}/policy.pdf').toString()]);
+    expect(row['last_opened_at'], isNotNull);
+    expect(row['id'], 'policy');
+    expect(File(row['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid bulk delete cancellation preserves selected source', (tester) async {
+    await gridPolicy(tester);
+    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Delete'));
+    await waitFor(tester, find.text('Move 1 file to recycle bin?'));
+    await tap(tester, find.text('Cancel'));
+    expect(find.text('1 selected'), findsOneWidget);
+    expect((await db.query('documents')).single['deleted_at'], isNull);
+    expect(File('${root.path}/policy.pdf').readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid bulk delete confirmation retains archived PDF bytes', (tester) async {
+    await gridPolicy(tester);
+    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Delete'));
+    await tap(tester, find.text('Move to recycle bin'));
+    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
+    final row = (await db.query('documents')).single;
+    expect(row['id'], 'policy');
+    expect(row['deleted_at'], isNotNull);
+    expect(File(row['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid bulk copy creates distinct verified PDF and keeps source', (tester) async {
+    await gridPolicy(tester);
+    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Copy'));
+    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
+    final rows = await db.query('documents');
+    expect(rows, hasLength(2));
+    final original = rows.singleWhere((row) => row['id'] == 'policy');
+    final copy = rows.singleWhere((row) => row['id'] != 'policy');
+    expect(copy['name'], 'Policy copy');
+    expect(copy['storage_uri'], isNot(original['storage_uri']));
+    expect(File(copy['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
+    expect(File(original['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent Grid bulk copy missing source leaves original metadata intact', (tester) async {
+    await gridPolicy(tester);
+    File('${root.path}/policy.pdf').deleteSync();
+    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Copy'));
+    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
+    final row = (await db.query('documents')).single;
+    expect(row['id'], 'policy');
+    expect(row['storage_uri'], '${root.path}/policy.pdf');
+    expect(row['deleted_at'], isNull);
+    expect(File('${root.path}/policy.pdf').existsSync(), isFalse);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent known folder location displays actual saved path', (tester) async {
+    await home(tester, phone: true);
+    await action(tester, 'Phone policy.pdf', 'File Location');
+    expect(find.text('Download/Insurance'), findsOneWidget);
+    expect(find.text('Open folder'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent details retains provider URI and saved reference', (tester) async {
+    await home(tester, phone: true);
+    final prefs = await SharedPreferences.getInstance();
+    final before = prefs.getStringList(PhoneRecentHistory.storageKey);
+    await action(tester, 'Phone policy.pdf', 'Details');
+    await waitFor(tester, find.text('Full PDF name'));
+    expect(find.text('Phone Storage'), findsWidgets);
+    expect(find.text('Download/Insurance/Phone policy.pdf'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), before);
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent share staging denial preserves provider shortcut', (tester) async {
+    final calls = <String>[];
+    mockNative((call) async {
+      calls.add(call.method);
+      if (call.method == 'copyPdfToPath') {
+        throw PlatformException(code: 'PERMISSION_DENIED');
+      }
+      throw MissingPluginException(call.method);
+    });
+    await home(tester, phone: true);
+    final prefs = await SharedPreferences.getInstance();
+    final before = prefs.getStringList(PhoneRecentHistory.storageKey);
+    await action(tester, 'Phone policy.pdf', 'Share PDF');
+    await waitFor(tester, find.textContaining('Could not share PDF:'));
+    expect(calls, contains('copyPdfToPath'));
+    expect(calls, isNot(contains('deletePdf')));
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), before);
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
 }
