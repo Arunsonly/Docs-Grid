@@ -4,6 +4,9 @@ import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/features/categories/data/category_repository.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
 import 'package:docs_grid/features/history/data/history_repository.dart';
+import 'package:docs_grid/features/folders/data/folder_repository.dart';
+import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
+import 'package:flutter/services.dart';
 import 'package:docs_grid/features/reminders/data/reminder_repository.dart';
 import 'package:docs_grid/features/tools/document_tools_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,6 +19,8 @@ void main() {
   late AppDatabase database;
   late Database db;
   const stamp = '2026-01-01T00:00:00.000Z';
+  const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   setUpAll(() {
     sqfliteFfiInit();
@@ -25,6 +30,12 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     root = await Directory.systemTemp.createTemp('docsgrid_coverage_db_');
+    messenger.setMockMethodCallHandler(pathChannel, (call) async {
+      if (call.method == 'getApplicationDocumentsDirectory' ||
+          call.method == 'getApplicationSupportDirectory' ||
+          call.method == 'getTemporaryDirectory') return root.path;
+      throw MissingPluginException(call.method);
+    });
     final schema = AppDatabase.forTesting(() => throw StateError('unused'));
     database = AppDatabase.forTesting(() =>
         schema.openProductionSchemaForTesting('${root.path}/library.db'));
@@ -33,6 +44,7 @@ void main() {
 
   tearDown(() async {
     await db.close();
+    messenger.setMockMethodCallHandler(pathChannel, null);
     await root.delete(recursive: true);
   });
 
@@ -225,4 +237,124 @@ void main() {
     }
     expect(await db.query('documents', orderBy: 'id'), before);
   });
+
+  test('copy PDF into nested private folder preserves original bytes and allocates distinct identity', () async {
+    final original = await insertPdf('source', 'Policy', favorite: true);
+    final bytes = await original.readAsBytes();
+    await db.insert('folders', {'id': 'parent', 'name': 'Parent',
+      'created_at': stamp, 'updated_at': stamp});
+    await db.insert('folders', {'id': 'child', 'name': 'Child', 'parent_id': 'parent',
+      'created_at': stamp, 'updated_at': stamp});
+    final repo = DocumentRepository(database: database);
+    final source = (await repo.getById('source'))!;
+    final copy = await repo.copyDocument(source, targetFolderId: 'child');
+    expect(copy.id, isNot(source.id));
+    expect(copy.name, 'Policy copy');
+    expect(copy.folderId, 'child');
+    expect(copy.isFavorite, isFalse);
+    expect(copy.storagePath, isNot(original.path));
+    expect(await File(copy.storagePath).readAsBytes(), bytes);
+    expect(await original.readAsBytes(), bytes);
+    final second = await repo.copyDocument(source, targetFolderId: 'child');
+    expect(second.id, isNot(copy.id));
+    expect(second.storagePath, isNot(copy.storagePath));
+    expect(await File(second.storagePath).readAsBytes(), bytes);
+    expect(await repo.countInFolder('child'), 2);
+    expect((await repo.getById('source'))!.isFavorite, isTrue);
+    expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+  });
+
+  test('copy rejects a stale source record and removes only its uncommitted target', () async {
+    final original = await insertPdf('source', 'Policy');
+    final repo = DocumentRepository(database: database);
+    final source = (await repo.getById('source'))!;
+    final bytes = await original.readAsBytes();
+    await db.update('documents', {'deleted_at': stamp}, where: 'id = ?', whereArgs: ['source']);
+    await expectLater(repo.copyDocument(source), throwsStateError);
+    expect(await original.readAsBytes(), bytes);
+    expect(await db.query('documents'), hasLength(1));
+    final target = Directory('${root.path}/DocsGrid/PDFs');
+    expect(await target.list().toList(), isEmpty);
+  });
+
+  test('renaming a private PDF keeps its stable ID and updates the physical locator', () async {
+    final original = await insertPdf('source', 'Policy');
+    final bytes = await original.readAsBytes();
+    final repo = DocumentRepository(database: database);
+    final before = (await repo.getById('source'))!;
+    await expectLater(repo.rename(before, '  '), throwsArgumentError);
+    await repo.rename(before, 'Renewal.pdf');
+    final after = (await repo.getById('source'))!;
+    expect(after.id, before.id);
+    expect(after.name, 'Renewal');
+    expect(after.storagePath, '${root.path}/Renewal.pdf');
+    expect(await original.exists(), isFalse);
+    expect(await File(after.storagePath).readAsBytes(), bytes);
+    expect(await db.query('documents'), hasLength(1));
+    expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+  });
+
+  test('renaming a private folder updates nested document locators without changing identities', () async {
+    await db.insert('folders', {'id': 'parent', 'name': 'Original',
+      'created_at': stamp, 'updated_at': stamp});
+    await db.insert('folders', {'id': 'child', 'name': 'Child', 'parent_id': 'parent',
+      'created_at': stamp, 'updated_at': stamp});
+    final original = File('${root.path}/DocsGrid/PDFs/Original/Child/Policy.pdf');
+    await original.parent.create(recursive: true);
+    await original.writeAsString('%PDF-1.4\nfixture\n%%EOF');
+    final bytes = await original.readAsBytes();
+    await db.insert('documents', {'id': 'policy', 'name': 'Policy',
+      'storage_uri': original.path, 'folder_id': 'child', 'size_bytes': bytes.length,
+      'created_at': stamp, 'updated_at': stamp});
+    final folders = FolderRepository(database: database);
+    await folders.rename('parent', 'Renamed');
+    final row = (await db.query('documents')).single;
+    expect(row['id'], 'policy');
+    expect(row['folder_id'], 'child');
+    expect(row['storage_uri'], '${root.path}/DocsGrid/PDFs/Renamed/Child/Policy.pdf');
+    expect(await original.exists(), isFalse);
+    expect(await File(row['storage_uri'] as String).readAsBytes(), bytes);
+    expect((await db.query('folders', where: 'id = ?', whereArgs: ['parent'])).single['name'], 'Renamed');
+    final pins = QuickAccessRepository(database: database);
+    expect((await pins.folderPath('child')).map((f) => f.name), ['Renamed', 'Child']);
+    expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+  });
+
+  test('clearing Recent keeps favorites, recycled records and PDF contents intact', () async {
+    final a = await insertPdf('a', 'Policy', favorite: true, opened: stamp);
+    final b = await insertPdf('b', 'Recycled', deleted: true, opened: stamp);
+    final bytesA = await a.readAsBytes();
+    final bytesB = await b.readAsBytes();
+    final repo = DocumentRepository(database: database);
+    await repo.clearOpenedHistory();
+    expect(await repo.listPage(recentOnly: true).then((p) => p.items), isEmpty);
+    expect((await repo.listAllStarred()).single.id, 'a');
+    final rows = await db.query('documents', orderBy: 'id');
+    expect(rows.first['last_opened_at'], isNull);
+    expect(rows.last['last_opened_at'], stamp);
+    expect(rows.last['deleted_at'], stamp);
+    expect(await a.readAsBytes(), bytesA);
+    expect(await b.readAsBytes(), bytesB);
+  });
+
+  test('Quick Access rejects stale order and inaccessible folders without mutating saved shortcuts', () async {
+    await db.insert('folders', {'id': 'a', 'name': 'Active', 'created_at': stamp, 'updated_at': stamp});
+    await db.insert('folders', {'id': 'b', 'name': 'Deleted', 'created_at': stamp,
+      'updated_at': stamp, 'deleted_at': stamp});
+    final repo = QuickAccessRepository(database: database);
+    const a = QuickPin(PinKind.folder, 'a');
+    const b = QuickPin(PinKind.folder, 'b');
+    const c = QuickPin(PinKind.category, 'insurance');
+    await repo.pin(a);
+    await repo.pin(c);
+    await expectLater(repo.pin(b), throwsStateError);
+    await expectLater(repo.reorder([a, a]), throwsStateError);
+    await expectLater(repo.reorder([a]), throwsStateError);
+    await expectLater(repo.reorder([a, b]), throwsStateError);
+    expect((await repo.list()).map((p) => p.key), [a.key, c.key]);
+    expect((await repo.choices(PinKind.folder)).map((p) => p.id), ['a']);
+    await expectLater(repo.folderPath('b'), throwsStateError);
+    expect(await db.query('folders'), hasLength(2));
+  });
+
 }

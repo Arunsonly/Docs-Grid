@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/core/database/document_defaults.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
+import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
+import 'package:docs_grid/features/documents/presentation/quick_access_card.dart';
 import 'package:docs_grid/features/documents/presentation/profile_document_picker.dart';
 import 'package:docs_grid/features/documents/presentation/documents_screen.dart';
 import 'package:docs_grid/features/documents/presentation/smart_collections_screen.dart';
@@ -50,7 +52,9 @@ void main() {
     for (final table in ['history', 'reminders', 'document_tags', 'smart_collections', 'documents']) {
       await db.delete(table);
     }
-    await db.delete('settings', where: 'key = ?', whereArgs: [DocumentDefaults.hiddenKey]);
+    await db.delete('settings', where: 'key IN (?, ?)',
+        whereArgs: [DocumentDefaults.hiddenKey, QuickAccessRepository.settingsKey]);
+    await db.delete('folders', where: 'id IN (?, ?)', whereArgs: ['coverage-folder-a', 'coverage-folder-b']);
   });
 
   Future<void> insertPdf(String id, String name, {bool deleted = false}) async {
@@ -72,6 +76,18 @@ void main() {
     await tester.ensureVisible(finder);
     await tester.tap(finder);
     await tester.pumpAndSettle();
+  }
+
+  // A route transition can settle before an asynchronous SQLite write,
+  // activity-log write and subsequent FutureBuilder refresh have completed.
+  // Keep the original UI assertions, with a bounded wait for actual rendering.
+  Future<void> waitFor(WidgetTester tester, Finder finder) async {
+    for (var attempt = 0; attempt < 50; attempt++) {
+      if (finder.evaluate().length == 1) return;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(finder, findsOneWidget);
   }
 
   Future<void> disposeScreen(WidgetTester tester) async {
@@ -97,6 +113,7 @@ void main() {
     expect(await db.query('history'), hasLength(4));
     await tap(tester, find.byTooltip('Clear history'));
     await tap(tester, find.widgetWithText(FilledButton, 'Clear history'));
+    await waitFor(tester, find.text('No activity yet'));
     expect(find.text('No activity yet'), findsOneWidget);
     expect(await db.query('history'), isEmpty);
     expect((await db.query('documents')).single['id'], 'a');
@@ -217,6 +234,7 @@ void main() {
     expect((await db.query('reminders')).single['enabled'], 0);
     await action('Mark completed');
     expect((await db.query('reminders')).single['status'], 'completed');
+    await waitFor(tester, find.textContaining('Completed'));
     expect(find.textContaining('Completed'), findsOneWidget);
     await action('Delete');
     await tap(tester, find.text('Cancel'));
@@ -224,6 +242,7 @@ void main() {
     await action('Delete');
     await tap(tester, find.widgetWithText(FilledButton, 'Delete'));
     expect(await db.query('reminders'), isEmpty);
+    await waitFor(tester, find.textContaining('No reminders yet'));
     expect(find.textContaining('No reminders yet'), findsOneWidget);
     expect((await db.query('documents')).single['id'], 'policy');
     await disposeScreen(tester);
@@ -270,6 +289,86 @@ void main() {
     expect(row['deleted_at'], isNull);
     expect(row['storage_uri'], '${root.path}/star.pdf');
     expect((await db.query('documents')).length, 2);
+    await disposeScreen(tester);
+  });
+
+
+  testWidgets('Quick Access add, persist order and remove shortcuts without deleting folders', (tester) async {
+    for (final (id, name) in [('coverage-folder-a', 'Coverage Alpha'), ('coverage-folder-b', 'Coverage Beta')]) {
+      await db.insert('folders', {'id': id, 'name': name, 'created_at': stamp, 'updated_at': stamp});
+    }
+    final repo = QuickAccessRepository();
+    final opened = <String>[];
+    await open(tester, Scaffold(body: QuickAccessCard(onOpen: (pin) async {
+      opened.add(pin.id);
+    })));
+    await tap(tester, find.text('Add'));
+    await waitFor(tester, find.text('Coverage Alpha'));
+    await tester.enterText(find.byType(TextField), 'Coverage Beta');
+    await tester.pumpAndSettle();
+    expect(find.text('Coverage Alpha'), findsNothing);
+    await tap(tester, find.text('Coverage Beta'));
+    await waitFor(tester, find.byIcon(Icons.check_circle_outline));
+    expect((await repo.list()).single.id, 'coverage-folder-b');
+    await tester.enterText(find.byType(TextField), 'Coverage Alpha');
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Coverage Alpha'));
+    await waitFor(tester, find.byIcon(Icons.check_circle_outline));
+    expect((await repo.list()).map((p) => p.id), ['coverage-folder-b', 'coverage-folder-a']);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('Coverage Alpha'));
+    await tap(tester, find.text('Coverage Alpha'));
+    expect(opened, ['coverage-folder-a']);
+    await tap(tester, find.byTooltip('Quick Access options'));
+    await tap(tester, find.text('Edit'));
+    tester.widget<ReorderableListView>(find.byType(ReorderableListView)).onReorderItem!(1, 0);
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Save order'));
+    await waitFor(tester, find.text('Quick Access'));
+    expect((await repo.list()).map((p) => p.id), ['coverage-folder-a', 'coverage-folder-b']);
+    await tap(tester, find.byTooltip('Quick Access options'));
+    await tap(tester, find.text('Edit'));
+    final tile = find.byKey(const ValueKey('folder:coverage-folder-b'));
+    await tap(tester, find.descendant(of: tile, matching: find.byTooltip('Remove shortcut')));
+    expect((await repo.list()).single.id, 'coverage-folder-a');
+    await tap(tester, find.text('Save order'));
+    await waitFor(tester, find.text('Quick Access'));
+    expect((await db.query('folders', where: 'id IN (?, ?)',
+        whereArgs: ['coverage-folder-a', 'coverage-folder-b'])), hasLength(2));
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Manual smart collection retains selected identity and excludes future matching PDFs', (tester) async {
+    await insertPdf('one', 'Policy one');
+    await insertPdf('two', 'Policy two');
+    await insertPdf('other', 'Invoice');
+    await open(tester, const SmartCollectionsScreen());
+    await tap(tester, find.text('New collection'));
+    await tester.enterText(find.byType(TextField).at(0), 'Manual policies');
+    await tester.enterText(find.byType(TextField).at(1), 'Policy');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Choose PDFs'));
+    await waitFor(tester, find.text('Choose Grid PDFs'));
+    expect(find.text('Policy one.pdf'), findsOneWidget);
+    expect(find.text('Policy two.pdf'), findsOneWidget);
+    expect(find.text('Invoice.pdf'), findsNothing);
+    await tap(tester, find.widgetWithText(SwitchListTile, 'Include future matching PDFs'));
+    await tap(tester, find.widgetWithText(CheckboxListTile, 'Policy two.pdf'));
+    await tap(tester, find.text('Done'));
+    await tap(tester, find.text('Save collection'));
+    await tester.scrollUntilVisible(find.text('Manual policies'), 160);
+    final saved = (await db.query('smart_collections')).single;
+    expect(saved['selection_mode'], 'manual_v2');
+    expect(saved['included_ids_json'], '["one"]');
+    await insertPdf('future', 'Policy future');
+    await tester.scrollUntilVisible(find.text('Manual policies'), 160);
+    await tap(tester, find.text('Manual policies'));
+    expect(find.text('Policy one.pdf'), findsOneWidget);
+    expect(find.text('Policy two.pdf'), findsNothing);
+    expect(find.text('Policy future.pdf'), findsNothing);
+    expect(await db.query('documents'), hasLength(4));
     await disposeScreen(tester);
   });
 

@@ -111,7 +111,10 @@ void main() {
     final service = _BackupService();
     await open(tester, service);
     await tap(tester, find.text('Create Backup'));
-    await tap(tester, find.widgetWithText(FilledButton, 'Create Backup'));
+    final confirm = find.descendant(of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, 'Create Backup'));
+    expect(confirm, findsOneWidget);
+    await tap(tester, confirm);
     expect(find.text('Backup Successful'), findsOneWidget);
     expect(find.textContaining('DocsGrid_coverage.zip'), findsWidgets);
     await tap(tester, find.text('Done'));
