@@ -25,6 +25,7 @@ void main() {
   late Database db;
   const stamp = '2026-01-01T00:00:00.000Z';
   const paths = MethodChannel('plugins.flutter.io/path_provider');
+  const storageChanges = MethodChannel('docsgrid/storage_changes');
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   setUpAll(() async {
@@ -47,11 +48,18 @@ void main() {
   tearDownAll(() async {
     await db.close();
     messenger.setMockMethodCallHandler(paths, null);
+    messenger.setMockMethodCallHandler(storageChanges, null);
     await root.delete(recursive: true);
   });
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    // The host widget runner does not register Android's EventChannel.
+    // Keep the real Dart listener and acknowledge only native subscription calls.
+    messenger.setMockMethodCallHandler(storageChanges, (call) async {
+      if (call.method == 'listen' || call.method == 'cancel') return null;
+      throw MissingPluginException(call.method);
+    });
     for (final table in ['history', 'reminders', 'document_tags', 'smart_collections', 'documents']) {
       await db.delete(table);
     }
@@ -556,8 +564,8 @@ void main() {
     expect(find.text('2 selected'), findsOneWidget);
     await tap(tester, find.text('Select all'));
     expect(find.text('2 selected'), findsNothing);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
+    await tap(tester, find.descendant(of: find.byType(AppBar), matching: find.byIcon(Icons.arrow_back)));
+    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
     expect(await db.query('documents', where: 'deleted_at IS NOT NULL'), isEmpty);
     expect(await db.query('documents'), hasLength(2));
     await disposeScreen(tester);
