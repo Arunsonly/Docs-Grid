@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 /// A bounded, lazy strip; never builds or renders every recent PDF at once.
 class RecentHorizontalPreview extends StatelessWidget {

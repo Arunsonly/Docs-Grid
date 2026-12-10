@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import '../../../core/storage/portable_snapshot_events.dart';
 import '../data/home_organization_repository.dart';
 import 'document_thumbnail.dart';
