@@ -4,6 +4,7 @@ import 'package:docs_grid/features/tools/backup_chain.dart';
 import 'package:docs_grid/features/tools/document_tools_screen.dart';
 import 'package:docs_grid/features/tools/document_tools_service.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -25,6 +26,85 @@ class _BackupService extends DocumentToolsService {
   int fullCreates = 0;
   bool failPreview = false;
   bool failUsage = false;
+  bool failCreate = false;
+  bool failScan = false;
+  bool failRestore = false;
+  bool failExport = false;
+  String? snapshot = 'verified-snapshot';
+  bool archivesAvailable = true;
+  int verifies = 0;
+  int snapshotRestores = 0;
+  int archiveRestores = 0;
+  int scans = 0;
+  Map<String, String>? receivedSource;
+  final exported = <String>[];
+  final scanResult = <String, int>{'added': 3, 'relinked': 1,
+    'duplicates': 2, 'failed': 0, 'folders': 1};
+
+  @override
+  Future<String?> verifyLatestPortableMetadataSnapshot({Map<String, String>? sourceLocations}) async {
+    verifies++;
+    receivedSource = sourceLocations;
+    return snapshot;
+  }
+
+  @override
+  Future<Map<String, int>> restoreLatestPortableMetadataSnapshot({
+    void Function(int, int)? onProgress, Map<String, String>? sourceLocations,
+  }) async {
+    snapshotRestores++;
+    receivedSource = sourceLocations;
+    if (failRestore) throw StateError('Fixture restore failed');
+    onProgress?.call(1, 2);
+    onProgress?.call(2, 2);
+    return {'documentsAdded': 2, 'documentsLinked': 1, 'pdfsMissing': 1,
+      'folders': 1, 'categories': 1};
+  }
+
+  @override
+  Future<List<File>> listPortableBackupArchives({Map<String, String>? sourceLocations}) async {
+    receivedSource = sourceLocations;
+    return archivesAvailable ? [_Archive()] : [];
+  }
+
+  @override
+  Future<int?> restoreNewestPortableBackup({
+    Future<bool> Function(int)? confirm,
+    Future<bool> Function(Map<String, int>)? confirmPlan,
+    Map<String, String>? sourceLocations,
+  }) async {
+    archiveRestores++;
+    receivedSource = sourceLocations;
+    if (failRestore) throw StateError('Fixture restore failed');
+    if (await confirmPlan?.call({'folders': 1, 'matchedFolders': 1, 'newFolders': 0,
+      'documents': 2, 'verifiedPdfs': 1, 'newPdfs': 1, 'needsRelinking': 0,
+      'conflicts': 0}) != true) return null;
+    if (await confirm?.call(2) != true) return null;
+    return 2;
+  }
+
+  @override
+  Future<Map<String, int>> recoverLoosePortablePdfs({
+    void Function(int, int)? onProgress,
+    void Function(String, Object)? onFailure,
+    String? additionalFolderUri, String? additionalDocumentsUri,
+  }) async {
+    scans++;
+    if (failScan) throw StateError('Fixture scan unavailable');
+    onProgress?.call(0, 3);
+    onProgress?.call(3, 3);
+    if ((scanResult['failed'] ?? 0) > 0) {
+      onFailure?.call('Reading PDF', StateError('Fixture read failed'));
+    }
+    return scanResult;
+  }
+
+  @override
+  Future<int> exportManualBackupSeries(String id, String destinationTreeUri) async {
+    if (failExport) throw StateError('Fixture export failed');
+    exported.add('$id:$destinationTreeUri');
+    return 2048;
+  }
 
   @override
   Future<List<BackupChainUsage>> manualBackupUsage() async {
@@ -47,6 +127,7 @@ class _BackupService extends DocumentToolsService {
     void Function(String)? onStage,
   }) async {
     fullCreates++;
+    if (failCreate) throw StateError('Fixture ZIP verification failed');
     onStage?.call('Checking PDFs');
     onProgress?.call(0, 0);
     onProgress?.call(1, 3);
@@ -71,15 +152,20 @@ class _BackupService extends DocumentToolsService {
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  Future<void> open(WidgetTester tester, _BackupService service) async {
+  Future<void> open(WidgetTester tester, _BackupService service, {
+    String? quickAction, Map<String, String>? source,
+  }) async {
     tester.view.physicalSize = const Size(800, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: DocumentToolsScreen(
       service: service, forceAndroidBackupForTesting: true,
+      quickAction: quickAction, initialRecoverySource: source,
     ))));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
   }
 
   Future<void> tap(WidgetTester tester, Finder finder) async {
@@ -197,4 +283,141 @@ void main() {
     expect(service.fullCreates, 0);
     expect(service.deleted, isEmpty);
   });
+
+  const oldSource = {'libraryUri': 'content://fixture/library',
+    'documentsUri': 'content://fixture/documents'};
+  Finder dialogText(String label) => find.descendant(of: find.byType(AlertDialog), matching: find.text(label));
+
+  testWidgets('Backup preview failure never starts a ZIP or reports success', (tester) async {
+    final service = _BackupService()..failPreview = true;
+    await open(tester, service);
+    await tap(tester, find.text('Create Backup'));
+    expect(service.previews, 1);
+    expect(service.fullCreates, 0);
+    expect(find.text('Backup Successful'), findsNothing);
+    expect(find.textContaining('Could not complete this action'), findsOneWidget);
+  });
+
+  testWidgets('ZIP verification failure retains previous archives and never offers export', (tester) async {
+    final service = _BackupService()..failCreate = true;
+    await open(tester, service);
+    await tap(tester, find.text('Create Backup'));
+    await tap(tester, dialogText('Create Backup'));
+    expect(service.fullCreates, 1);
+    expect(service.archives, hasLength(2));
+    expect(service.deleted, isEmpty);
+    expect(find.text('Backup Successful'), findsNothing);
+    expect(find.textContaining('Could not complete this action'), findsOneWidget);
+  });
+
+  testWidgets('Export Now forwards the verified archive name to share', (tester) async {
+    final service = _BackupService();
+    await open(tester, service);
+    await tap(tester, find.text('Create Backup'));
+    await tap(tester, dialogText('Create Backup'));
+    await tap(tester, find.text('Export Now'));
+    await tap(tester, find.text('Share Backup'));
+    expect(service.shared, ['DocsGrid_coverage.zip']);
+    expect(service.deleted, isEmpty);
+  });
+
+  testWidgets('Selected recovery snapshot cancellation preserves current data', (tester) async {
+    final service = _BackupService();
+    await open(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+    expect(find.text('Restore DocsGrid folder data?'), findsOneWidget);
+    expect(service.receivedSource, oldSource);
+    await tap(tester, find.text('Cancel'));
+    expect(service.verifies, 1);
+    expect(service.snapshotRestores, 0);
+    expect(service.scans, 0);
+  });
+
+  testWidgets('Selected snapshot restore reports additional PDFs separately', (tester) async {
+    final service = _BackupService();
+    await open(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+    await tap(tester, dialogText('Restore'));
+    expect(dialogText('Recovery completed'), findsOneWidget);
+    expect(dialogText('Document entries added'), findsOneWidget);
+    expect(dialogText('Additional PDFs found'), findsOneWidget);
+    expect(dialogText('Original source PDFs were kept.'), findsOneWidget);
+    await tap(tester, find.text('View details'));
+    expect(find.byKey(const ValueKey('recovery-result-details')), findsOneWidget);
+    await tap(tester, find.text('Done'));
+    expect(service.snapshotRestores, 1);
+    expect(service.scans, 1);
+    expect(service.receivedSource, oldSource);
+  });
+
+  testWidgets('Additional scan failure does not hide successful metadata restore', (tester) async {
+    final service = _BackupService()..failScan = true;
+    await open(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+    await tap(tester, dialogText('Restore'));
+    expect(dialogText('Recovery partially completed'), findsOneWidget);
+    await tap(tester, find.text('View details'));
+    expect(find.byKey(const ValueKey('recovery-result-details')), findsOneWidget);
+    await tap(tester, find.text('Done'));
+    expect(service.snapshotRestores, 1);
+    expect(service.scans, 1);
+  });
+
+  testWidgets('Old source with no snapshot uses verified ZIP preview before restoration', (tester) async {
+    final service = _BackupService()..snapshot = null;
+    await open(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+    expect(dialogText('Review what will be restored'), findsOneWidget);
+    await tap(tester, find.text('Apply restore'));
+    expect(dialogText('Restore latest backup?'), findsOneWidget);
+    await tap(tester, dialogText('Restore'));
+    expect(dialogText('Recovery completed'), findsOneWidget);
+    await tap(tester, find.text('Done'));
+    expect(service.snapshotRestores, 0);
+    expect(service.archiveRestores, 1);
+    expect(service.receivedSource, oldSource);
+  });
+
+  testWidgets('Old ZIP preview cancellation stops before final confirmation', (tester) async {
+    final service = _BackupService()..snapshot = null;
+    await open(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+    await tap(tester, find.text('Cancel'));
+    expect(find.text('Restore latest backup?'), findsNothing);
+    expect(find.text('Recovery completed'), findsNothing);
+    expect(service.archiveRestores, 1);
+    expect(service.scans, 0);
+  });
+
+  testWidgets('Failed latest archive offers safe loose PDF recovery', (tester) async {
+    final service = _BackupService()..failRestore = true;
+    await open(tester, service, quickAction: 'restore_latest_backup');
+    expect(dialogText('No backup with recoverable data found'), findsOneWidget);
+    await tap(tester, find.text('Find DocsGrid PDFs'));
+    expect(dialogText('Recovery completed'), findsOneWidget);
+    await tap(tester, find.text('Done'));
+    expect(service.scans, 1);
+  });
+
+  testWidgets('Missing latest archive reports failure without importing unverified files', (tester) async {
+    final service = _BackupService()..archivesAvailable = false;
+    await open(tester, service, quickAction: 'restore_latest_backup');
+    expect(dialogText('Recovery failed'), findsOneWidget);
+    await tap(tester, find.text('Done'));
+    expect(service.archiveRestores, 0);
+    expect(service.scans, 0);
+  });
+
+  testWidgets('External A-series discovery directs user to chain picker, not unsafe restore', (tester) async {
+    final service = _BackupService()..snapshot = null;
+    const storage = MethodChannel('docsgrid/storage');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      expect(call.method, 'listDirectory');
+      return [{'name': 'A001', 'uri': 'content://fixture/full/A001', 'isDirectory': true}];
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    await open(tester, service, quickAction: 'restore_selected_portable',
+        source: {...oldSource, 'fullBackupsUri': 'content://fixture/full'});
+    expect(find.textContaining('An old A-series backup folder was found'), findsOneWidget);
+    expect(service.archiveRestores, 0);
+    expect(service.scans, 0);
+    expect(service.snapshotRestores, 0);
+  });
+
 }

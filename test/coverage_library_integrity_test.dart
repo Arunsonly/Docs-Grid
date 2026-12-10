@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/features/categories/data/category_repository.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
@@ -357,6 +358,74 @@ void main() {
     expect((await repo.choices(PinKind.folder)).map((p) => p.id), ['a']);
     await expectLater(repo.folderPath('b'), throwsStateError);
     expect(await db.query('folders'), hasLength(2));
+  });
+
+
+  test('Scanner import rejects invalid headers before creating any destination', () async {
+    final source = File('${root.path}/invalid.pdf');
+    await source.writeAsString('not a PDF');
+    final repo = DocumentRepository(database: database);
+    await expectLater(repo.importScannedPdf(source), throwsStateError);
+    expect(await db.query('documents'), isEmpty);
+    expect(await source.readAsString(), 'not a PDF');
+    await expectLater(repo.importScannedPdf(File('${root.path}/absent.pdf')), throwsStateError);
+    await expectLater(repo.importScannedPdf(source, sourceType: 'share', shareImportId: 'bad'), throwsArgumentError);
+    expect(await db.query('documents'), isEmpty);
+  });
+
+  test('Scanner imports verified bytes exactly once and reports committed document identity', () async {
+    final source = File('${root.path}/scanner.pdf');
+    await source.writeAsString('%PDF-1.4\nscanner content\n%%EOF');
+    final before = await source.readAsBytes();
+    final repo = DocumentRepository(database: database);
+    final ids = <String>[];
+    final first = await repo.importScannedPdf(source, displayName: 'Imported policy', onImportedDocumentId: ids.add);
+    expect(first.added, 1);
+    expect(ids, hasLength(1));
+    final row = (await db.query('documents')).single;
+    expect(row['id'], ids.single);
+    expect(row['name'], 'Imported policy');
+    expect(row['sha256'], sha256.convert(before).toString());
+    expect(await File(row['storage_uri'] as String).readAsBytes(), before);
+    final second = await repo.importScannedPdf(source, onImportedDocumentId: ids.add);
+    expect(second.duplicates, 1);
+    expect(ids, hasLength(1));
+    expect(await db.query('documents'), hasLength(1));
+    expect(await source.readAsBytes(), before);
+  });
+
+  test('Trash restoration rejects altered bytes and preserves the archived record', () async {
+    final source = await insertPdf('restore-check', 'Policy', deleted: true);
+    final before = await source.readAsBytes();
+    await db.update('documents', {'sha256': sha256.convert(before).toString()},
+        where: 'id = ?', whereArgs: ['restore-check']);
+    final repo = DocumentRepository(database: database);
+    final record = (await repo.listTrash()).single;
+    await source.writeAsString('%PDF-1.4 changed');
+    await expectLater(repo.restoreFromTrash(record), throwsStateError);
+    expect((await db.query('documents')).single['deleted_at'], stamp);
+    expect(await repo.trashCount(), 1);
+    expect(await source.readAsString(), '%PDF-1.4 changed');
+    await source.writeAsBytes(before);
+    await repo.restoreFromTrash(record);
+    expect(await repo.trashCount(), 0);
+    expect((await repo.getById('restore-check'))!.id, 'restore-check');
+    expect(await source.readAsBytes(), before);
+  });
+
+  test('Opening or starring a stale recycled record cannot resurrect it', () async {
+    final source = await insertPdf('stale-star', 'Policy');
+    final repo = DocumentRepository(database: database);
+    final active = (await repo.getById('stale-star'))!;
+    await db.update('documents', {'deleted_at': stamp}, where: 'id = ?', whereArgs: ['stale-star']);
+    await repo.setFavorite(active, true);
+    await repo.markOpened(active);
+    final row = (await db.query('documents')).single;
+    expect(row['deleted_at'], stamp);
+    expect(row['is_favorite'], 0);
+    expect(row['last_opened_at'], isNull);
+    expect(await repo.listAllStarred(), isEmpty);
+    expect(await source.exists(), isTrue);
   });
 
 }

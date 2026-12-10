@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/core/database/document_defaults.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
+import 'package:docs_grid/features/folders/presentation/folders_screen.dart';
+import 'package:docs_grid/core/storage/storage_information_screen.dart';
 import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
 import 'package:docs_grid/features/documents/presentation/quick_access_card.dart';
 import 'package:docs_grid/features/documents/presentation/profile_document_picker.dart';
@@ -65,7 +67,7 @@ void main() {
     }
     await db.delete('settings', where: 'key IN (?, ?)',
         whereArgs: [DocumentDefaults.hiddenKey, QuickAccessRepository.settingsKey]);
-    await db.delete('folders', where: 'id IN (?, ?)', whereArgs: ['coverage-folder-a', 'coverage-folder-b']);
+    await db.delete('folders');
   });
 
   Future<void> insertPdf(String id, String name, {bool deleted = false}) async {
@@ -568,6 +570,221 @@ void main() {
     await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
     expect(await db.query('documents', where: 'deleted_at IS NOT NULL'), isEmpty);
     expect(await db.query('documents'), hasLength(2));
+    await disposeScreen(tester);
+  });
+
+
+  testWidgets('Grid open dispatch updates Recent only after native success', (tester) async {
+    await insertPdf('open-ok', 'Open policy');
+    await db.update('documents', {'is_favorite': 1}, where: 'id = ?', whereArgs: ['open-ok']);
+    const storage = MethodChannel('docsgrid/storage');
+    var accepted = false;
+    final opened = <String>[];
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      if (call.method == 'openPdf') {
+        opened.add((call.arguments as Map)['uri'] as String);
+        return accepted;
+      }
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+    await tap(tester, find.byKey(const ValueKey('open-ok')));
+    await waitFor(tester, find.textContaining('Could not open PDF'));
+    expect((await db.query('documents')).single['last_opened_at'], isNull);
+    accepted = true;
+    await tap(tester, find.byKey(const ValueKey('open-ok')));
+    expect((await db.query('documents')).single['last_opened_at'], isNotNull);
+    expect(opened, List.filled(2, Uri.file('${root.path}/open-ok.pdf').toString()));
+    expect((await db.query('documents')).single['id'], 'open-ok');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid single trash confirmation retains physical bytes and cancelled records', (tester) async {
+    await insertPdf('trash-single', 'Keep until confirmed');
+    final f = File('${root.path}/trash-single.pdf')..writeAsStringSync('%PDF-1.4 fixture');
+    addTearDown(() { if (f.existsSync()) f.deleteSync(); });
+    await db.update('documents', {'is_favorite': 1}, where: 'id = ?', whereArgs: ['trash-single']);
+    await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+    await documentAction(tester, 'Keep until confirmed', 'Move to Recycle Bin');
+    expect(find.text('Move to Recycle Bin?'), findsOneWidget);
+    await tap(tester, find.text('Cancel'));
+    expect((await db.query('documents')).single['deleted_at'], isNull);
+    await documentAction(tester, 'Keep until confirmed', 'Move to Recycle Bin');
+    await tap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move')));
+    expect((await db.query('documents')).single['deleted_at'], isNotNull);
+    expect(f.readAsStringSync(), '%PDF-1.4 fixture');
+    expect(find.byKey(const ValueKey('trash-single')), findsNothing);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid move cancellation does not change document location', (tester) async {
+    await insertPdf('move-cancel', 'Move candidate');
+    await db.update('documents', {'is_favorite': 1}, where: 'id = ?', whereArgs: ['move-cancel']);
+    final before = (await db.query('documents')).single;
+    await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+    await documentAction(tester, 'Move candidate', 'Move to folder');
+    expect(find.text('Move PDF'), findsOneWidget);
+    expect(find.text('Create folder'), findsOneWidget);
+    await tap(tester, find.text('Cancel'));
+    expect((await db.query('documents')).single, before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Home Recent switches horizontal views without changing PDF metadata', (tester) async {
+    await insertPdf('horizontal-grid', 'Horizontal Grid');
+    await db.update('documents', {'is_favorite': 1}, where: 'id = ?', whereArgs: ['horizontal-grid']);
+    const uri = 'content://fixture/horizontal-phone';
+    await PhoneRecentHistory.recordOpened(uri, 'Horizontal Phone.pdf', sizeBytes: 42);
+    await PhoneStarRepository.toggle(uri: uri, name: 'Horizontal Phone.pdf');
+    await openHome(tester);
+    await tap(tester, find.byTooltip('Switch to grid view'));
+    await waitFor(tester, find.byKey(const ValueKey('recent-card-horizontal-grid')));
+    final recent = find.byKey(const ValueKey('tour-recent'));
+    await tap(tester, find.descendant(of: recent, matching: find.text('Phone')));
+    await waitFor(tester, find.byKey(const ValueKey('phone-recent-card-$uri')));
+    await tap(tester, find.byTooltip('Recent options'));
+    await tap(tester, find.text('Starred'));
+    await waitFor(tester, find.byKey(const ValueKey('phone-starred-card-$uri')));
+    await tap(tester, find.descendant(of: recent, matching: find.text('Grid')));
+    await waitFor(tester, find.byKey(const ValueKey('recent-card-horizontal-grid')));
+    await tap(tester, find.byTooltip('Starred options'));
+    await tap(tester, find.text('Refresh Starred'));
+    expect((await db.query('documents')).single['is_favorite'], 1);
+    expect((await PhoneStarRepository.list()).single['uri'], uri);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent details and file location display saved provider path without importing', (tester) async {
+    const uri = 'content://fixture/location-policy';
+    await PhoneRecentHistory.recordOpened(uri, 'Location policy.pdf', folderPath: 'Download/Insurance', sizeBytes: 1024);
+    await openHome(tester);
+    final recent = find.byKey(const ValueKey('tour-recent'));
+    await tap(tester, find.descendant(of: recent, matching: find.text('Phone')));
+    await waitFor(tester, find.byKey(const ValueKey('phone-recent-$uri')));
+    await documentAction(tester, 'Location policy.pdf', 'File Location');
+    expect(find.text('File Location'), findsOneWidget);
+    expect(find.text('Open folder'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    await documentAction(tester, 'Location policy.pdf', 'Details');
+    expect(find.text('Full PDF name'), findsOneWidget);
+    expect(find.text('File size'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+
+  Future<void> folderFixture(String id, String name, {String? parent}) async {
+    await db.insert('folders', {'id': id, 'name': name, 'parent_id': parent,
+      'created_at': stamp, 'updated_at': stamp});
+  }
+
+  Future<void> folderMenu(WidgetTester tester, String key, String action, {bool pdf = false}) async {
+    await tap(tester, find.descendant(of: find.byKey(ValueKey(key)),
+        matching: find.byTooltip(pdf ? 'PDF actions' : 'Folder actions')));
+    await tap(tester, find.text(action));
+  }
+
+  testWidgets('Grid creates and renames a folder without replacing its identity', (tester) async {
+    await folderFixture('original-folder', 'Original folder');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('folder-original-folder')));
+    await folderMenu(tester, 'folder-original-folder', 'Rename');
+    await tester.enterText(find.byType(TextFormField), 'Renamed folder');
+    await tap(tester, find.text('Save'));
+    await waitFor(tester, find.text('Renamed folder'));
+    expect((await db.query('folders')).single['id'], 'original-folder');
+    await tap(tester, find.byKey(const ValueKey('tour-grid-create-folder')));
+    await tester.enterText(find.byType(TextFormField), 'Second folder');
+    await tap(tester, find.text('Save'));
+    await waitFor(tester, find.text('Second folder'));
+    expect((await db.query('folders')).map((r) => r['name']).toSet(),
+        {'Renamed folder', 'Second folder'});
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid folder bulk selection details include nested PDFs and cancel retains all data', (tester) async {
+    await folderFixture('alpha', 'Alpha folder');
+    await folderFixture('beta', 'Beta folder');
+    await folderFixture('child', 'Child folder', parent: 'alpha');
+    await insertPdf('nested-pdf', 'Nested policy');
+    await db.update('documents', {'folder_id': 'child'}, where: 'id = ?', whereArgs: ['nested-pdf']);
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    final alpha = find.byKey(const ValueKey('folder-alpha'));
+    await waitFor(tester, alpha);
+    await tester.longPress(alpha);
+    await tester.pumpAndSettle();
+    await tap(tester, find.byKey(const ValueKey('grid-folder-select-all')));
+    expect(find.text('2 selected'), findsOneWidget);
+    await tap(tester, find.byKey(const ValueKey('grid-folder-selected-more')));
+    await tap(tester, find.text('Details'));
+    expect(find.text('Selected folders: 2'), findsOneWidget);
+    expect(find.text('Folders inside: 1'), findsOneWidget);
+    expect(find.text('PDFs inside: 1'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    await tap(tester, find.byKey(const ValueKey('grid-folder-delete-selected')));
+    expect(find.text('Move folders to Recycle Bin?'), findsOneWidget);
+    await tap(tester, find.text('Cancel'));
+    expect(await db.query('folders', where: 'deleted_at IS NOT NULL'), isEmpty);
+    expect(await db.query('documents', where: 'deleted_at IS NOT NULL'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid folder pin is a shortcut and not a duplicate folder', (tester) async {
+    await folderFixture('pinned-folder', 'Pinned folder');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('folder-pinned-folder')));
+    await folderMenu(tester, 'folder-pinned-folder', 'Pin to Quick Access');
+    final pins = await QuickAccessRepository().list();
+    expect(pins.single.id, 'pinned-folder');
+    expect((await db.query('folders')).single['id'], 'pinned-folder');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid PDF selection reports aggregate bytes without modifying documents', (tester) async {
+    await insertPdf('pdf-alpha', 'Alpha policy');
+    await insertPdf('pdf-beta', 'Beta policy');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    final row = find.byKey(const ValueKey('grid-pdf-pdf-alpha'));
+    await waitFor(tester, row);
+    await tester.longPress(row);
+    await tester.pumpAndSettle();
+    await tap(tester, find.byKey(const ValueKey('grid-pdf-select-all')));
+    await waitFor(tester, find.text('2 selected'));
+    await tap(tester, find.byKey(const ValueKey('grid-pdf-selected-more')));
+    await tap(tester, find.text('Details'));
+    expect(find.text('Selected PDFs: 2'), findsOneWidget);
+    expect(find.text('Total PDF size: 200 B'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    expect(await db.query('documents', where: 'deleted_at IS NOT NULL'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid PDF category, tags and favorite menus keep one stable library record', (tester) async {
+    await insertPdf('grid-label', 'Grid label');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('grid-pdf-grid-label')));
+    await folderMenu(tester, 'grid-pdf-grid-label', 'Add to Star', pdf: true);
+    expect((await db.query('documents')).single['is_favorite'], 1);
+    await folderMenu(tester, 'grid-pdf-grid-label', 'Set category', pdf: true);
+    await tap(tester, find.text('Insurance'));
+    expect((await db.query('documents')).single['category_id'], 'insurance');
+    await folderMenu(tester, 'grid-pdf-grid-label', 'Edit tags', pdf: true);
+    await tap(tester, find.widgetWithText(CheckboxListTile, 'Important'));
+    await tap(tester, find.text('Save tags'));
+    expect((await db.query('document_tags')).single['tag_id'], DocumentDefaults.tagId('Important'));
+    expect((await db.query('documents')).single['id'], 'grid-label');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Storage screen handles unsupported provider and retries without changing files', (tester) async {
+    await insertPdf('storage-policy', 'Stored policy');
+    await open(tester, const StorageInformationScreen());
+    await waitFor(tester, find.text('Could not read storage. Retry'));
+    await tap(tester, find.text('Could not read storage. Retry'));
+    await waitFor(tester, find.text('Could not read storage. Retry'));
+    expect((await db.query('documents')).single['id'], 'storage-policy');
     await disposeScreen(tester);
   });
 

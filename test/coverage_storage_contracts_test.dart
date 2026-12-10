@@ -112,4 +112,94 @@ void main() {
     expect(delta.paths, ['/tmp/policy.pdf']);
     expect(delta.mediaUris, [original]);
   });
+
+  test('Provider directory rejects missing and malformed entries instead of treating them as empty', () async {
+    for (final result in <Object?>[null, [42], [{'name': 'bad', 'uri': original}], [{'name': 42, 'uri': original, 'isDirectory': false}]]) {
+      replies['listDirectory'] = result;
+      await expectLater(storage.listDirectory(root), throwsStateError);
+    }
+    replies['listDirectory'] = [];
+    expect(await storage.listDirectory(root), isEmpty);
+    replies['listDirectory'] = [{'name': 'Policy.pdf', 'uri': original, 'isDirectory': false, 'size': 42}];
+    expect((await storage.listDirectory(root)).single['size'], 42);
+  });
+
+  test('Provider copy and metadata writes preserve exact argument values and fail closed', () async {
+    replies.addAll({'copyFileToStorage': copied, 'copyStorageFileToPath': true,
+      'writeTextFile': original, 'readTextFile': 'verified metadata'});
+    expect(await storage.copyFileToStorage(sourcePath: '/fixture/backup.zip', parentUri: root,
+        name: 'Backup.zip', mimeType: 'application/zip', originalLastModifiedMillis: 1234), copied);
+    expect((calls.last.arguments as Map)['originalLastModifiedMillis'], 1234);
+    await storage.copyFileToStorage(sourcePath: '/fixture/backup.zip', parentUri: root, name: 'Backup.zip', originalLastModifiedMillis: 0);
+    expect((calls.last.arguments as Map).containsKey('originalLastModifiedMillis'), isFalse);
+    await storage.copyStorageFileToPath(sourceUri: copied, destinationPath: '/fixture/backup.zip');
+    expect(await storage.writeTextFile(parentUri: root, name: 'manifest.json', contents: 'verified metadata'), original);
+    expect(await storage.readTextFile(original), 'verified metadata');
+    replies.addAll({'copyFileToStorage': null, 'copyStorageFileToPath': false,
+      'writeTextFile': null, 'readTextFile': null});
+    await expectLater(storage.copyFileToStorage(sourcePath: '/fixture/a.zip', parentUri: root, name: 'A.zip'), throwsStateError);
+    await expectLater(storage.copyStorageFileToPath(sourceUri: copied, destinationPath: '/fixture/a.zip'), throwsStateError);
+    await expectLater(storage.writeTextFile(parentUri: root, name: 'manifest.json', contents: '{}'), throwsStateError);
+    await expectLater(storage.readTextFile(original), throwsStateError);
+    expect(calls.where((c) => c.method == 'deletePdf'), isEmpty);
+  });
+
+  test('Open dispatch accepts only confirmed native chooser success', () async {
+    replies['openPdf'] = true;
+    await storage.openPdf('/fixture/policy.pdf', gridPdf: true);
+    expect(calls.last.arguments, {'uri': 'file:///fixture/policy.pdf'});
+    await storage.openPdf('file:///fixture/policy.pdf', gridPdf: true);
+    await storage.openPdf(original);
+    expect(calls.last.arguments, {'uri': original});
+    for (final result in [false, null]) {
+      replies['openPdf'] = result;
+      await expectLater(storage.openPdf('/fixture/policy.pdf', gridPdf: true), throwsStateError);
+      await expectLater(storage.openPdf('file:///fixture/policy.pdf', gridPdf: true), throwsStateError);
+      await expectLater(storage.openPdf(original), throwsStateError);
+    }
+  });
+
+  test('Thumbnail native revisions require stable versioned provider response', () async {
+    for (final revision in [null, '', 'unknown', 'v0:42']) {
+      replies['thumbnailSourceRevision'] = revision;
+      expect(await storage.thumbnailSourceRevision(original), isNull);
+    }
+    replies['thumbnailSourceRevision'] = 'v1:42';
+    expect(await storage.thumbnailSourceRevision(original), 'v1:42');
+    expect(calls.last.arguments, {'uri': original});
+  });
+
+  test('Recursive PDF discovery respects hierarchy, non-PDF filtering and cycle detection', () async {
+    final tree = <String, List<Map<String, Object?>>>{
+      root: [
+        {'name': 'B.pdf', 'uri': '$root/b', 'isDirectory': false, 'size': 20},
+        {'name': 'A.PDF', 'uri': '$root/a', 'isDirectory': false, 'size': 10},
+        {'name': 'notes.txt', 'uri': '$root/t', 'isDirectory': false},
+        {'name': 'Folder', 'uri': '$root/f', 'isDirectory': true},
+        {'name': '.Trash', 'uri': '$root/trash', 'isDirectory': true},
+      ],
+      '$root/f': [
+        {'name': 'Nested.pdf', 'uri': '$root/n', 'isDirectory': false},
+        {'name': 'Loop', 'uri': root, 'isDirectory': true},
+      ],
+    };
+    final visited = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final uri = (call.arguments as Map)['uri'] as String;
+      expect(call.method, 'listDirectory');
+      visited.add(uri);
+      return tree[uri]!;
+    });
+    final folders = <String>[];
+    final rows = await storage.listPdfFilesRecursively(root, onFolder: folders.add);
+    expect(rows.map((r) => r['name']), ['A.PDF', 'B.pdf', 'Nested.pdf']);
+    expect(rows.last['folderPath'], 'Folder');
+    expect(rows.last['parentUri'], '$root/f');
+    expect(rows.last['sizeBytes'], 0);
+    expect(folders, ['Folder']);
+    expect(visited, [root, '$root/f']);
+    await expectLater(storage.listPdfFilesRecursively(root, maxEntries: 1), throwsStateError);
+    await expectLater(storage.listPdfFilesRecursively(root, maxDepth: 0), throwsStateError);
+  });
+
 }

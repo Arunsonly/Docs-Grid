@@ -27,7 +27,7 @@ jobs:
         run: flutter analyze --fatal-infos
       - name: Run targeted regression files
         run: |
-          flutter test --no-pub --reporter expanded test/coverage_real_database_screens_test.dart test/coverage_backup_screen_workflows_test.dart test/coverage_library_integrity_test.dart test/coverage_storage_contracts_test.dart test/quick_access_reorder_widget_test.dart test/coverage_backup_provider_test.dart
+          flutter test --no-pub --reporter expanded test/coverage_real_database_screens_test.dart test/coverage_backup_screen_workflows_test.dart test/coverage_library_integrity_test.dart test/coverage_storage_contracts_test.dart test/quick_access_reorder_widget_test.dart test/coverage_backup_provider_test.dart test/document_thumbnail_cache_test.dart
       - name: Run all existing and new tests with actual coverage
         run: flutter test --no-pub --coverage --reporter expanded
       - name: Report unchanged coverage metric and file gaps

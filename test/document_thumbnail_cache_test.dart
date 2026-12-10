@@ -1,4 +1,8 @@
 import 'dart:io';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:docs_grid/features/documents/presentation/document_thumbnail.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -90,6 +94,72 @@ void main() {
       expect(thumbnailUsesNativeStaging(
         '/data/user/0/com.docsgrid/files/local.pdf'), isFalse);
     });
+  });
+
+
+  testWidgets('A verified cached preview is reused without opening a PDF renderer', (tester) async {
+    final root = Directory.systemTemp.createTempSync('docsgrid_preview_fixture_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(paths, (call) async {
+      if (call.method == 'getApplicationSupportDirectory' || call.method == 'getTemporaryDirectory') {
+        return root.path;
+      }
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+    final source = File('${root.path}/source.pdf')..writeAsStringSync('%PDF-1.4 fixture');
+    final bytes = source.lengthSync();
+    final fingerprint = 'file:$bytes:${source.lastModifiedSync().microsecondsSinceEpoch}';
+    final directory = Directory('${root.path}/docsgrid/Cache/Thumbnails')..createSync(recursive: true);
+    final cached = File('${directory.path}/${thumbnailCacheFileName(
+        documentId: 'cached-fixture', storagePath: source.path,
+        sizeBytes: bytes, fingerprint: fingerprint)}');
+    cached.writeAsBytesSync(base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQioAAAAASUVORK5CYII='));
+    final originalBytes = source.readAsBytesSync();
+    final originalModified = cached.lastModifiedSync();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: DocumentThumbnail(
+      documentId: 'cached-fixture', storagePath: source.path, sizeBytes: bytes,
+    ))));
+    for (var attempt = 0; attempt < 100 && find.byType(Image).evaluate().isEmpty; attempt++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(find.byType(Image), findsOneWidget);
+    final image = tester.widget<Image>(find.byType(Image));
+    expect((image.image as FileImage).file.path, cached.path);
+    expect(cached.lastModifiedSync(), originalModified);
+    expect(source.readAsBytesSync(), originalBytes);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Missing PDF preview stays a placeholder and does not create a library file', (tester) async {
+    final root = Directory.systemTemp.createTempSync('docsgrid_missing_preview_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(paths, (call) async {
+      if (call.method == 'getApplicationSupportDirectory') return root.path;
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+    final source = File('${root.path}/missing.pdf');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: DocumentThumbnail(
+      documentId: 'missing-fixture', storagePath: source.path, sizeBytes: 100,
+    ))));
+    for (var attempt = 0; attempt < 100 && find.byTooltip('PDF preview unavailable').evaluate().isEmpty; attempt++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(find.byTooltip('PDF preview unavailable'), findsOneWidget);
+    expect(find.byType(Image), findsNothing);
+    expect(source.existsSync(), isFalse);
+    expect(root.listSync(), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 
 }
