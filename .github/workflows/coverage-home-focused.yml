@@ -8,6 +8,20 @@ jobs:
   focused:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        scenario:
+          - "Home Recent switches horizontal views without changing PDF metadata"
+          - "Phone Recent details and file location display saved provider path without importing"
+          - "Grid creates and renames a folder without replacing its identity"
+          - "Grid folder bulk selection details include nested PDFs and cancel retains all data"
+          - "Grid folder pin is a shortcut and not a duplicate folder"
+          - "Grid PDF selection reports aggregate bytes without modifying documents"
+          - "Grid PDF category, tags and favorite menus keep one stable library record"
+          - "Storage screen handles unsupported provider and retries without changing files"
+    name: Focused - ${{ matrix.scenario }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -21,6 +35,8 @@ jobs:
           sudo apt-get install -y libsqlite3-dev
       - name: Validate static analysis for failed test file
         run: flutter analyze --fatal-infos test/coverage_real_database_screens_test.dart
-      - name: Run only previously failing test file
-        timeout-minutes: 4
-        run: flutter test --no-pub --reporter expanded --timeout 30s test/coverage_real_database_screens_test.dart
+      - name: Run one previously blocked scenario in a fresh test process
+        timeout-minutes: 2
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: flutter test --no-pub --reporter expanded --plain-name "$SCENARIO" test/coverage_real_database_screens_test.dart

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/core/database/document_defaults.dart';
@@ -645,9 +646,14 @@ void main() {
     await insertPdf('horizontal-grid', 'Horizontal Grid');
     await db.update('documents', {'is_favorite': 1}, where: 'id = ?', whereArgs: ['horizontal-grid']);
     const uri = 'content://fixture/horizontal-phone';
-    await tester.runAsync(() async {
-      await PhoneRecentHistory.recordOpened(uri, 'Horizontal Phone.pdf', sizeBytes: 42);
-      await PhoneStarRepository.toggle(uri: uri, name: 'Horizontal Phone.pdf');
+    // This test concerns rendering existing shortcuts, not writing them.
+    // Seed the persisted format directly: the repository's serialized Future
+    // tail can belong to an earlier widget test's fake-async zone.
+    final shortcut = {'uri': uri, 'name': 'Horizontal Phone.pdf',
+      'referenceId': 'horizontal-ref', 'sizeBytes': 42};
+    SharedPreferences.setMockInitialValues({
+      PhoneRecentHistory.storageKey: [jsonEncode({...shortcut, 'openedAt': stamp})],
+      PhoneStarRepository.storageKey: [jsonEncode({...shortcut, 'starredAt': stamp})],
     });
     await openHome(tester);
     await tap(tester, find.byTooltip('Switch to grid view'));
@@ -663,15 +669,18 @@ void main() {
     await tap(tester, find.byTooltip('Starred options'));
     await tap(tester, find.text('Refresh Starred'));
     expect((await db.query('documents')).single['is_favorite'], 1);
-    final stars = await tester.runAsync(PhoneStarRepository.list);
-    expect(stars!.single['uri'], uri);
+    final stars = await PhoneStarRepository.list();
+    expect(stars.single['uri'], uri);
     await disposeScreen(tester);
   });
 
   testWidgets('Phone Recent details and file location display saved provider path without importing', (tester) async {
     const uri = 'content://fixture/location-policy';
-    await tester.runAsync(() => PhoneRecentHistory.recordOpened(uri,
-        'Location policy.pdf', folderPath: 'Download/Insurance', sizeBytes: 1024));
+    SharedPreferences.setMockInitialValues({
+      PhoneRecentHistory.storageKey: [jsonEncode({'uri': uri,
+        'name': 'Location policy.pdf', 'referenceId': 'location-ref',
+        'folderPath': 'Download/Insurance', 'sizeBytes': 1024, 'openedAt': stamp})],
+    });
     await openHome(tester);
     final recent = find.byKey(const ValueKey('tour-recent'));
     await tap(tester, find.descendant(of: recent, matching: find.text('Phone')));
