@@ -8,7 +8,52 @@ concurrency:
   group: coverage90-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  analyzer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Generate platform scaffolding and resolve packages
+        run: |
+          flutter create --no-pub --platforms=android,ios --org com.docsgrid .
+          flutter pub get
+          sudo apt-get install -y libsqlite3-dev
+      - name: Require zero analyzer findings
+        run: flutter analyze --fatal-infos
+  targeted:
+    needs: analyzer
+    name: New batch - ${{ matrix.file }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          - coverage_recovery_safety_batch_test.dart
+          - coverage_document_operations_batch_test.dart
+          - coverage_storage_tree_batch_test.dart
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Generate platform scaffolding and resolve packages
+        run: |
+          flutter create --no-pub --platforms=android,ios --org com.docsgrid .
+          flutter pub get
+          sudo apt-get install -y libsqlite3-dev
+      - name: Validate independent new test file
+        timeout-minutes: 4
+        env:
+          TEST_FILE: ${{ matrix.file }}
+        run: flutter test --no-pub --reporter expanded "test/$TEST_FILE"
   coverage:
+    needs: [analyzer, targeted]
     name: Full regression and unchanged 90 percent coverage gate
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -23,8 +68,6 @@ jobs:
           flutter create --no-pub --platforms=android,ios --org com.docsgrid .
           flutter pub get
           sudo apt-get install -y libsqlite3-dev
-      - name: Require zero analyzer findings
-        run: flutter analyze --fatal-infos
       - name: Run all existing and new tests with actual coverage
         run: flutter test --no-pub --coverage --reporter expanded
       - name: Report unchanged coverage metric and file gaps
