@@ -698,15 +698,28 @@ void main() {
 
 
   testWidgets('Clear Recent removes activity but preserves the actual Grid PDF', (tester) async {
-    await gridPolicy(tester);
+    // Establish both stores before mounting, using the same preference
+    // fixture mechanism as the other Phone Recent widget tests.
+    SharedPreferences.setMockInitialValues({
+      PhoneRecentHistory.storageKey: [jsonEncode({
+        'uri': 'content://fixture/clear', 'name': 'Clear.pdf', 'openedAt': stamp,
+      })],
+    });
+    await insertPdf('policy', 'Policy');
+    File('${root.path}/policy.pdf').writeAsStringSync('%PDF-1.4 policy');
     await db.update('documents', {'last_opened_at': stamp});
-    // Seed Phone history as well so Clear Recent exercises both stores.
+    await home(tester);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(PhoneRecentHistory.storageKey, [jsonEncode({
-      'uri': 'content://fixture/clear', 'name': 'Clear.pdf', 'openedAt': stamp,
-    })]);
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), isNotEmpty);
+    final recent = find.byKey(const ValueKey('tour-recent'));
+    await tap(tester, find.descendant(of: recent, matching: find.text('Phone')));
+    await waitFor(tester, find.byKey(const ValueKey('phone-recent-content://fixture/clear')));
+    await tap(tester, find.descendant(of: recent, matching: find.text('Grid')));
+    await waitFor(tester, find.byKey(const ValueKey('recent-policy')));
     await tap(tester, find.byTooltip('Recent options'));
     await tap(tester, find.text('Clear Recent'));
+    // Wait for the durable cutoff, not merely a settled menu animation.
+    await settleIO(tester, () => prefs.getString('docsgrid_grid_recent_cleared_at_utc_v1') != null);
     await waitFor(tester, find.text('No recent Grid PDFs'));
     expect(prefs.getStringList(PhoneRecentHistory.storageKey), isNull);
     final row = (await db.query('documents')).single;
