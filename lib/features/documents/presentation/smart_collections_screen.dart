@@ -289,7 +289,9 @@ class _SmartCollectionResultsState extends State<_SmartCollectionResults> {
                 itemBuilder: (_) => const [PopupMenuItem(value:'details',child:Text('Details'))],
                 onSelected: (_) async {
                   final doc=await DocumentRepository().getById(row['id'] as String);
-                  if(doc!=null && mounted) await PdfDetailsDialog.showGrid(context,doc);
+                  if (doc != null && context.mounted) {
+                    await PdfDetailsDialog.showGrid(context, doc);
+                  }
                 }),
               onTap: () => _openPdf(row),
             );

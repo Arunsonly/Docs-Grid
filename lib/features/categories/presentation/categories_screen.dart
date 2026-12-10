@@ -50,7 +50,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
 
   Future<String?> _nameDialog({String title = 'Add name', String initial = ''}) async {
     final controller = TextEditingController(text: initial);
-    final result = await showDialog<String>(
+    final route = DialogRoute<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(title),
@@ -68,8 +68,13 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
         ],
       ),
     );
-    controller.dispose();
-    return result;
+    try {
+      return await Navigator.of(context).push(route);
+    } finally {
+      // The outgoing dialog can still render during its exit animation.
+      await route.completed;
+      controller.dispose();
+    }
   }
 
   Future<void> _addCategory() async {

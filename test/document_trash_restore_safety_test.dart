@@ -83,6 +83,25 @@ void main() {
     });
   }
 
+  test('legacy path and file URI aliases keep a shared physical PDF safe', () async {
+    final database = await db();
+    addTearDown(database.close);
+    final dir = await Directory.systemTemp.createTemp('docsgrid_alias_trash_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/shared.pdf');
+    const bytes = [1, 2, 3, 4];
+    await file.writeAsBytes(bytes);
+    final checksum = sha256.convert(bytes).toString();
+    await addTrash(database, 'remove', file.path, checksum);
+    await addTrash(database, 'retain', file.uri.toString(), checksum);
+    await database.update('documents', {'deleted_at': null},
+        where: 'id = ?', whereArgs: ['retain']);
+    final repo = DocumentRepository(database: AppDatabase.forTesting(() async => database));
+    await repo.permanentlyDelete((await repo.listTrash()).single);
+    expect(await file.readAsBytes(), bytes);
+    expect((await repo.getById('retain'))?.storagePath, file.uri.toString());
+  });
+
   test('rename preserves bytes, identity and saved hash', () async {
     final database = await db();
     addTearDown(database.close);

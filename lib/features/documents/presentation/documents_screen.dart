@@ -3142,6 +3142,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
 
     if (phoneRoot != null) await refreshPhoneFolders();
+    if (!mounted) return;
     final selected = await showDialog<({String location, String? folderId, String? uri})>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(

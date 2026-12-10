@@ -2692,10 +2692,21 @@ class DocumentRepository {
     // Another logical record, active or recycled, may own the same bytes.
     // Match the stored locator just as the verified Move path does. Removing
     // this recycle entry must not destroy another document's physical PDF.
+    final locatorVariants = <String>{currentStoragePath};
+    // Legacy records may store a bare path while new records store file://.
+    // Both identify the same local bytes; neither may be deleted separately.
+    if (currentStoragePath.startsWith('/') ||
+        currentStoragePath.startsWith('file://')) {
+      final localPath = p.normalize(currentStoragePath.startsWith('/')
+          ? currentStoragePath : Uri.parse(currentStoragePath).toFilePath());
+      locatorVariants.add(localPath);
+      locatorVariants.add(Uri.file(localPath).toString());
+    }
+    final placeholders = List.filled(locatorVariants.length, '?').join(',');
     final otherReferences = await db.query(
       'documents', columns: ['id'],
-      where: 'id != ? AND storage_uri = ?',
-      whereArgs: [document.id, currentStoragePath], limit: 1,
+      where: 'id != ? AND storage_uri IN ($placeholders)',
+      whereArgs: [document.id, ...locatorVariants], limit: 1,
     );
     if (otherReferences.isEmpty) {
       await lease.phase('deleting-pdf-bytes');

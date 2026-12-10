@@ -77,6 +77,52 @@ void main() {
     expect(await library.list().length, 4201);
   });
 
+  test('discovery preserves 1000 physical PDF fixtures and reports measured time', () async {
+    final root = Directory(p.join(temporary.path, 'DocsGrid'));
+    final library = Directory(p.join(root.path, 'My Files', 'Folders'));
+    final pdfFiles = <File>[];
+    // Minimal valid one-page PDF with correct xref byte offsets.
+    final objects = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << >> /Contents 4 0 R >>',
+      '<< /Length 0 >>\nstream\nendstream',
+    ];
+    var pdf = '%PDF-1.4\n';
+    final offsets = <int>[0];
+    for (var i = 0; i < objects.length; i++) {
+      offsets.add(pdf.length);
+      pdf += '${i + 1} 0 obj\n${objects[i]}\nendobj\n';
+    }
+    final xref = pdf.length;
+    pdf += 'xref\n0 ${offsets.length}\n0000000000 65535 f \n';
+    for (final offset in offsets.skip(1)) {
+      pdf += '${offset.toString().padLeft(10, '0')} 00000 n \n';
+    }
+    pdf += 'trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n';
+    for (var folder = 0; folder < 20; folder++) {
+      final directory = Directory(p.join(library.path, 'folder-$folder'));
+      await directory.create(recursive: true);
+      final files = List.generate(50, (index) =>
+          File(p.join(directory.path, 'policy-$index.pdf')));
+      await Future.wait(files.map((file) => file.writeAsString(pdf)));
+      pdfFiles.addAll(files);
+    }
+    final scanClock = Stopwatch()..start();
+    final found = await OldDocsGridSourceDiscovery.inspect(root, strict: true);
+    scanClock.stop();
+    expect(found?['detectedPdfs'], 'true');
+    expect(await library.list(recursive: true).where((item) => item is File).length, 1000);
+    for (var offset = 0; offset < pdfFiles.length; offset += 50) {
+      final contents = await Future.wait(pdfFiles.skip(offset).take(50).map((file) => file.readAsString()));
+      expect(contents, everyElement(pdf));
+    }
+    // Report a measurement; this is discovery, not full PDF rendering or a
+    // phone battery benchmark. No arbitrary CI wall-clock pass threshold.
+    // ignore: avoid_print
+    print('DOCSGRID_PHYSICAL_PDF_DISCOVERY count=1000 elapsed_ms=${scanClock.elapsedMilliseconds}');
+  });
+
   test('large discovery does not follow hidden folders or symbolic links', () async {
     final root = Directory(p.join(temporary.path, 'DocsGrid'));
     final library = Directory(p.join(root.path, 'Folders'));
