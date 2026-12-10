@@ -81,8 +81,15 @@ void main() {
   }
 
   Future<void> tap(WidgetTester tester, Finder finder) async {
+    await waitFor(tester, finder);
     await tester.ensureVisible(finder);
     await tester.tap(finder);
+    await tester.pumpAndSettle();
+    // Allow real file/SQLite I/O to finish before asserting rendered results.
+    for (var i = 0; i < 3; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
     await tester.pumpAndSettle();
   }
 
@@ -116,9 +123,11 @@ void main() {
         PhoneRecentHistory.storageKey: [jsonEncode(first), if (two) jsonEncode(second)],
       });
     }
-    for (final key in HomeSections.keys) {
-      await HomeSections.setVisible(key, false);
-    }
+    await tester.runAsync(() async {
+      for (final key in HomeSections.keys) {
+        await HomeSections.setVisible(key, false);
+      }
+    });
     await open(tester, const Scaffold(body: DocumentsScreen()));
     final recent = find.byKey(const ValueKey('tour-recent'));
     await waitFor(tester, recent);
@@ -140,6 +149,8 @@ void main() {
     await tap(tester, find.text(action));
   }
   Future<void> leaveSelection(WidgetTester tester) async {
+    final close = find.descendant(of: find.byType(AppBar), matching: find.byIcon(Icons.close));
+    if (close.evaluate().isNotEmpty) await tap(tester, close);
     await tap(tester, find.descendant(of: find.byType(AppBar), matching: find.byIcon(Icons.arrow_back)));
     await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
   }
@@ -159,7 +170,7 @@ void main() {
     await gridPolicy(tester);
     final before = await db.query('documents');
     await action(tester, 'Policy', 'Details');
-    expect(find.text('Full PDF name'), findsOneWidget);
+    await waitFor(tester, find.text('Full PDF name'));
     await tap(tester, find.text('Close'));
     expect(await db.query('documents'), before);
     await disposeScreen(tester);
@@ -168,6 +179,7 @@ void main() {
   testWidgets('Recent Grid rename cancellation leaves stable metadata and physical name', (tester) async {
     await gridPolicy(tester);
     await action(tester, 'Policy', 'Rename');
+    await waitFor(tester, find.byType(TextField).last);
     await tester.enterText(find.byType(TextField).last, 'Different');
     await tap(tester, find.text('Cancel'));
     expect((await db.query('documents')).single['name'], 'Policy');
@@ -178,6 +190,7 @@ void main() {
   testWidgets('Recent Grid rename validates empty name and keeps source', (tester) async {
     await gridPolicy(tester);
     await action(tester, 'Policy', 'Rename');
+    await waitFor(tester, find.byType(TextField).last);
     await tester.enterText(find.byType(TextField).last, ' ');
     await tap(tester, find.text('Save'));
     expect((await db.query('documents')).single['name'], 'Policy');
@@ -188,6 +201,7 @@ void main() {
   testWidgets('Recent Grid rename successful changes display and verified file locator', (tester) async {
     await gridPolicy(tester);
     await action(tester, 'Policy', 'Rename');
+    await waitFor(tester, find.byType(TextField).last);
     await tester.enterText(find.byType(TextField).last, 'Renewed policy');
     await tap(tester, find.text('Save'));
     await waitFor(tester, find.text('Renewed policy.pdf'));
@@ -250,6 +264,7 @@ void main() {
     await gridPolicy(tester);
     await action(tester, 'Policy', 'Move to folder');
     await tap(tester, find.text('Create folder'));
+    await waitFor(tester, find.byType(TextField).last);
     await tester.enterText(find.byType(TextField).last, 'Renewals');
     await tap(tester, find.text('Create'));
     await waitFor(tester, find.text('Renewals'));
@@ -271,6 +286,7 @@ void main() {
     await tap(tester, find.text('Invoice.pdf'));
     expect(find.text('1 selected'), findsOneWidget);
     await tap(tester, find.text('Select all'));
+    expect(find.text('2 selected'), findsOneWidget);
     await tap(tester, find.text('Select all'));
     await leaveSelection(tester);
     expect(await db.query('documents'), hasLength(2));
@@ -304,6 +320,7 @@ void main() {
     mockNative((call) async { calls.add(call.method); throw MissingPluginException(call.method); });
     await home(tester, phone: true);
     await action(tester, 'Phone policy.pdf', 'Rename');
+    await waitFor(tester, find.byType(TextField).last);
     await tester.enterText(find.byType(TextField).last, 'New name');
     await tap(tester, find.text('Cancel'));
     expect(calls, isNot(contains('renamePdf')));
@@ -316,9 +333,10 @@ void main() {
     mockNative((call) async { calls.add(call.method); throw MissingPluginException(call.method); });
     await home(tester, phone: true);
     await action(tester, 'Phone policy.pdf', 'Rename');
+    await waitFor(tester, find.byType(TextField).last);
     await tester.enterText(find.byType(TextField).last, '../unsafe');
     await tap(tester, find.text('Rename'));
-    expect(find.text('Enter a valid file name.'), findsOneWidget);
+    await waitFor(tester, find.text('Enter a valid file name.'));
     expect(calls, isNot(contains('renamePdf')));
     await disposeScreen(tester);
   });
@@ -327,9 +345,10 @@ void main() {
     mockNative((call) async { if (call.method == 'renamePdf') throw PlatformException(code: 'DENIED'); throw MissingPluginException(call.method); });
     await home(tester, phone: true);
     await action(tester, 'Phone policy.pdf', 'Rename');
+    await waitFor(tester, find.byType(TextField).last);
     await tester.enterText(find.byType(TextField).last, 'New name');
     await tap(tester, find.text('Rename'));
-    expect(find.textContaining('Could not rename PDF:'), findsOneWidget);
+    await waitFor(tester, find.textContaining('Could not rename PDF:'));
     expect(find.text('Phone policy.pdf'), findsOneWidget);
     await disposeScreen(tester);
   });
@@ -435,7 +454,7 @@ void main() {
     mockNative((call) async { if (call.method == 'openPdf') return false; throw MissingPluginException(call.method); });
     await home(tester, phone: true);
     await tap(tester, find.byKey(const ValueKey('phone-recent-content://fixture/a')));
-    expect(find.textContaining('Could not open Phone policy.pdf'), findsOneWidget);
+    await waitFor(tester, find.textContaining('Could not open Phone policy.pdf'));
     expect((await SharedPreferences.getInstance()).getStringList(PhoneRecentHistory.storageKey), hasLength(1));
     await disposeScreen(tester);
   });
