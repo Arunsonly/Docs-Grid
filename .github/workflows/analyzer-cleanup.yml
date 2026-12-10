@@ -1,0 +1,39 @@
+name: Analyzer cleanup candidate
+on:
+  pull_request:
+    branches: [development]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: github.event.pull_request.head.ref == 'fix/audit-safety-phone-recent-20261210'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - run: flutter pub get
+      - name: Apply only approved analyzer fixes
+        run: |
+          set -euo pipefail
+          for code in curly_braces_in_flow_control_structures unnecessary_underscores prefer_interpolation_to_compose_strings unnecessary_import; do
+            dart fix --apply --code="$code"
+          done
+          git diff --stat
+          git diff --check
+          git diff --binary -- lib test scripts > "$RUNNER_TEMP/analyzer-cleanup.patch"
+          git diff --name-only | grep -vE '^(lib|test|scripts)/.*\.dart$' > "$RUNNER_TEMP/unexpected-files" || true
+          test ! -s "$RUNNER_TEMP/unexpected-files"
+      - name: Analyze candidate
+        run: flutter analyze --no-fatal-infos
+      - name: Test candidate
+        run: flutter test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: analyzer-cleanup-patch
+          path: ${{ runner.temp }}/analyzer-cleanup.patch
