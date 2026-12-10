@@ -7,6 +7,9 @@ import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
 import 'package:docs_grid/features/documents/presentation/quick_access_card.dart';
 import 'package:docs_grid/features/documents/presentation/profile_document_picker.dart';
 import 'package:docs_grid/features/documents/presentation/documents_screen.dart';
+import 'package:docs_grid/features/documents/data/phone_recent_history.dart';
+import 'package:docs_grid/features/documents/data/phone_star_repository.dart';
+import 'package:docs_grid/features/documents/presentation/home_customisation_screen.dart';
 import 'package:docs_grid/features/documents/presentation/smart_collections_screen.dart';
 import 'package:docs_grid/features/history/presentation/history_screen.dart';
 import 'package:docs_grid/features/reminders/presentation/reminders_screen.dart';
@@ -373,6 +376,190 @@ void main() {
     expect(find.text('Policy two.pdf'), findsNothing);
     expect(find.text('Policy future.pdf'), findsNothing);
     expect(await db.query('documents'), hasLength(4));
+    await disposeScreen(tester);
+  });
+
+
+  Future<void> openHome(WidgetTester tester) async {
+    for (final key in HomeSections.keys) {
+      await HomeSections.setVisible(key, false);
+    }
+    await open(tester, const Scaffold(body: DocumentsScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
+  }
+
+  Future<void> searchGrid(WidgetTester tester, String query) async {
+    await tester.enterText(find.byKey(const ValueKey('tour-home-search')), query);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    await tap(tester, find.byKey(const ValueKey('home-search-grid-tab')));
+  }
+
+  Future<void> documentAction(WidgetTester tester, String name, String action) async {
+    await tap(tester, find.byTooltip('Actions for $name'));
+    await tap(tester, find.text(action));
+  }
+
+  testWidgets('Home search switches sources and clears selection without mutating library', (tester) async {
+    await insertPdf('home-policy', 'Home policy');
+    await insertPdf('home-other', 'Invoice');
+    await openHome(tester);
+    await waitFor(tester, find.text('2 Grid PDFs'));
+    await searchGrid(tester, 'Home policy');
+    final row = find.byKey(const ValueKey('home-policy'));
+    await waitFor(tester, row);
+    expect(find.byKey(const ValueKey('home-other')), findsNothing);
+    await tester.longPress(row);
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsOneWidget);
+    await tap(tester, find.byKey(const ValueKey('home-search-phone-tab')));
+    expect(find.text('1 selected'), findsNothing);
+    expect(find.text('No matching PDFs in the scanned Phone Storage locations.'), findsOneWidget);
+    await tap(tester, find.byKey(const ValueKey('home-search-grid-tab')));
+    expect(row, findsOneWidget);
+    await tap(tester, find.byTooltip('Clear search'));
+    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
+    expect(await db.query('documents'), hasLength(2));
+    expect((await db.query('documents')).every((r) => r['deleted_at'] == null), isTrue);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Home Grid search Select all includes every matching page and cancels bulk delete safely', (tester) async {
+    final batch = db.batch();
+    for (var i = 0; i < 105; i++) {
+      batch.insert('documents', {'id': 'page-$i', 'name': 'Batch ${i.toString().padLeft(3, '0')}',
+        'size_bytes': 100, 'created_at': stamp, 'updated_at': stamp});
+    }
+    await batch.commit(noResult: true);
+    await insertPdf('outside', 'Unrelated');
+    await openHome(tester);
+    await searchGrid(tester, 'Batch');
+    await waitFor(tester, find.byKey(const ValueKey('page-0')));
+    await tester.longPress(find.byKey(const ValueKey('page-0')));
+    await tester.pumpAndSettle();
+    await tap(tester, find.byTooltip('Select all'));
+    await waitFor(tester, find.text('105 selected'));
+    await tap(tester, find.byTooltip('Move selected to Recycle Bin'));
+    await waitFor(tester, find.text('Move 105 files to recycle bin?'));
+    await tap(tester, find.text('Cancel'));
+    expect(find.text('105 selected'), findsOneWidget);
+    expect(await db.query('documents', where: 'deleted_at IS NOT NULL'), isEmpty);
+    await tap(tester, find.byTooltip('Clear all selection'));
+    expect(find.text('105 selected'), findsNothing);
+    expect(await db.query('documents'), hasLength(106));
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Home Grid bulk trash changes only selected metadata and retains original PDF bytes', (tester) async {
+    await insertPdf('chosen-a', 'Chosen Alpha');
+    await insertPdf('chosen-b', 'Chosen Beta');
+    await insertPdf('unrelated', 'Unrelated');
+    final files = <File>[];
+    for (final id in ['chosen-a', 'chosen-b', 'unrelated']) {
+      final f = File('${root.path}/$id.pdf');
+      f.writeAsStringSync('%PDF-1.4\n$id\n%%EOF');
+      files.add(f);
+    }
+    final before = files.map((f) => f.readAsBytesSync()).toList();
+    await openHome(tester);
+    await searchGrid(tester, 'Chosen');
+    await waitFor(tester, find.byKey(const ValueKey('chosen-a')));
+    await tester.longPress(find.byKey(const ValueKey('chosen-a')));
+    await tester.pumpAndSettle();
+    await tap(tester, find.byTooltip('Select all'));
+    await waitFor(tester, find.text('2 selected'));
+    await tap(tester, find.byTooltip('Move selected to Recycle Bin'));
+    await tap(tester, find.text('Move to recycle bin'));
+    await waitFor(tester, find.text('No matching PDFs in Grid Storage.'));
+    expect((await db.query('documents', where: 'deleted_at IS NOT NULL')).map((r) => r['id']).toSet(),
+        {'chosen-a', 'chosen-b'});
+    expect((await db.query('documents', where: 'deleted_at IS NULL')).single['id'], 'unrelated');
+    expect(files.map((f) => f.readAsBytesSync()).toList(), before);
+    await disposeScreen(tester);
+    for (final f in files) {
+      f.deleteSync();
+    }
+  });
+
+  testWidgets('Grid document category and tag menus persist assignments and preserve identity', (tester) async {
+    await insertPdf('labelled', 'Labelled policy');
+    await db.update('documents', {'is_favorite': 1}, where: 'id = ?', whereArgs: ['labelled']);
+    await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+    await documentAction(tester, 'Labelled policy', 'Set category');
+    await waitFor(tester, find.text('Choose category'));
+    final insurance = find.widgetWithText(ListTile, 'Insurance');
+    await tester.scrollUntilVisible(insurance, 150, scrollable: find.descendant(
+        of: find.byType(BottomSheet), matching: find.byType(Scrollable)));
+    await tap(tester, insurance);
+    expect((await db.query('documents')).single['category_id'], 'insurance');
+    await documentAction(tester, 'Labelled policy', 'Edit tags');
+    await waitFor(tester, find.text('Document tags'));
+    final important = find.widgetWithText(CheckboxListTile, 'Important');
+    await tester.scrollUntilVisible(important, 120, scrollable: find.descendant(
+        of: find.byType(BottomSheet), matching: find.byType(Scrollable)));
+    await tap(tester, important);
+    await tap(tester, find.text('Save tags'));
+    expect((await db.query('document_tags')).single['tag_id'], DocumentDefaults.tagId('Important'));
+    await documentAction(tester, 'Labelled policy', 'Set category');
+    await tap(tester, find.text('No category'));
+    expect((await db.query('documents')).single['category_id'], isNull);
+    expect((await db.query('documents')).single['id'], 'labelled');
+    expect((await db.query('documents')).single['is_favorite'], 1);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent live update, star and clear keep Grid and Phone identities independent', (tester) async {
+    await insertPdf('grid-policy', 'Grid policy');
+    const uri = 'content://fixture/phone-policy';
+    await PhoneRecentHistory.recordOpened(uri, 'Phone policy.pdf', folderPath: 'Download', sizeBytes: 100);
+    await openHome(tester);
+    final recent = find.byKey(const ValueKey('tour-recent'));
+    await tap(tester, find.descendant(of: recent, matching: find.text('Phone')));
+    await waitFor(tester, find.byKey(const ValueKey('phone-recent-$uri')));
+    await documentAction(tester, 'Phone policy.pdf', 'Add to Star');
+    expect((await PhoneStarRepository.list()).single['uri'], uri);
+    await tap(tester, find.byTooltip('Recent options'));
+    await tap(tester, find.text('Starred'));
+    await waitFor(tester, find.byKey(const ValueKey('phone-starred-$uri')));
+    await tap(tester, find.byTooltip('Starred options'));
+    await tap(tester, find.text('Recent'));
+    const second = 'content://fixture/newly-opened';
+    await PhoneRecentHistory.recordOpened(second, 'Newly opened.pdf', sizeBytes: 200);
+    await waitFor(tester, find.byKey(const ValueKey('phone-recent-$second')));
+    await tap(tester, find.byTooltip('Recent options'));
+    await tap(tester, find.text('Clear Recent'));
+    await waitFor(tester, find.text('No recent Phone PDFs'));
+    await tap(tester, find.descendant(of: recent, matching: find.text('Grid')));
+    await waitFor(tester, find.text('No recent Grid PDFs'));
+    expect((await PhoneStarRepository.list()).single['uri'], uri);
+    expect((await db.query('documents')).single['id'], 'grid-policy');
+    expect((await db.query('documents')).single['deleted_at'], isNull);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent selection supports selecting all, cancellation and safe return to Home', (tester) async {
+    await insertPdf('recent-a', 'Recent Alpha');
+    await insertPdf('recent-b', 'Recent Beta');
+    await openHome(tester);
+    final row = find.byKey(const ValueKey('recent-recent-a'));
+    await waitFor(tester, row);
+    await tester.ensureVisible(row);
+    await tester.longPress(row);
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Select all'));
+    expect(find.text('2 selected'), findsOneWidget);
+    await tap(tester, find.text('Delete'));
+    // The selection screen retains its busy state while the dialog is open.
+    await waitFor(tester, find.text('Move 2 files to recycle bin?'));
+    await tap(tester, find.text('Cancel'));
+    expect(find.text('2 selected'), findsOneWidget);
+    await tap(tester, find.text('Select all'));
+    expect(find.text('2 selected'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(await db.query('documents', where: 'deleted_at IS NOT NULL'), isEmpty);
+    expect(await db.query('documents'), hasLength(2));
     await disposeScreen(tester);
   });
 
