@@ -1,0 +1,26 @@
+name: Focused Home and Folder regression
+on:
+  push:
+    branches: [quality/coverage-home-fix-20261210]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Generate platform scaffolding and resolve packages
+        run: |
+          flutter create --no-pub --platforms=android,ios --org com.docsgrid .
+          flutter pub get
+          sudo apt-get install -y libsqlite3-dev
+      - name: Validate static analysis for failed test file
+        run: flutter analyze --fatal-infos test/coverage_real_database_screens_test.dart
+      - name: Run only previously failing test file
+        timeout-minutes: 4
+        run: flutter test --no-pub --reporter expanded --timeout 30s test/coverage_real_database_screens_test.dart

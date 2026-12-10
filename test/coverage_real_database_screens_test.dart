@@ -67,6 +67,9 @@ void main() {
     }
     await db.delete('settings', where: 'key IN (?, ?)',
         whereArgs: [DocumentDefaults.hiddenKey, QuickAccessRepository.settingsKey]);
+    // This is an isolated test database. Remove child relationships before
+    // deleting fixtures, preserving the production foreign-key constraints.
+    await db.update('folders', {'parent_id': null});
     await db.delete('folders');
   });
 
@@ -612,6 +615,13 @@ void main() {
     expect((await db.query('documents')).single['deleted_at'], isNull);
     await documentAction(tester, 'Keep until confirmed', 'Move to Recycle Bin');
     await tap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move')));
+    // OS file-lock acquisition and durable journal finalization are asynchronous.
+    // Wait for the actual removal from the rendered list, not just dialog dismissal.
+    for (var attempt = 0; attempt < 100 &&
+        find.byKey(const ValueKey('trash-single')).evaluate().isNotEmpty; attempt++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
     expect((await db.query('documents')).single['deleted_at'], isNotNull);
     expect(f.readAsStringSync(), '%PDF-1.4 fixture');
     expect(find.byKey(const ValueKey('trash-single')), findsNothing);
@@ -635,8 +645,10 @@ void main() {
     await insertPdf('horizontal-grid', 'Horizontal Grid');
     await db.update('documents', {'is_favorite': 1}, where: 'id = ?', whereArgs: ['horizontal-grid']);
     const uri = 'content://fixture/horizontal-phone';
-    await PhoneRecentHistory.recordOpened(uri, 'Horizontal Phone.pdf', sizeBytes: 42);
-    await PhoneStarRepository.toggle(uri: uri, name: 'Horizontal Phone.pdf');
+    await tester.runAsync(() async {
+      await PhoneRecentHistory.recordOpened(uri, 'Horizontal Phone.pdf', sizeBytes: 42);
+      await PhoneStarRepository.toggle(uri: uri, name: 'Horizontal Phone.pdf');
+    });
     await openHome(tester);
     await tap(tester, find.byTooltip('Switch to grid view'));
     await waitFor(tester, find.byKey(const ValueKey('recent-card-horizontal-grid')));
@@ -651,13 +663,15 @@ void main() {
     await tap(tester, find.byTooltip('Starred options'));
     await tap(tester, find.text('Refresh Starred'));
     expect((await db.query('documents')).single['is_favorite'], 1);
-    expect((await PhoneStarRepository.list()).single['uri'], uri);
+    final stars = await tester.runAsync(PhoneStarRepository.list);
+    expect(stars!.single['uri'], uri);
     await disposeScreen(tester);
   });
 
   testWidgets('Phone Recent details and file location display saved provider path without importing', (tester) async {
     const uri = 'content://fixture/location-policy';
-    await PhoneRecentHistory.recordOpened(uri, 'Location policy.pdf', folderPath: 'Download/Insurance', sizeBytes: 1024);
+    await tester.runAsync(() => PhoneRecentHistory.recordOpened(uri,
+        'Location policy.pdf', folderPath: 'Download/Insurance', sizeBytes: 1024));
     await openHome(tester);
     final recent = find.byKey(const ValueKey('tour-recent'));
     await tap(tester, find.descendant(of: recent, matching: find.text('Phone')));
@@ -736,6 +750,7 @@ void main() {
     await open(tester, const Scaffold(body: FoldersScreen()));
     await waitFor(tester, find.byKey(const ValueKey('folder-pinned-folder')));
     await folderMenu(tester, 'folder-pinned-folder', 'Pin to Quick Access');
+    await waitFor(tester, find.text('Pinned to Quick Access'));
     final pins = await QuickAccessRepository().list();
     expect(pins.single.id, 'pinned-folder');
     expect((await db.query('folders')).single['id'], 'pinned-folder');
@@ -766,6 +781,11 @@ void main() {
     await open(tester, const Scaffold(body: FoldersScreen()));
     await waitFor(tester, find.byKey(const ValueKey('grid-pdf-grid-label')));
     await folderMenu(tester, 'grid-pdf-grid-label', 'Add to Star', pdf: true);
+    for (var attempt = 0; attempt < 50; attempt++) {
+      if ((await db.query('documents')).single['is_favorite'] == 1) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
     expect((await db.query('documents')).single['is_favorite'], 1);
     await folderMenu(tester, 'grid-pdf-grid-label', 'Set category', pdf: true);
     await tap(tester, find.text('Insurance'));
@@ -780,9 +800,12 @@ void main() {
 
   testWidgets('Storage screen handles unsupported provider and retries without changing files', (tester) async {
     await insertPdf('storage-policy', 'Stored policy');
-    await open(tester, const StorageInformationScreen());
+    // Storage uses real asynchronous filesystem stats; do not wait on a
+    // perpetual loading indicator with pumpAndSettle before I/O can complete.
+    await tester.pumpWidget(const MaterialApp(home: StorageInformationScreen()));
     await waitFor(tester, find.text('Could not read storage. Retry'));
-    await tap(tester, find.text('Could not read storage. Retry'));
+    await tester.tap(find.text('Could not read storage. Retry'));
+    await tester.pump();
     await waitFor(tester, find.text('Could not read storage. Retry'));
     expect((await db.query('documents')).single['id'], 'storage-policy');
     await disposeScreen(tester);
