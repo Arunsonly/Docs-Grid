@@ -27,6 +27,9 @@ class _BackupService extends DocumentToolsService {
   bool failPreview = false;
   bool failUsage = false;
   bool failCreate = false;
+  bool failDatabase = false;
+  final databaseRequests = <bool>[];
+  final sharedFiles = <String>[];
   bool failScan = false;
   bool failRestore = false;
   bool failExport = false;
@@ -135,6 +138,19 @@ class _BackupService extends DocumentToolsService {
     onProgress?.call(1, 3);
     onProgress?.call(3, 3);
     return _Archive();
+  }
+
+  @override
+  Future<File> createBackup({void Function(int,int)? onProgress,
+    bool includePdfs = true, bool backgroundSafe = false, bool rescueCheckpoint = false}) async {
+    databaseRequests.add(includePdfs);
+    if (failDatabase) throw StateError('Fixture database backup failed');
+    return _Archive();
+  }
+
+  @override
+  Future<void> shareFile(String path, {String? text}) async {
+    sharedFiles.add(path);
   }
 
   @override
@@ -420,6 +436,40 @@ void main() {
     expect(service.archiveRestores, 0);
     expect(service.scans, 0);
     expect(service.snapshotRestores, 0);
+  });
+
+
+
+  testWidgets('Database backup Done saves metadata-only archive without sharing', (tester) async {
+    final service = _BackupService();
+    await open(tester, service);
+    await tap(tester, find.text('Backup Now'));
+    expect(find.text('Database Backup Successful'), findsOneWidget);
+    expect(service.databaseRequests, [false]);
+    await tap(tester, find.text('Done'));
+    expect(service.sharedFiles, isEmpty);
+    expect(service.deleted, isEmpty);
+    expect(find.text('Database backup verified. PDF contents are not included.'), findsOneWidget);
+  });
+
+  testWidgets('Database backup Share sends only verified database archive', (tester) async {
+    final service = _BackupService();
+    await open(tester, service);
+    await tap(tester, find.text('Backup Now'));
+    await tap(tester, find.widgetWithText(FilledButton, 'Share Backup'));
+    expect(service.databaseRequests, [false]);
+    expect(service.sharedFiles, ['/fixture/DocsGrid_coverage.zip']);
+    expect(service.deleted, isEmpty);
+  });
+
+  testWidgets('Database backup failure does not display successful archive or share it', (tester) async {
+    final service = _BackupService()..failDatabase = true;
+    await open(tester, service);
+    await tap(tester, find.text('Backup Now'));
+    expect(service.databaseRequests, [false]);
+    expect(find.text('Database Backup Successful'), findsNothing);
+    expect(find.textContaining('Could not complete this action'), findsOneWidget);
+    expect(service.sharedFiles, isEmpty);
   });
 
 }

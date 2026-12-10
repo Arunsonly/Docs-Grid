@@ -287,4 +287,37 @@ void main() {
     final row = (await db.query('documents')).single;
     expect(await File(row['storage_uri'] as String).readAsBytes(), bytes);
   });
+
+
+  test('Copy with stale source reference rolls back new file and retains replacement and old bytes', () async {
+    final old = await insertPdf('stale-copy', 'Policy');
+    final original = await old.readAsBytes();
+    final repo = DocumentRepository(database: database);
+    final stale = (await repo.getById('stale-copy'))!;
+    final replacement = File('${root.path}/replacement.pdf')..writeAsStringSync('%PDF-1.4 replacement');
+    await db.update('documents', {'storage_uri':replacement.path});
+    final before = await db.query('documents');
+    await expectLater(repo.copyDocument(stale), throwsStateError);
+    expect(await db.query('documents'), before);
+    expect(await old.readAsBytes(), original);
+    expect(await replacement.readAsString(), '%PDF-1.4 replacement');
+    expect(root.listSync(recursive:true).whereType<File>().where((f) => f.path.endsWith('Policy copy.pdf')), isEmpty);
+  });
+
+  test('Provider-backed copy with no writable destination refuses to invoke a physical copy', () async {
+    await insertPdf('provider-copy','Policy');
+    await db.update('documents', {'storage_uri':'content://fixture/source'});
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      calls.add(call.method);
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(storage,null));
+    final repo = DocumentRepository(database: database);
+    final before = await db.query('documents');
+    await expectLater(repo.copyDocument((await repo.getById('provider-copy'))!), throwsStateError);
+    expect(calls, isNot(contains('copyPdf')));
+    expect(await db.query('documents'), before);
+  });
+
 }

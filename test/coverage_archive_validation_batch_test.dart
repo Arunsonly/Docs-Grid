@@ -1374,4 +1374,61 @@ void main() {
     expect(await original.readAsBytes(), originalBytes);
     expect(await File(before.single['storage_uri'] as String).exists(), isTrue);
   });
+
+
+  test('Portable backup discovery reads only recognized legacy and direct archive directories', () async {
+    final legacy = Directory('${root.path}/legacy');
+    final full = Directory('${root.path}/legacy/System/Backups/Full/A001');
+    final database = Directory('${root.path}/legacy/Backups/Database');
+    await full.create(recursive: true);
+    await database.create(recursive: true);
+    final a = File('${full.path}/A001.zip')..writeAsStringSync('full');
+    final b = File('${database.path}/DocsGrid_database.zip')..writeAsStringSync('database');
+    final ignored = File('${database.path}/unrelated.zip')..writeAsStringSync('unrelated');
+    final now = DateTime.now();
+    a.setLastModifiedSync(now.subtract(const Duration(days: 1)));
+    b.setLastModifiedSync(now);
+    final result = await service().listPortableBackupArchives(
+        sourceLocations: {'legacyRootUri': legacy.uri.toString()});
+    expect(result.map((f) => f.path), [b.path, a.path]);
+    expect(await a.readAsString(), 'full');
+    expect(await ignored.readAsString(), 'unrelated');
+    expect(await db.query('documents'), isEmpty);
+  });
+
+  test('Portable SAF discovery isolates denied files and ignores unrelated nested directories', () async {
+    install();
+    final fullUri = '$provider/Full';
+    final dbUri = '$provider/Database';
+    dirs[provider] = [
+      await archiveEntry(provider, 'DocsGrid_legacy.zip'),
+      await archiveEntry(provider, 'unrelated.zip'),
+      directory('Full', fullUri), directory('Database', dbUri),
+      directory('Unrelated', '$provider/Other'),
+    ];
+    dirs[fullUri] = [await archiveEntry(fullUri, 'DocsGrid_full.zip'),
+      await archiveEntry(fullUri, 'DocsGrid_denied.zip')];
+    dirs[dbUri] = [await archiveEntry(dbUri, 'DocsGrid_db.zip')];
+    denied.add('$fullUri/DocsGrid_denied.zip');
+    final result = await service().listPortableBackupArchives(
+        sourceLocations: {'backupsUri': provider});
+    expect(await Future.wait(result.map((f) => f.readAsString())),
+        unorderedEquals(['source DocsGrid_legacy.zip','source DocsGrid_full.zip','source DocsGrid_db.zip']));
+    expect(readUris, isNot(contains('$provider/Other')));
+    expect(copiedUris, isNot(contains('$provider/unrelated.zip')));
+    expect(await sourceFiles['$fullUri/DocsGrid_denied.zip']!.exists(), isTrue);
+    expect(await db.query('documents'), isEmpty);
+  });
+
+  test('Unavailable external archive root does not conceal accessible private backup', () async {
+    install();
+    final local = Directory('${root.path}/DocsGrid/Backups/Full')..createSync(recursive:true);
+    final archive = File('${local.path}/DocsGrid_private.zip')..writeAsStringSync('private');
+    final result = await service().listPortableBackupArchives(
+        sourceLocations: {'fullBackupsUri': provider});
+    expect(result.map((f) => f.path), [archive.path]);
+    expect(readUris, [provider]);
+    expect(await archive.readAsString(), 'private');
+  });
+
 }

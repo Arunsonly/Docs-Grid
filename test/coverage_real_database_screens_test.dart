@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:docs_grid/main.dart';
 import 'dart:convert';
 
 import 'package:docs_grid/core/database/app_database.dart';
@@ -817,6 +818,72 @@ void main() {
     await tester.pump();
     await waitFor(tester, find.text('Could not read storage. Retry'));
     expect((await db.query('documents')).single['id'], 'storage-policy');
+    await disposeScreen(tester);
+  });
+
+
+
+  testWidgets('Grid breadcrumbs return to a verified ancestor and root without changing hierarchy', (tester) async {
+    await folderFixture('nav-parent', 'Navigation parent');
+    await folderFixture('nav-child', 'Navigation child', parent: 'nav-parent');
+    await folderFixture('nav-leaf', 'Navigation leaf', parent: 'nav-child');
+    final before = await db.query('folders');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('folder-nav-parent')));
+    await tap(tester, find.byKey(const ValueKey('folder-nav-parent')));
+    await waitFor(tester, find.byKey(const ValueKey('folder-nav-child')));
+    await tap(tester, find.byKey(const ValueKey('folder-nav-child')));
+    await waitFor(tester, find.byKey(const ValueKey('folder-nav-leaf')));
+    await tap(tester, find.widgetWithText(TextButton, 'Navigation parent'));
+    await waitFor(tester, find.byKey(const ValueKey('folder-nav-child')));
+    await tap(tester, find.widgetWithText(OutlinedButton, 'Folders'));
+    await waitFor(tester, find.byKey(const ValueKey('folder-nav-parent')));
+    expect(await db.query('folders'), before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid selected PDF recycle commits only selected rows and retains their bytes', (tester) async {
+    await insertPdf('folder-trash-a', 'Archive A');
+    await insertPdf('folder-trash-b', 'Archive B');
+    final source = File('${root.path}/folder-trash-a.pdf')..writeAsStringSync('%PDF-1.4 A');
+    final other = File('${root.path}/folder-trash-b.pdf')..writeAsStringSync('%PDF-1.4 B');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    final selected = find.byKey(const ValueKey('grid-pdf-folder-trash-a'));
+    await waitFor(tester, selected);
+    await tester.longPress(selected);
+    await tester.pumpAndSettle();
+    await tap(tester, find.byKey(const ValueKey('grid-pdf-delete-selected')));
+    for (var i = 0; i < 100 && selected.evaluate().isNotEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final rows = await db.query('documents', orderBy: 'id');
+    expect(rows.first['deleted_at'], isNotNull);
+    expect(rows.last['deleted_at'], isNull);
+    expect(source.readAsStringSync(), '%PDF-1.4 A');
+    expect(other.readAsStringSync(), '%PDF-1.4 B');
+    expect(selected, findsNothing);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Main Settings opens and forwards appearance changes without changing library', (tester) async {
+    SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown':true});
+    const storage = MethodChannel('docsgrid/storage');
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      if (call.method == 'consumeSharedPdfs') return <Object?>[];
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    await insertPdf('main-settings-a', 'Settings policy');
+    final before = await db.query('documents');
+    final changes = <bool>[];
+    await open(tester, DocsGridHome(darkMode:false, onDarkModeChanged:changes.add));
+    await waitFor(tester, find.byKey(const ValueKey('tour-settings')));
+    await tap(tester, find.byKey(const ValueKey('tour-settings')));
+    await waitFor(tester, find.byKey(const ValueKey('tour-settings-dark')));
+    await tap(tester, find.byKey(const ValueKey('tour-settings-dark')));
+    expect(changes, [true]);
+    expect(await db.query('documents'), before);
     await disposeScreen(tester);
   });
 

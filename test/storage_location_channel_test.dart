@@ -862,4 +862,45 @@ void main() {
       'content://root', maxEntries: 1,
     ), throwsStateError);
   });
+
+
+  test('Nested provider denial propagates incompleteness to every ancestor without deleting known PDFs', () async {
+    final reads = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final uri = (call.arguments as Map)['uri'] as String;
+      reads.add(uri);
+      switch (uri) {
+        case 'content://root':
+          return [{'name':'Outer','uri':'content://outer','isDirectory':true},
+            {'name':'Root.pdf','uri':'content://root-pdf','isDirectory':false,'sizeBytes':5,'sizeKnown':false}];
+        case 'content://outer':
+          return [{'name':'Inner','uri':'content://inner','isDirectory':true},
+            {'name':'Known.pdf','uri':'content://known','isDirectory':false,'sizeBytes':12}];
+        case 'content://inner':
+          throw PlatformException(code:'DENIED');
+        default:
+          throw StateError('Unexpected read: $uri');
+      }
+    });
+    final rows = await StorageLocationService.instance.listStorageTreeRecursively(
+      'content://root', includeEmptyFolders:true, rootLabel:'Internal',
+    );
+    expect(reads.toSet(), {'content://root','content://outer','content://inner'});
+    final outer = rows.singleWhere((r) => r['path'] == 'Internal/Outer');
+    expect(outer['isIncomplete'], isTrue);
+    expect(outer['isSizeIncomplete'], isTrue);
+    expect(outer['sizeBytes'], 12);
+    final root = rows.singleWhere((r) => r['path'] == 'Internal');
+    expect(root['unknownSizeCount'], 1);
+    expect(root['isIncomplete'], isTrue);
+    expect(rows.where((r) => r['isInaccessibleSummary'] == true).single['inaccessibleCount'], 1);
+    expect(rows.where((r) => r['isDirectory'] == false).map((r) => r['uri']).toSet(), {'content://root-pdf','content://known'});
+  });
+
+  test('Root provider denial never becomes an empty successful scan', () async {
+    messenger.setMockMethodCallHandler(channel, (_) async => throw PlatformException(code:'DENIED'));
+    await expectLater(StorageLocationService.instance.listStorageTreeRecursively('content://root'),
+        throwsA(isA<PlatformException>().having((e) => e.code,'code','DENIED')));
+  });
+
 }

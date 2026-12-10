@@ -644,4 +644,56 @@ void main() {
     expect(await db.query('documents'), isEmpty);
     await disposeScreen(tester);
   });
+
+
+  testWidgets('Phone Recent physical move refuses missing storage grants without touching original', (tester) async {
+    await home(tester, phone: true);
+    final prefs = await SharedPreferences.getInstance();
+    final before = prefs.getStringList(PhoneRecentHistory.storageKey);
+    await action(tester, 'Phone policy.pdf', 'Move');
+    await waitFor(tester, find.text('No accessible Phone folders. Check storage access in Settings.'));
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), before);
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent confirmed recycle refuses an unknown original folder', (tester) async {
+    await home(tester, phone: true);
+    final prefs = await SharedPreferences.getInstance();
+    final before = prefs.getStringList(PhoneRecentHistory.storageKey);
+    await action(tester, 'Phone policy.pdf', 'Delete');
+    await tap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move')));
+    await waitFor(tester, find.textContaining('Could not safely move PDF to Recycle Bin.'));
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), before);
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Phone Recent rename success preserves reference identity and updates native URI', (tester) async {
+    mockNative((call) async {
+      if (call.method == 'renamePdf') {
+        expect(call.arguments, {'uri':'content://fixture/a','name':'Renewed.pdf'});
+        return 'content://fixture/renamed';
+      }
+      throw MissingPluginException(call.method);
+    });
+    await home(tester, phone: true);
+    await action(tester, 'Phone policy.pdf', 'Rename');
+    await tester.enterText(find.byType(TextField).last, 'Renewed');
+    await tap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Rename')));
+    final prefs = await SharedPreferences.getInstance();
+    for (var i = 0; i < 100; i++) {
+      final current = prefs.getStringList(PhoneRecentHistory.storageKey) ?? [];
+      if (current.any((row) => row.contains('content://fixture/renamed'))) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final row = jsonDecode(prefs.getStringList(PhoneRecentHistory.storageKey)!.single) as Map;
+    expect(row['uri'], 'content://fixture/renamed');
+    expect(row['name'], 'Renewed.pdf');
+    expect(row['referenceId'], 'phone-a');
+    expect(await db.query('documents'), isEmpty);
+    await disposeScreen(tester);
+  });
+
 }
