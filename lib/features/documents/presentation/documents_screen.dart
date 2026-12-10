@@ -2272,9 +2272,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   Future<bool> _rename(DocumentRecord document) async {
     final controller = TextEditingController(text: document.name);
+    ModalRoute<String>? dialogRoute;
     final value = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) {
+        dialogRoute = ModalRoute.of<String>(context);
+        return AlertDialog(
         title: const Text('Rename PDF'),
         content: TextField(
           controller: controller,
@@ -2285,8 +2288,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(context, controller.text), child: const Text('Save')),
         ],
-      ),
+        );
+      },
     );
+    await dialogRoute?.completed;
     controller.dispose();
     if (value == null) return false;
     try {
@@ -2727,9 +2732,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           ? currentName.substring(0, currentName.length - 4)
           : currentName,
     );
+    ModalRoute<String>? dialogRoute;
     final requested = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) {
+        dialogRoute = ModalRoute.of<String>(dialogContext);
+        return AlertDialog(
         title: const Text('Rename PDF'),
         content: TextField(
           controller: controller,
@@ -2744,8 +2752,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             child: const Text('Rename'),
           ),
         ],
-      ),
+        );
+      },
     );
+    await dialogRoute?.completed;
     controller.dispose();
     if (requested == null) return false;
     final clean = requested.trim();
@@ -3214,14 +3224,19 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 label: const Text('Create folder'),
                 onPressed: () async {
                   final controller = TextEditingController();
-                  final name = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+                  ModalRoute<String>? folderNameRoute;
+                  final name = await showDialog<String>(context: context, builder: (ctx) {
+                    folderNameRoute = ModalRoute.of<String>(ctx);
+                    return AlertDialog(
                     title: const Text('Create folder'),
                     content: TextField(controller: controller, autofocus: true, decoration: const InputDecoration(labelText: 'Folder name')),
                     actions: [
                       TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
                       FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('Create')),
                     ],
-                  ));
+                    );
+                  });
+                  await folderNameRoute?.completed;
                   controller.dispose();
                   if (name == null || name.isEmpty) return;
                   try {
