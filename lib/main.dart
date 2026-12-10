@@ -653,6 +653,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       // or the old snapshot turns out to be incomplete.
       await prefs.setString('docsgrid_restore_prompt_snoozed_until',
           DateTime.now().add(const Duration(days: 1)).toIso8601String());
+      if (!mounted) return;
       await Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => Scaffold(
           appBar: AppBar(title: const Text('Restore previous DocsGrid data')),
@@ -719,6 +720,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     if (restoreChoice == 'pdfs') {
       await prefs.setBool('docsgrid_restore_prompt_shown', true);
       await prefs.remove('docsgrid_restore_prompt_snoozed_until');
+      if (!mounted) return;
       await Navigator.of(context).push(MaterialPageRoute(builder: (_) => Scaffold(
         appBar: AppBar(title: const Text('Recover existing PDFs')),
         body: DocumentToolsScreen(
@@ -746,6 +748,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     final restoreAction = Platform.isIOS ? 'restore_zip' :
         hasPortableBackups ? 'restore_latest_backup' : 'restore_portable';
     // The previous Offstage route hid both recovery progress and its outcome.
+    if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => Scaffold(
         appBar: AppBar(title: const Text('Restore DocsGrid data')),
@@ -863,7 +866,8 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       // Recovery has returned, but its route can still be transitioning.
       // Wait for the real root to be current, without changing any recovery
       // action or opening a guide over a permission/authentication prompt.
-      for (var attempt = 0; attempt < 12 && mounted; attempt++) {
+      for (var attempt = 0; attempt < 12; attempt++) {
+        if (!mounted) return;
         if (lock.locked || _selectedIndex != 1 || _checkingIncomingShare) return;
         if (ModalRoute.of(context)?.isCurrent == true) {
           await WidgetsBinding.instance.endOfFrame;

@@ -77,9 +77,9 @@ class GridStorageBoundary {
   /// requires a real parent-child relationship; unrelated "DocsGrid" folders
   /// elsewhere are not hidden simply because their name matches.
   String? _relativeToScanRoot(String scanRootUri) {
-    if (_activeRoot.isEmpty) return null;
+    if (_activeRoot.isEmpty) { return null; }
     final scan = _normalize(scanRootUri);
-    if (scan.isEmpty) return null;
+    if (scan.isEmpty) { return null; }
     if (_activeRoot == scan) return '';
     if (_activeRoot.startsWith('$scan/')) {
       return _activeRoot.substring(scan.length + 1);
@@ -98,7 +98,7 @@ class GridStorageBoundary {
     if (candidate.isEmpty) return scanRootUri != null &&
         _activeRoot.isNotEmpty &&
         _normalize(scanRootUri) == _activeRoot;
-    if (_atOrUnder(candidate, _activeRoot)) return true;
+    if (_atOrUnder(candidate, _activeRoot)) { return true; }
 
     // The old built-in Android managed paths remain protected during recovery
     // and when an updated app uses Internal Storage/DocsGrid instead.
@@ -108,7 +108,7 @@ class GridStorageBoundary {
       if (_atOrUnder(candidate, old) ||
           _atOrUnder(relative, old) ||
           _atOrUnder(unlabelled, old) ||
-          candidate.contains('/$old/')) return true;
+          candidate.contains('/$old/')) { return true; }
     }
 
     if (scanRootUri != null) {
@@ -141,7 +141,7 @@ class GridStorageBoundary {
   }) {
     final uri = entry['uri'];
     if (uri is String &&
-        isManagedPath(uri, scanRootUri: null)) return true;
+        isManagedPath(uri, scanRootUri: null)) { return true; }
     final volume = entry['volumeName'] as String?;
     final path = entry['isDirectory'] == true
         ? (entry['path'] ?? entry['folderPath'])

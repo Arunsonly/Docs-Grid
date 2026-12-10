@@ -12,7 +12,7 @@ class InstalledAppVersion {
       final version = values?['version'];
       final build = values?['build'];
       if (version is! String || version.trim().isEmpty ||
-          build is! String || build.trim().isEmpty) return null;
+          build is! String || build.trim().isEmpty) { return null; }
       return InstalledAppVersion(version, build);
     } catch (_) {
       // Never display a guessed version when platform metadata is unavailable.
@@ -48,7 +48,7 @@ class _AboutDocsGridScreenState extends State<AboutDocsGridScreen> {
                 ClipRRect(borderRadius: BorderRadius.circular(20),
                   child: Image.asset('assets/docsgrid_icon.png', width: 76, height: 76,
                     cacheWidth: 228, cacheHeight: 228, filterQuality: FilterQuality.medium,
-                    errorBuilder: (_, __, ___) => Icon(Icons.folder_copy_outlined, size: 76, color: scheme.primary))),
+                    errorBuilder: (_, _, _) => Icon(Icons.folder_copy_outlined, size: 76, color: scheme.primary))),
                 const SizedBox(height: 16),
                 Text('DocsGrid', style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),
                 const SizedBox(height: 4),

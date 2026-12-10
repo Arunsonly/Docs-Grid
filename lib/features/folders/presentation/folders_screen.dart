@@ -294,11 +294,12 @@ class _FoldersScreenState extends State<FoldersScreen>
     try {
       await FolderPreviewCache.invalidateGridFolders(affected);
     } finally {
-      if (!mounted || revision != _folderPreviewRevision) return;
-      _allGridPreviewsInvalidating = false;
-      _pendingGridPreviewInvalidations.clear();
-      // Only verified SQLite/provider reads may repopulate an invalidated
-      // view. External edits do not grant stale cached PDF actions.
+      if (mounted && revision == _folderPreviewRevision) {
+        _allGridPreviewsInvalidating = false;
+        _pendingGridPreviewInvalidations.clear();
+        // Only verified SQLite/provider reads may repopulate an invalidated
+        // view. External edits do not grant stale cached PDF actions.
+      }
     }
   }
 
