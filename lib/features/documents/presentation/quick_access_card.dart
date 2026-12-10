@@ -250,10 +250,10 @@ class _EditPinsScreenState extends State<_EditPinsScreen> {
     body: Column(children: [
       Expanded(child: ReorderableListView.builder(
         itemCount: _pins.length,
-        onReorder: (oldIndex, newIndex) {
+        onReorderItem: (oldIndex, newIndex) {
           if (_busy) return;
           setState(() {
-            if (newIndex > oldIndex) newIndex--;
+            // Flutter already adjusts newIndex after removing the old item.
             _pins.insert(newIndex, _pins.removeAt(oldIndex));
           });
         },

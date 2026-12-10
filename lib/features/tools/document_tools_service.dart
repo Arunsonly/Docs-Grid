@@ -1883,7 +1883,7 @@ Future<int?> _restoreBackupLocked(
         matchedRowsBySourceId[oldId] = candidate;
       } else {
         folderIdMap[oldId] = !replaceExisting && existingFolderIds.contains(oldId)
-            ? _uuid.v5(Uuid.NAMESPACE_URL, 'DocsGrid/folder/${manifest['backupId']}/$oldId')
+            ? _uuid.v5(Namespace.url.value, 'DocsGrid/folder/${manifest['backupId']}/$oldId')
             : oldId;
       }
     }
@@ -1926,7 +1926,7 @@ Future<int?> _restoreBackupLocked(
       final digest = row['sha256'] as String?;
       final oldFolder = row['folder_id'] as String?;
       final mappedFolder = oldFolder == null ? null : folderIdMap[oldFolder];
-      final stableId = _uuid.v5(Uuid.NAMESPACE_URL,
+      final stableId = _uuid.v5(Namespace.url.value,
           'DocsGrid/document/${manifest['backupId']}/$oldId');
       final matches = [existingDocumentsById[oldId], existingDocumentsById[stableId]]
           .whereType<Map<String, Object?>>().where((candidate) =>

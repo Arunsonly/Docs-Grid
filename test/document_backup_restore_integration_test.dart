@@ -1091,6 +1091,9 @@ void main() {
     final documents = await db.query('documents', orderBy: 'id');
     expect(documents, hasLength(2));
     final imported = documents.singleWhere((row) => row['id'] != 'document-1');
+    // Fixed legacy UUIDv5 vector, independently computed using the RFC URL
+    // namespace and DocsGrid/document/restore-test/document-1.
+    expect(imported['id'], 'ea018b0e-63d2-5671-9acf-fb0ef5f06faa');
     final restoredFile = File(imported['storage_uri'] as String);
     expect(await restoredFile.exists(), isTrue);
     expect(
@@ -1211,6 +1214,8 @@ void main() {
     final activeFolders = folders.where((row) => row['deleted_at'] == null).toList();
     expect(activeFolders, hasLength(1));
     expect(activeFolders.single['id'], isNot('folder-1'));
+    // The new namespace API must preserve the exact historical folder ID.
+    expect(activeFolders.single['id'], '81277eb3-5cec-58eb-8852-49182b84c413');
     final documents = await db.query('documents');
     expect(documents.single['folder_id'], activeFolders.single['id']);
   });
