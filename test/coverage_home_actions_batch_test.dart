@@ -539,10 +539,25 @@ void main() {
     await waitFor(tester, find.text('1 selected'));
     await tap(tester, find.text('Delete'));
     await tap(tester, find.text('Move to recycle bin'));
-    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
+    // The bulk path acquires two durable file locks and reconciles reminders.
+    // Allow the real I/O and resulting UI transition to finish, and fail with
+    // the actual diagnostic if the production operation reports an error.
+    final homeCard = find.byKey(const ValueKey('tour-recent'));
+    final failure = find.textContaining('Delete failed:');
+    for (var i = 0; i < 200 && homeCard.evaluate().isEmpty &&
+        failure.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
     final row = (await db.query('documents')).single;
+    final journal = await db.query('file_operation_journal',
+        where: 'kind = ?', whereArgs: ['bulk-trash-pdfs']);
+    expect(failure, findsNothing, reason: 'Bulk trash error; journal: $journal');
     expect(row['id'], 'policy');
-    expect(row['deleted_at'], isNotNull);
+    expect(row['deleted_at'], isNotNull, reason: 'Bulk trash did not commit: $journal');
+    expect(journal, isNotEmpty);
+    expect(journal.last['state'], 'completed');
+    expect(homeCard, findsOneWidget, reason: 'Bulk trash committed but selection route stayed open');
     expect(File(row['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
     await disposeScreen(tester);
   });
