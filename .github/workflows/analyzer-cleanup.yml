@@ -34,6 +34,7 @@ jobs:
           git diff --stat
           git diff --check
           git diff --binary -- lib test scripts > "$RUNNER_TEMP/analyzer-cleanup.patch"
+          cat "$RUNNER_TEMP/analyzer-cleanup.patch"
           git diff --name-only | grep -vE '^(lib|test|scripts)/.*\.dart$' > "$RUNNER_TEMP/unexpected-files" || true
           test ! -s "$RUNNER_TEMP/unexpected-files"
       - name: Analyze candidate
