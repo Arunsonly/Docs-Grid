@@ -39,18 +39,31 @@ class PhoneReferenceIdentity {
     }
   }
 
-  static Future<String> idForUri(String uri) => _serialized(() async {
-    if (uri.isEmpty) throw ArgumentError('Phone URI is required');
+  static Future<String> idForUri(String uri) async =>
+      (await idsForUris([uri]))[uri]!;
+
+  /// One serialized read/write for a batch of discovered PDFs, instead of
+  /// repeatedly parsing and persisting the entire identity map.
+  static Future<Map<String, String>> idsForUris(Iterable<String> uris) =>
+      _serialized(() async {
+    final requested = uris.toSet();
+    if (requested.any((uri) => uri.isEmpty)) {
+      throw ArgumentError('Phone URI is required');
+    }
+    if (requested.isEmpty) return <String, String>{};
     final prefs = await SharedPreferences.getInstance();
     final current = _parse(prefs.getString(storageKey));
-    final known = current[uri];
-    if (known != null) return known;
-    final id = _uuid.v4();
-    current[uri] = id;
-    if (!await prefs.setString(storageKey, jsonEncode(current))) {
+    var changed = false;
+    for (final uri in requested) {
+      if (!current.containsKey(uri)) {
+        current[uri] = _uuid.v4();
+        changed = true;
+      }
+    }
+    if (changed && !await prefs.setString(storageKey, jsonEncode(current))) {
       throw StateError('Could not persist Phone reference identity');
     }
-    return id;
+    return {for (final uri in requested) uri: current[uri]!};
   });
 
   /// A manual file selection may bind an imported logical ID only if the

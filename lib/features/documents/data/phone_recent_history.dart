@@ -143,12 +143,15 @@ class PhoneRecentHistory {
           // Preserve unknown historic entries, never classify them as PDFs.
         }
       }
+      final newFiles = discovered.where((file) =>
+          existingRecentUris.add(file['uri'] as String)).take(20).toList();
+      final identities = await PhoneReferenceIdentity.idsForUris(
+          newFiles.map((file) => file['uri'] as String));
       final added = <String>[];
-      for (final file in discovered) {
+      for (final file in newFiles) {
         final uri = file['uri'] as String;
-        if (existingRecentUris.add(uri)) {
-          added.add(jsonEncode({
-            'referenceId': await PhoneReferenceIdentity.idForUri(uri),
+        added.add(jsonEncode({
+            'referenceId': identities[uri],
             'uri': uri,
             'name': file['name'],
             'sizeBytes': (file['sizeBytes'] as num?)?.toInt() ?? 0,
@@ -156,8 +159,6 @@ class PhoneRecentHistory {
               'folderPath': file['folderPath'],
             'addedAt': now.toIso8601String(),
           }));
-        }
-        if (added.length == 20) break;
       }
       if (added.isNotEmpty) {
         final nextRecent = [...added, ...previousRecent].take(20).toList();

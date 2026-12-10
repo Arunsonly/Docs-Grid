@@ -74,13 +74,11 @@ class StartupTimeline {
       _maybeReportDisplay();
     }
     if (!enabled || !_seen.add(stage)) return;
-    debugPrintSynchronously('DOCSGRID_STARTUP|v1|' +
-        stage + '|' + _clock.elapsedMicroseconds.toString());
+    debugPrintSynchronously('DOCSGRID_STARTUP|v1|$stage|${_clock.elapsedMicroseconds}');
     // Four concurrent workstreams must all finish. No changes to rendering.
     if (!_coreMarked && _core.every(_seen.contains)) {
       _coreMarked = true;
-      debugPrintSynchronously('DOCSGRID_STARTUP|v1|home_core_ready|' +
-          _clock.elapsedMicroseconds.toString());
+      debugPrintSynchronously('DOCSGRID_STARTUP|v1|home_core_ready|${_clock.elapsedMicroseconds}');
     }
   }
 }

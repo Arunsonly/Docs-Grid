@@ -28,6 +28,8 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
   Set<String> _hidden = {};
   List<Map<String,Object?>> _builtIns = [];
   final _categoryRepository = CategoryRepository();
+  final _countFutures = <String, Future<int>>{};
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -58,6 +60,7 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     try {
       final db = await _db;
       await _ensureTable(db);
@@ -66,10 +69,13 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
       final prefs = await db.query('settings', columns: ['value_json'], where: 'key = ?',
         whereArgs: [DocumentDefaults.hiddenKey], limit: 1);
       final hidden = SmartCollectionSelection.ids(prefs.isEmpty ? null : prefs.single['value_json']);
-      if (!mounted) return;
-      setState(() { _collections = rows; _builtIns = builtIns; _hidden = hidden; _loading = false; });
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _countFutures.clear();
+        _collections = rows; _builtIns = builtIns; _hidden = hidden; _loading = false;
+      });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() => _loading = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not load collections: $error')));
     }
@@ -174,7 +180,7 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
     final builtIn = item['built_in'] == true;
     final hidden = builtIn && _hidden.contains(item['id']);
     return FutureBuilder<int>(
-      future: _count(item),
+      future: _countFutures.putIfAbsent(item['id'] as String, () => _count(item)),
       builder: (context,snapshot) => Card(child: ListTile(
         leading: const CircleAvatar(child: Icon(Icons.auto_awesome_outlined)),
         title: Text(item['name'] as String),

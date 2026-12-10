@@ -16,7 +16,7 @@ class DocumentDefaults {
     'Document Status':['Verified','Original','Duplicate','Expired'],
     'Usage':['Personal','Official','Renewal'],
   };
-  static String tagId(String name) => 'builtin-tag-' + name.toLowerCase().replaceAll(' ', '-');
+  static String tagId(String name) => 'builtin-tag-${name.toLowerCase().replaceAll(' ', '-')}';
   static bool isDefaultTagId(String id) =>
     tagGroups.values.expand((names) => names).any((name) => tagId(name) == id);
 
@@ -45,8 +45,8 @@ class DocumentDefaults {
     final byName = {for (final tag in tags) (tag['name'] as String).toLowerCase():tag['id'] as String};
     return [
       for (final entry in collectionTags.entries)
-        {'id':'builtin-collection-'+tagId(entry.value),'name':entry.key,'built_in':true,
-         'rule_label':'Tag: '+entry.value,
+        {'id':'builtin-collection-${tagId(entry.value)}','name':entry.key,'built_in':true,
+         'rule_label':'Tag: ${entry.value}',
          'tag_ids_json':jsonEncode([byName[entry.value.toLowerCase()] ?? tagId(entry.value)])},
       {'id':'builtin-collection-uncategorised','name':'Uncategorised Documents',
         'built_in':true,'rule_label':'No category assigned','missing_category':true},
