@@ -42,6 +42,47 @@ void main() {
     databaseFactory = databaseFactoryFfi;
   });
 
+  test('destination picker resolves 2400 folders without omitting nested paths', () async {
+    final db = await _database();
+    addTearDown(db.close);
+    final batch = db.batch();
+    for (var root = 0; root < 200; root++) {
+      for (var child = -1; child < 11; child++) {
+        batch.insert('folders', {
+          'id': child == -1 ? 'root-$root' : 'child-$root-$child',
+          'name': child == -1 ? 'Root $root' : 'Child $child',
+          'parent_id': child == -1 ? null : 'root-$root',
+          'created_at': '2026-01-01T00:00:00Z',
+          'updated_at': '2026-01-01T00:00:00Z',
+        });
+      }
+    }
+    await batch.commit(noResult: true);
+    final repo = FolderRepository(database: AppDatabase.forTesting(() async => db));
+    final result = await repo.allFoldersWithPaths();
+    expect(result, hasLength(2400));
+    expect(result.map((row) => row.folder.id).toSet(), hasLength(2400));
+    expect(result.firstWhere((row) => row.folder.id == 'child-199-10').path,
+        'Root 199 / Child 10');
+  });
+
+  test('folder permanent deletion rejects shared PDF before touching bytes', () async {
+    final db = await _database();
+    addTearDown(db.close);
+    final dir = await Directory.systemTemp.createTemp('docsgrid_folder_shared_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/policy.pdf');
+    await file.writeAsBytes([1, 2, 3, 4]);
+    await _insertFolder(db, 'recycled', 'Recycled');
+    await _insertDocument(db, {'id': 'inside', 'folder_id': 'recycled', 'storage_uri': file.path});
+    await _insertDocument(db, {'id': 'outside', 'storage_uri': file.path});
+    final repo = FolderRepository(database: AppDatabase.forTesting(() async => db));
+    await repo.moveManyToRecycleBin(['recycled']);
+    await expectLater(repo.permanentlyDeleteTrashFolderTree('recycled'), throwsStateError);
+    expect(await file.readAsBytes(), [1, 2, 3, 4]);
+    expect(await db.query('documents'), hasLength(2));
+  });
+
   test('moving selected parent and child moves only the selected root', () async {
     final db = await _database();
     addTearDown(db.close);

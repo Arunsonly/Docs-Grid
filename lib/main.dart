@@ -207,6 +207,12 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       if (Platform.isAndroid) {
         if (widget.automaticTour) await _prepareFirstTour();
         try {
+          // Let the App Lock overlay finish reading its preferences before
+          // displaying the first-launch permission prompt.
+          final lock = widget.tourLock ?? AppLockController.instance;
+          await lock.load();
+          if (!mounted) return;
+          StartupTimeline.mark('first_launch_lock_ready');
           await _offerRestoreOnFirstLaunch();
         } catch (error) {
           _androidDiscoveryPending = true;
@@ -523,7 +529,10 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       // Never offer an automatic restore over meaningful retained user data.
       // Manual recovery of other sources remains available through Settings.
       try {
-        if (await AppDatabase.instance.hasPortableUserData()) {
+        StartupTimeline.mark('first_launch_retained_db_check_start');
+        final retained = await AppDatabase.instance.hasPortableUserData();
+        StartupTimeline.mark('first_launch_retained_db_check_done');
+        if (retained) {
           await prefs.setBool('docsgrid_restore_prompt_shown', true);
           await prefs.remove('docsgrid_restore_prompt_snoozed_until');
           _androidDiscoveryPending = false;
@@ -540,9 +549,12 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       final storage = StorageLocationService.instance;
       Map<String, String>? oldSource;
       try {
+        StartupTimeline.mark('first_launch_storage_access_check_start');
         var granted = await storage.hasAllFilesAccess();
+        StartupTimeline.mark('first_launch_storage_access_check_done');
         if (!granted && offerPermission &&
             prefs.getBool('docsgrid_first_storage_permission_explained_v1') != true) {
+          StartupTimeline.mark('first_launch_permission_dialog');
           granted = await _requestFirstLaunchStoragePermission(storage);
         }
         // A denial is neither a fresh installation nor a recovery candidate.

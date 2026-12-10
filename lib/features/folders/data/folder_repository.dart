@@ -136,7 +136,10 @@ class FolderRepository {
         if (previewLimit != null) previewLimit,
       ],
     );
-    final folders = rows.map(Folder.fromMap).toList(growable: false);
+    return _verifyVisibleFolders(rows.map(Folder.fromMap).toList(growable: false));
+  }
+
+  Future<List<Folder>> _verifyVisibleFolders(List<Folder> folders) async {
     // Provider reads are independent and read-only. A small fixed worker pool
     // prevents one slow SAF location from serially blocking every sibling,
     // while never flooding cloud providers with hundreds of requests.
@@ -320,7 +323,32 @@ class FolderRepository {
     final result = <FolderOption>[];
     final visited = <String>{};
     final stack = <({Folder folder, String path})>[];
-    final roots = await childrenOf(null);
+    // Snapshot metadata once, preserving physical provider verification.
+    final db = await _database.database;
+    await GridExternalIndex.ensureSchema(db);
+    final rows = await db.rawQuery('''
+      SELECT f.*, COUNT(d.id) AS pdf_count,
+        COALESCE(SUM(d.size_bytes), 0) AS pdf_bytes,
+        CASE WHEN COUNT(d.id) = 0
+          AND EXISTS (SELECT 1 FROM documents hidden
+            INNER JOIN grid_external_missing gm ON gm.document_id = hidden.id
+            WHERE hidden.folder_id = f.id AND hidden.deleted_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM folders child
+            WHERE child.parent_id = f.id AND child.deleted_at IS NULL)
+        THEN 1 ELSE 0 END AS externally_emptied
+      FROM folders f
+      LEFT JOIN documents d
+        ON d.folder_id = f.id AND d.deleted_at IS NULL AND ${GridExternalIndex.visible('d')}
+      WHERE f.deleted_at IS NULL
+      GROUP BY f.id
+      ORDER BY f.sort_order ASC, f.name COLLATE NOCASE ASC
+    ''');
+    final childrenByParent = <String?, List<Folder>>{};
+    for (final row in rows) {
+      final folder = Folder.fromMap(row);
+      (childrenByParent[folder.parentId] ??= []).add(folder);
+    }
+    final roots = await _verifyVisibleFolders(childrenByParent[null] ?? const <Folder>[]);
     for (final folder in roots.reversed) {
       stack.add((folder: folder, path: folder.name));
     }
@@ -330,7 +358,8 @@ class FolderRepository {
         throw StateError('Folder hierarchy contains a cycle or duplicate reference.');
       }
       result.add(FolderOption(folder: entry.folder, path: entry.path));
-      final children = await childrenOf(entry.folder.id);
+      final children = await _verifyVisibleFolders(
+          childrenByParent[entry.folder.id] ?? const <Folder>[]);
       for (final child in children.reversed) {
         stack.add((folder: child, path: '${entry.path} / ${child.name}'));
       }
@@ -1334,6 +1363,20 @@ class FolderRepository {
       where: 'trash_operation_id = ? AND deleted_at IS NOT NULL',
       whereArgs: [operationId],
     );
+    // A folder deletion cannot safely remove a PDF still owned outside
+    // this trash operation. Reject the entire operation before deleting bytes.
+    final outside = await db.query('documents', columns: ['storage_uri'],
+      where: "COALESCE(trash_operation_id, '') != ? OR deleted_at IS NULL",
+      whereArgs: [operationId]);
+    final outsideUris = outside.map((row) => row['storage_uri'] as String?)
+        .whereType<String>().where((uri) => uri.trim().isNotEmpty)
+        .map(_normaliseManagedTrashUri).toSet();
+    for (final document in documents) {
+      final uri = document['storage_uri'] as String?;
+      if (uri != null && outsideUris.contains(_normaliseManagedTrashUri(uri))) {
+        throw StateError('A PDF in this folder is also referenced outside this Recycle Bin entry. No files were deleted.');
+      }
+    }
     final knownUris = <String>{
       ...documents
           .map((row) => (row['storage_uri'] as String?) ?? '')
