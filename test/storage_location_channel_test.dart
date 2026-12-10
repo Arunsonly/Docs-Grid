@@ -1,6 +1,7 @@
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -10,6 +11,24 @@ void main() {
 
   tearDown(() {
     messenger.setMockMethodCallHandler(channel, null);
+  });
+
+  test('cached storage metadata fails safely when absent or malformed', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = StorageLocationService.instance;
+    expect(await storage.cachedPortableDataLocations(), isEmpty);
+    final prefs = await SharedPreferences.getInstance();
+    for (final invalid in ['{invalid', '[]', 'null']) {
+      await prefs.setString('docsgrid_portable_locations_v1', invalid);
+      expect(await storage.cachedPortableDataLocations(), isEmpty);
+    }
+    await prefs.setString('docsgrid_portable_locations_v1',
+        '{"databaseUri":"file:///fixture/Database","libraryUri":"file:///fixture/Folders"}');
+    expect(await storage.cachedPortableDataLocations(), {
+      'databaseUri': 'file:///fixture/Database',
+      'libraryUri': 'file:///fixture/Folders',
+    });
+    SharedPreferences.setMockInitialValues({});
   });
 
   test('Grid storage references distinguish metadata-only, invalid and actual-address candidates', () {

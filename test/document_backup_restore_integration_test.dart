@@ -260,6 +260,85 @@ void main() {
     expect(await destination.exists(), isTrue);
   });
 
+  test('archive discovery deduplicates known paths and ignores unrelated files', () async {
+    final root = Directory('${temp.path}/old/Backups');
+    final full = await Directory('${root.path}/Full').create(recursive: true);
+    final database = await Directory('${root.path}/Database').create();
+    final series = await Directory('${full.path}/A001').create();
+    final sources = <File>[
+      File('${root.path}/DocsGrid_legacy.zip'),
+      File('${full.path}/DocsGrid_full.zip'),
+      File('${database.path}/DocsGrid_database.zip'),
+      File('${series.path}/A001.zip'),
+    ];
+    for (var i = 0; i < sources.length; i++) {
+      await sources[i].writeAsString('archive candidate $i');
+      await sources[i].setLastModified(DateTime.utc(2026, 11, 20 + i));
+    }
+    await File('${root.path}/unrelated.zip').writeAsString('keep');
+    await File('${full.path}/DocsGrid_ignore.txt').writeAsString('keep');
+    final found = await service.listPortableBackupArchives(sourceLocations: {
+      'backupsUri': root.uri.toString(),
+      'fullBackupsUri': full.uri.toString(),
+      'databaseBackupsUri': database.uri.toString(),
+      'legacyRootUri': root.parent.uri.toString(),
+    });
+    expect(found.map((file) => file.path).toList(),
+        sources.reversed.map((file) => file.path).toList());
+    for (var i = 0; i < sources.length; i++) {
+      expect(await sources[i].readAsString(), 'archive candidate $i');
+    }
+    expect(await File('${root.path}/unrelated.zip').readAsString(), 'keep');
+  });
+
+  test('newest restore skips damaged Full archive and cancellation preserves all originals', () async {
+    final original = await _makeExistingPdf(temp);
+    await _insertExistingDocument(db, pdfFile: original);
+    final before = await original.readAsBytes();
+    final beforeRows = await db.query('documents');
+    final full = await Directory('${temp.path}/old/Backups/Full').create(recursive: true);
+    final database = await Directory('${temp.path}/old/Backups/Database').create();
+    final good = await (await _makeBackup(temp)).copy('${full.path}/DocsGrid_good.zip');
+    final damaged = File('${full.path}/DocsGrid_damaged.zip');
+    final newerDatabase = File('${database.path}/DocsGrid_newer.zip');
+    await damaged.writeAsString('not a ZIP');
+    await newerDatabase.writeAsString('not a ZIP either');
+    await good.setLastModified(DateTime.utc(2026, 11, 20));
+    await damaged.setLastModified(DateTime.utc(2026, 11, 21));
+    await newerDatabase.setLastModified(DateTime.utc(2026, 11, 22));
+    final goodHash = (await sha256.bind(good.openRead()).first).toString();
+    var confirmations = 0;
+    final restored = await service.restoreNewestPortableBackup(
+      sourceLocations: {
+        'fullBackupsUri': full.uri.toString(),
+        'databaseBackupsUri': database.uri.toString(),
+      },
+      confirm: (count) async {
+        confirmations++;
+        expect(count, 1);
+        return false;
+      },
+    );
+    expect(restored, isNull);
+    expect(confirmations, 1);
+    expect(await original.readAsBytes(), before);
+    expect(await db.query('documents'), beforeRows);
+    expect((await sha256.bind(good.openRead()).first).toString(), goodHash);
+    expect(await damaged.readAsString(), 'not a ZIP');
+    expect(await newerDatabase.readAsString(), 'not a ZIP either');
+  });
+
+  test('missing portable archives fail without changing existing library', () async {
+    final original = await _makeExistingPdf(temp);
+    await _insertExistingDocument(db, pdfFile: original);
+    final before = await db.query('documents');
+    await expectLater(service.restoreNewestPortableBackup(sourceLocations: {
+      'fullBackupsUri': Directory('${temp.path}/missing').uri.toString(),
+    }), throwsStateError);
+    expect(await db.query('documents'), before);
+    expect(await original.exists(), isTrue);
+  });
+
   test('full backup publishes only a verified ZIP and leaves earlier backup intact', () async {
     SharedPreferences.setMockInitialValues({});
     final original = await _makeExistingPdf(temp);

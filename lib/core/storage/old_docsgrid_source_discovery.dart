@@ -189,15 +189,18 @@ class OldDocsGridSourceDiscovery {
   static Future<bool> _containsPdf(
       Directory directory, DateTime? installedAt, {required bool strict}) async {
     if (!await directory.exists()) return false;
-    final pending = <({Directory dir, int depth})>[(dir: directory, depth: 0)];
-    var scanned = 0;
-    while (pending.isNotEmpty && scanned < 4000) {
+    // Iterative, streamed traversal: no fixed entry count or folder depth.
+    // Only known managed roots reach this function; never follow symlinks,
+    // hidden folders, or read PDF bytes. Stop at the first qualifying PDF.
+    final pending = <Directory>[directory];
+    var processed = 0;
+    while (pending.isNotEmpty) {
       final current = pending.removeLast();
       try {
-        await for (final entity in current.dir.list(followLinks: false)) {
-          if (++scanned > 4000) {
-            if (strict) throw StateError('Previous PDF discovery limit reached.');
-            return false;
+        await for (final entity in current.list(followLinks: false)) {
+          // Yield periodically even for a very large, empty library.
+          if (++processed % 256 == 0) {
+            await Future<void>.delayed(Duration.zero);
           }
           if (entity is File &&
               p.extension(entity.path).toLowerCase() == '.pdf' &&
@@ -205,20 +208,14 @@ class OldDocsGridSourceDiscovery {
             return true;
           }
           if (entity is Directory && !p.basename(entity.path).startsWith('.')) {
-            if (current.depth < 12) {
-              pending.add((dir: entity, depth: current.depth + 1));
-            } else if (strict) {
-              throw StateError('Previous PDF discovery depth limit reached.');
-            }
+            pending.add(entity);
           }
         }
       } on FileSystemException {
-        // A provider failure does not imply an empty tree.
+        // Preserve fail-closed first-launch behavior: an unreadable tree
+        // is not evidence that a previous installation has no data.
         if (strict) rethrow;
       }
-    }
-    if (strict && pending.isNotEmpty) {
-      throw StateError('Previous PDF discovery limit reached.');
     }
     return false;
   }

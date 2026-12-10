@@ -44,13 +44,70 @@ void main() {
     expect(await pdf.readAsString(), '%PDF-1.4');
   });
 
-  test('incomplete bounded discovery cannot be classified as fresh', () async {
+  test('deep library is checked completely and never altered by discovery', () async {
     final root = Directory(p.join(temporary.path, 'DocsGrid'));
     final deep = Directory(p.joinAll([root.path, 'Folders',
-      ...List.generate(14, (i) => 'nested$i')]));
+      ...List.generate(32, (i) => 'nested$i')]));
     await deep.create(recursive: true);
-    await expectLater(OldDocsGridSourceDiscovery.inspect(root, strict: true),
-        throwsStateError);
+    expect(await OldDocsGridSourceDiscovery.inspect(root, strict: true), isNull);
+    final pdf = File(p.join(deep.path, 'previous.PDF'));
+    await pdf.writeAsString('%PDF-1.4 old deep PDF');
+    final installed = DateTime.utc(2026, 11, 24);
+    await pdf.setLastModified(installed.subtract(const Duration(days: 1)));
+    final result = await OldDocsGridSourceDiscovery.inspect(root,
+        strict: true, currentInstallAtUtc: installed);
+    expect(result?['detectedPdfs'], 'true');
+    expect(await pdf.readAsString(), '%PDF-1.4 old deep PDF');
+    expect((await pdf.lastModified()).toUtc(), installed.subtract(const Duration(days: 1)));
+  });
+
+  test('over 4000 entries are not mistaken for an incomplete or fresh library', () async {
+    final root = Directory(p.join(temporary.path, 'DocsGrid'));
+    final library = Directory(p.join(root.path, 'My Files', 'Folders'));
+    await library.create(recursive: true);
+    // Small batches avoid opening thousands of file descriptors at once.
+    for (var offset = 0; offset < 4200; offset += 100) {
+      await Future.wait(List.generate(100, (i) =>
+          File(p.join(library.path, 'note_${offset + i}.txt')).create()));
+    }
+    expect(await OldDocsGridSourceDiscovery.inspect(root, strict: true), isNull);
+    final pdf = File(p.join(library.path, 'old.pdf'));
+    await pdf.writeAsString('%PDF-1.4');
+    expect((await OldDocsGridSourceDiscovery.inspect(root, strict: true))?['detectedPdfs'], 'true');
+    expect(await library.list().length, 4201);
+  });
+
+  test('large discovery does not follow hidden folders or symbolic links', () async {
+    final root = Directory(p.join(temporary.path, 'DocsGrid'));
+    final library = Directory(p.join(root.path, 'Folders'));
+    final hidden = Directory(p.join(library.path, '.hidden'));
+    await hidden.create(recursive: true);
+    await File(p.join(hidden.path, 'hidden.pdf')).writeAsString('%PDF-1.4');
+    final outside = Directory(p.join(temporary.path, 'Downloads'));
+    await outside.create();
+    await File(p.join(outside.path, 'unrelated.pdf')).writeAsString('%PDF-1.4');
+    if (!Platform.isWindows) {
+      await Link(p.join(library.path, 'outside')).create(outside.path);
+      await Link(p.join(library.path, 'cycle')).create(library.path);
+    }
+    expect(await OldDocsGridSourceDiscovery.inspect(root, strict: true), isNull);
+  });
+
+  test('snapshot date and meaningful rows prevent false recovery prompts', () async {
+    final root = Directory(p.join(temporary.path, 'DocsGrid'));
+    final snapshot = Directory(p.join(root.path, 'Database', 'snapshot_old'));
+    await snapshot.create(recursive: true);
+    final manifest = File(p.join(snapshot.path, 'manifest.json'));
+    final installed = DateTime.utc(2026, 11, 24);
+    await manifest.writeAsString('not JSON');
+    expect(await OldDocsGridSourceDiscovery.inspect(root, strict: true), isNull);
+    await manifest.writeAsString('{"format":"DocsGridPortableData","formatVersion":1,"createdAtUtc":"2026-11-25T00:00:00Z","tables":{"documents":1}}');
+    expect(await OldDocsGridSourceDiscovery.inspect(root, strict: true, currentInstallAtUtc: installed), isNull);
+    await manifest.writeAsString('{"format":"DocsGridPortableData","formatVersion":1,"createdAtUtc":"2026-11-23T00:00:00Z","tables":{"categories":4}}');
+    expect(await OldDocsGridSourceDiscovery.inspect(root, strict: true, currentInstallAtUtc: installed), isNull);
+    await manifest.writeAsString('{"format":"DocsGridPortableData","formatVersion":1,"createdAtUtc":"2026-11-23T00:00:00Z","tables":{"tags":1}}');
+    expect((await OldDocsGridSourceDiscovery.inspect(root, strict: true,
+        currentInstallAtUtc: installed))?['detectedSnapshot'], 'true');
   });
 
   test('first-launch probe shares one scan including an empty result', () async {
