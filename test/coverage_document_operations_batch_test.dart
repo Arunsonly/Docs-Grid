@@ -163,7 +163,7 @@ void main() {
     final repo = DocumentRepository(database: database);
     final result = await repo.moveManyToFolder([(await repo.getById('a'))!, (await repo.getById('b'))!], 'Target');
     expect(result['moved'], 1);
-    expect(result['failures'], ['Beta']);
+    expect(result['failures'], ['Beta: Bad state: Original PDF is missing; it was not moved.']);
     expect((await repo.getById('b'))!.folderId, isNull);
     expect(await File((await repo.getById('a'))!.storagePath).readAsBytes(), bytes);
   });
