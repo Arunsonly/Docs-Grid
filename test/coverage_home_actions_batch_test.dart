@@ -700,9 +700,15 @@ void main() {
   testWidgets('Clear Recent removes activity but preserves the actual Grid PDF', (tester) async {
     await gridPolicy(tester);
     await db.update('documents', {'last_opened_at': stamp});
+    // Seed Phone history as well so Clear Recent exercises both stores.
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(PhoneRecentHistory.storageKey, [jsonEncode({
+      'uri': 'content://fixture/clear', 'name': 'Clear.pdf', 'openedAt': stamp,
+    })]);
     await tap(tester, find.byTooltip('Recent options'));
     await tap(tester, find.text('Clear Recent'));
     await waitFor(tester, find.text('No recent Grid PDFs'));
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), isNull);
     final row = (await db.query('documents')).single;
     expect(row['id'], 'policy');
     expect(row['last_opened_at'], isNull);
@@ -716,6 +722,9 @@ void main() {
     final before = await db.query('documents');
     await tap(tester, find.byTooltip('Recent options'));
     await tap(tester, find.text('Starred'));
+    await waitFor(tester, find.byTooltip('Starred options'));
+    // Starred has its own filter, initially Phone, independent of Recent.
+    await tap(tester, find.descendant(of: find.byKey(const ValueKey('tour-recent')), matching: find.text('Grid')));
     await waitFor(tester, find.text('No starred Grid PDFs'));
     await tap(tester, find.byTooltip('Starred options'));
     await tap(tester, find.text('Refresh Starred'));
