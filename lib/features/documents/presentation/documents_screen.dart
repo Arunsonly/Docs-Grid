@@ -25,6 +25,7 @@ import '../data/grid_recent_history.dart';
 import '../data/phone_recent_history.dart';
 import '../data/phone_pdf_move_service.dart';
 import '../data/phone_pdf_delta.dart';
+import '../data/phone_whatsapp_pdf_discovery.dart';
 import '../data/phone_pdf_storage_summary.dart';
 import '../data/phone_refresh_queue.dart';
 import '../data/phone_star_repository.dart';
@@ -436,12 +437,19 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         return false;
       }
       final current = await storage.phonePdfVolumeSnapshot();
-      return mounted && PhonePdfDelta.canReuseBaseline(
+      if (!mounted || !PhonePdfDelta.canReuseBaseline(
         baseline: _phoneFullVerifiedVolumes,
         current: current,
         verifiedAt: _phoneFullVerifiedAt,
         now: DateTime.now(),
+      )) return false;
+      // A new WhatsApp download may not increment a MediaStore generation.
+      // Reuse the fast baseline only after checking the authorized folders.
+      final missing = await PhoneWhatsAppPdfDiscovery.supplement(
+        roots: roots, volumes: current, indexed: _phoneEntries,
+        boundary: boundary,
       );
+      return mounted && missing.isEmpty;
     } catch (_) {
       return false;
     }
@@ -1076,6 +1084,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       final cacheRestored = sameRoots && _phonePdfStorage != null
           ? true : await _restorePhoneStorageIndexCache(roots, boundary);
       var mediaStoreComplete = false;
+      var hasDirectWhatsAppRows = false;
       var mediaStoreVolumes = <String, Object?>{};
       final entries = <Map<String, Object?>>[];
       final seen = <String>{};
@@ -1088,15 +1097,20 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               index['entries'] as List<Map<String, Object?>>);
           final complete = index['complete'] == true;
           if (complete) {
+            final volumes = Map<String, Object?>.from(index['volumes'] as Map);
+            final direct = await PhoneWhatsAppPdfDiscovery.supplement(
+              roots: roots, volumes: volumes, indexed: indexed, boundary: boundary,
+            );
+            hasDirectWhatsAppRows = direct.isNotEmpty;
+            final verified = [...indexed, ...direct];
             mediaStoreComplete = true;
-            mediaStoreVolumes =
-                Map<String, Object?>.from(index['volumes'] as Map);
-            entries.addAll(indexed);
+            mediaStoreVolumes = volumes;
+            entries.addAll(verified);
             final completeVolumes = <String, List<Map<String, Object?>>>{
               for (final volume in mediaStoreVolumes.keys)
                 'media:$volume': <Map<String, Object?>>[],
             };
-            for (final item in indexed) {
+            for (final item in verified) {
               final uri = item['uri'] as String? ?? '';
               if (uri.isNotEmpty) seen.add(uri);
               final volume = item['volumeName'] as String?;
@@ -1260,10 +1274,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       } else {
         await _persistPhoneStorageIndexCache(roots, entries);
       }
-      _phoneMediaStoreReady = mediaStoreComplete;
+      // A direct row may appear in MediaStore later with a different URI.
+      // Reconcile the complete listing instead of risking duplicate aliases.
+      _phoneMediaStoreReady = mediaStoreComplete && !hasDirectWhatsAppRows;
       _phoneLastMediaVolumes = mediaStoreVolumes;
       _phoneLastRoots = roots;
-      if (mediaStoreComplete && inaccessibleRoots == 0 &&
+      if (_phoneMediaStoreReady && inaccessibleRoots == 0 &&
           roots.every((root) => (root['uri'] ?? '').startsWith('file://'))) {
         _phoneFullVerifiedAt = DateTime.now();
         _phoneFullVerifiedVolumes = Map<String, Object?>.from(mediaStoreVolumes);
