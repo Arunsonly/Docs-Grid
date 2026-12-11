@@ -1250,7 +1250,11 @@ void main() {
           tokens = volumes(2);
           rows = [pdf(two, 'Changed while away.pdf')];
         }
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         await ready(tester, () => count('phonePdfVolumeSnapshot') > 0);
         await tick(tester);
@@ -1270,7 +1274,11 @@ void main() {
       await start(tester);
       failTokens = true;
       final initial = count('queryPhonePdfIndex');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await ready(tester, () => count('queryPhonePdfIndex') > initial);
       await tick(tester);
@@ -1282,7 +1290,11 @@ void main() {
       await start(tester);
       allowed = false;
       roots = [];
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await ready(tester, () => pdfUris(tester).isEmpty && !browser(tester).isLoading);
       expect(count('requestAllFilesAccess'), 0);
