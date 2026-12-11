@@ -6,6 +6,7 @@ import 'support/audit_file_picker.dart';
 import 'package:crypto/crypto.dart';
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
+import 'package:docs_grid/features/folders/data/folder_repository.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -881,6 +882,246 @@ void main() {
       expect(row['folder_id'], 'Child');
       expect(row['storage_uri'], endsWith('/Parent/Child/Policy.pdf'));
       expect(await File(row['storage_uri'] as String).readAsBytes(), await original.readAsBytes());
+    });
+  });
+
+
+
+  group('Provider folder identities and rollback through real SQLite', () {
+    const parentUri = 'content://audit/parent';
+    const childUri = 'content://audit/parent/Child';
+    const rootOld = 'content://audit/Old';
+    const rootNew = 'content://audit/New';
+    late List<MethodCall> calls;
+    late Map<String, String> children;
+    late List<String> removed;
+    bool rejectLookup = false;
+    bool rejectRollback = false;
+
+    void installFolders() {
+      calls = [];
+      removed = [];
+      children = {};
+      rejectLookup = false;
+      rejectRollback = false;
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        calls.add(call);
+        final args = call.arguments as Map;
+        switch (call.method) {
+          case 'findChildUri':
+            final key = '${args['parentUri']}/${args['name']}';
+            if (rejectLookup) throw PlatformException(code: 'DENIED');
+            final result = children[key];
+            if (result == null) throw PlatformException(code: 'NOT_FOUND');
+            return result;
+          case 'createDirectory':
+            final key = '${args['parentUri']}/${args['name']}';
+            children[key] = key;
+            return key;
+          case 'listDirectory':
+            return <Object?>[];
+          case 'renamePdf':
+            if (args['uri'] == rootOld && args['name'] == 'New') {
+              return rootNew;
+            }
+            if (args['uri'] == rootNew && args['name'] == 'Old') {
+              if (rejectRollback) throw PlatformException(code: 'DENIED');
+              return rootOld;
+            }
+            throw PlatformException(code: 'UNEXPECTED_RENAME');
+          case 'deletePdf':
+            final uri = args['uri'] as String;
+            removed.add(uri);
+            children.removeWhere((_, value) => value == uri);
+            return true;
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    }
+
+    FolderRepository folders() => FolderRepository(database: database);
+
+    Future<void> physical(String id, String uri, {String? parent, String? name}) async {
+      await folder(id, parent: parent);
+      await db.update('folders', {'storage_uri_or_relative_path': uri,
+        if (name != null) 'name': name}, where: 'id = ?', whereArgs: [id]);
+    }
+
+    test('Ensuring virtual nested folder reuses real provider child and persists exact locator', () async {
+      installFolders();
+      await physical('Parent', parentUri);
+      await folder('Child', parent: 'Parent');
+      children['$parentUri/Child'] = childUri;
+      expect(await folders().ensurePhysicalStorageUri('Child'), childUri);
+      final row = (await db.query('folders', where: 'id = ?', whereArgs: ['Child'])).single;
+      expect(row['storage_uri_or_relative_path'], childUri);
+      expect(calls.map((x) => x.method), ['findChildUri']);
+      expect(await folders().ensurePhysicalStorageUri('Child'), childUri);
+      expect(calls, hasLength(1));
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('Ensuring nested folder creates only a provider-confirmed missing child', () async {
+      installFolders();
+      await physical('Parent', parentUri);
+      await folder('Child', parent: 'Parent');
+      expect(await folders().ensurePhysicalStorageUri('Child'), childUri);
+      expect(calls.map((x) => x.method), ['findChildUri', 'createDirectory']);
+      expect(children['$parentUri/Child'], childUri);
+      expect((await db.query('folders', where: 'id = ?', whereArgs: ['Child'])).single['storage_uri_or_relative_path'], childUri);
+      expect(removed, isEmpty);
+    });
+
+    test('Provider denial cannot be mistaken for a missing physical folder', () async {
+      installFolders();
+      await physical('Parent', parentUri);
+      await folder('Child', parent: 'Parent');
+      final before = await db.query('folders');
+      rejectLookup = true;
+      await expectLater(folders().ensurePhysicalStorageUri('Child'), throwsA(isA<PlatformException>()));
+      expect(calls.map((x) => x.method), ['findChildUri']);
+      expect(await db.query('folders'), before);
+      expect(removed, isEmpty);
+    });
+
+    test('Recovery reuses an existing provider folder only after checking directory readability', () async {
+      installFolders();
+      await physical('Parent', parentUri);
+      children['$parentUri/Child'] = childUri;
+      final child = await folders().create(name: 'Child', parentId: 'Parent', reuseExistingPhysical: true);
+      expect(child.storageUri, childUri);
+      expect(child.parentId, 'Parent');
+      expect(calls.map((x) => x.method), ['findChildUri', 'listDirectory']);
+      expect((await db.query('folders', where: 'id = ?', whereArgs: [child.id])).single['storage_uri_or_relative_path'], childUri);
+      expect(removed, isEmpty);
+    });
+
+    for (final reused in [false, true]) {
+      test('Failed SQLite folder creation cleans only newly created provider directory: $reused', () async {
+        installFolders();
+        await physical('Parent', parentUri);
+        if (reused) children['$parentUri/Child'] = childUri;
+        await db.execute("CREATE TRIGGER reject_child BEFORE INSERT ON folders "
+            "WHEN NEW.name = 'Child' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+        final before = await db.query('folders');
+        await expectLater(folders().create(name: 'Child', parentId: 'Parent', reuseExistingPhysical: reused),
+            throwsA(anything));
+        expect(await db.query('folders'), before);
+        expect(removed, reused ? <String>[] : [childUri]);
+        expect(children.containsKey('$parentUri/Child'), reused);
+        expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+      });
+    }
+
+    Future<void> nestedRenameFixture() async {
+      await physical('root', rootOld, name: 'Old');
+      await physical('child', '$rootOld/Child', parent: 'root', name: 'Child');
+      await insertPdf('root-pdf', 'Root policy');
+      await insertPdf('child-pdf', 'Child policy');
+      await db.update('documents', {'folder_id': 'root', 'storage_uri': '$rootOld/Root policy.pdf'},
+          where: 'id = ?', whereArgs: ['root-pdf']);
+      await db.update('documents', {'folder_id': 'child', 'storage_uri': '$rootOld/Child/Child policy.pdf'},
+          where: 'id = ?', whereArgs: ['child-pdf']);
+      children['$rootNew/Child'] = '$rootNew/Child';
+      children['$rootNew/Root policy.pdf'] = '$rootNew/Root policy.pdf';
+      children['$rootNew/Child/Child policy.pdf'] = '$rootNew/Child/Child policy.pdf';
+    }
+
+    test('Provider ancestor rename updates nested folder and PDF locators in one transaction', () async {
+      installFolders();
+      await nestedRenameFixture();
+      final before = await File('${root.path}/child-pdf.pdf').readAsBytes();
+      await folders().rename('root', 'New');
+      final rows = await db.query('folders');
+      final parent = rows.singleWhere((r) => r['id'] == 'root');
+      final child = rows.singleWhere((r) => r['id'] == 'child');
+      expect(parent['name'], 'New');
+      expect(parent['storage_uri_or_relative_path'], rootNew);
+      expect(child['storage_uri_or_relative_path'], '$rootNew/Child');
+      expect(child['parent_id'], 'root');
+      final docs = await db.query('documents');
+      expect(docs.singleWhere((r) => r['id'] == 'root-pdf')['storage_uri'], '$rootNew/Root policy.pdf');
+      expect(docs.singleWhere((r) => r['id'] == 'child-pdf')['storage_uri'], '$rootNew/Child/Child policy.pdf');
+      expect(await File('${root.path}/child-pdf.pdf').readAsBytes(), before);
+      expect(calls.where((c) => c.method == 'renamePdf'), hasLength(1));
+      expect(removed, isEmpty);
+    });
+
+    for (final databaseFailure in [false, true]) {
+      test('Provider ancestor rename rollback preserves database and original identities: $databaseFailure', () async {
+        installFolders();
+        await nestedRenameFixture();
+        final beforeFolders = await db.query('folders');
+        final beforeDocs = await db.query('documents');
+        final beforeBytes = await File('${root.path}/child-pdf.pdf').readAsBytes();
+        if (databaseFailure) {
+          await db.execute("CREATE TRIGGER reject_rename BEFORE UPDATE OF name ON folders "
+              "WHEN NEW.name = 'New' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+        } else {
+          children.remove('$rootNew/Child/Child policy.pdf');
+        }
+        await expectLater(folders().rename('root', 'New'), throwsA(anything));
+        expect(await db.query('folders'), beforeFolders);
+        expect(await db.query('documents'), beforeDocs);
+        expect(await File('${root.path}/child-pdf.pdf').readAsBytes(), beforeBytes);
+        expect(calls.where((c) => c.method == 'renamePdf').map((c) => c.arguments).toList(), [
+          {'uri': rootOld, 'name': 'New'}, {'uri': rootNew, 'name': 'Old'},
+        ]);
+        expect(removed, isEmpty);
+      });
+    }
+
+    test('Failed rollback rename still preserves all stored references and performs no deletion', () async {
+      installFolders();
+      await nestedRenameFixture();
+      children.clear();
+      rejectRollback = true;
+      final beforeFolders = await db.query('folders');
+      final beforeDocs = await db.query('documents');
+      await expectLater(folders().rename('root', 'New'), throwsA(anything));
+      expect(await db.query('folders'), beforeFolders);
+      expect(await db.query('documents'), beforeDocs);
+      expect(calls.where((c) => c.method == 'renamePdf'), hasLength(2));
+      expect(removed, isEmpty);
+    });
+
+    test('Private folder rename refuses pre-existing destination without mixing bytes', () async {
+      await folder('Old');
+      final old = File('${root.path}/DocsGrid/PDFs/Old/Policy.pdf');
+      final occupied = File('${root.path}/DocsGrid/PDFs/New/Policy.pdf');
+      await old.parent.create(recursive: true);
+      await occupied.parent.create(recursive: true);
+      await old.writeAsString('%PDF-1.4 original');
+      await occupied.writeAsString('%PDF-1.4 other');
+      await insertPdf('policy', 'Policy');
+      await db.update('documents', {'folder_id': 'Old', 'storage_uri': old.path});
+      final before = await db.query('documents');
+      await expectLater(folders().rename('Old', 'New'), throwsStateError);
+      expect(await old.readAsString(), '%PDF-1.4 original');
+      expect(await occupied.readAsString(), '%PDF-1.4 other');
+      expect(await db.query('documents'), before);
+    });
+
+    test('Folder recycle inspection describes nested paths without changing any bytes or rows', () async {
+      await folder('Parent');
+      await folder('Child', parent: 'Parent');
+      final file = await insertPdf('policy', 'Policy', deleted: true);
+      await db.update('documents', {'folder_id': 'Child', 'trash_operation_id': 'audit-trash'});
+      await db.update('folders', {'deleted_at': stamp, 'trash_operation_id': 'audit-trash'});
+      final bytes = await file.readAsBytes();
+      final beforeFolders = await db.query('folders');
+      final beforeDocs = await db.query('documents');
+      final result = await folders().trashFolderContents('Parent');
+      expect(result['rootName'], 'Parent');
+      expect(result['folderCount'], 2);
+      expect(result['pdfCount'], 1);
+      expect((result['folders'] as List).map((r) => (r as Map)['path']),
+          unorderedEquals(['Parent', 'Parent / Child']));
+      expect(await db.query('folders'), beforeFolders);
+      expect(await db.query('documents'), beforeDocs);
+      expect(await file.readAsBytes(), bytes);
+      await expectLater(folders().trashFolderContents('missing'), throwsStateError);
     });
   });
 

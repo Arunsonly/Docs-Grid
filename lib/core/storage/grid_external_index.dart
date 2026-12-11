@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
@@ -365,6 +366,12 @@ class GridExternalResult {
 
 /// A single app-lifetime native observer; no periodic storage scan.
 class GridExternalSync {
+  GridExternalSync({@visibleForTesting Stream<dynamic>? eventsForTesting,
+    @visibleForTesting Database? databaseForTesting})
+    : _testEvents = eventsForTesting, _testDatabase = databaseForTesting;
+  final Stream<dynamic>? _testEvents;
+  final Database? _testDatabase;
+  bool get _enabled => Platform.isAndroid || _testEvents != null;
   static const _channel = MethodChannel('docsgrid/grid_external');
   static const _events = EventChannel('docsgrid/grid_external_events');
   StreamSubscription<dynamic>? _subscription;
@@ -379,8 +386,8 @@ class GridExternalSync {
   bool _working = false, _watching = false, _watchPending = false, _disposed = false;
 
   void start() {
-    if (!Platform.isAndroid || _disposed || _subscription != null) return;
-    _subscription = _events.receiveBroadcastStream().listen((dynamic event) {
+    if (!_enabled || _disposed || _subscription != null) return;
+    _subscription = (_testEvents ?? _events.receiveBroadcastStream()).listen((dynamic event) {
       if (_disposed) return;
       if (event is String) {
         _retries.remove(event);
@@ -399,7 +406,7 @@ class GridExternalSync {
   }
 
   void refreshWatches({bool reconcile = false}) {
-    if (!Platform.isAndroid || _disposed || _subscription == null) return;
+    if (!_enabled || _disposed || _subscription == null) return;
     _watchPending = true;
     _reconcileRequested = _reconcileRequested || reconcile;
     _watchDebounce?.cancel();
@@ -413,7 +420,7 @@ class GridExternalSync {
     final reconcile = _reconcileRequested;
     _reconcileRequested = false;
     try {
-      final db = await AppDatabase.instance.database;
+      final db = _testDatabase ?? await AppDatabase.instance.database;
       final rows = await db.query('folders', columns: ['id', 'storage_uri_or_relative_path'], where: 'deleted_at IS NULL');
       final directories = <String, String?>{};
       for (final row in rows) {
@@ -466,7 +473,7 @@ class GridExternalSync {
     _paths.removeAll(paths);
     try {
       await StorageMigrationGate.waitUntilReady();
-      final db = await AppDatabase.instance.database;
+      final db = _testDatabase ?? await AppDatabase.instance.database;
       final index = GridExternalIndex(db);
       final result = await index.applyPaths(paths,
         probe: (path) async => (await _channel.invokeMapMethod<String, Object?>('probe', path)) ?? const {'state': 'unknown'},

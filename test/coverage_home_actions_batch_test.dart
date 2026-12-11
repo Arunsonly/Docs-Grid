@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:async';
 import 'package:crypto/crypto.dart';
 import 'package:docs_grid/features/documents/data/phone_star_repository.dart';
+import 'package:docs_grid/features/documents/data/document_repository.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:docs_grid/features/documents/presentation/phone_storage_browser_screen.dart';
 import 'dart:convert';
@@ -1088,6 +1089,8 @@ void main() {
               throw PlatformException(code: 'TOKEN_FAILED');
             }
             return {'complete': true, 'volumes': tokens};
+          case 'phonePdfLastModifiedMillis':
+            return 1700000000000;
           case 'openPdf':
             return allowOpen;
           case 'sha256Pdf':
@@ -1651,6 +1654,138 @@ void main() {
       expect(phoneRow(one), findsNothing);
       expect(count('deletePdf'), 1);
       expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Confirmed Phone recycle archives verified bytes with original folder provenance before removing source', (tester) async {
+      prepareOriginal();
+      final source = providerFiles[one]!;
+      final bytes = source.readAsBytesSync();
+      await startSearch(tester);
+      await action(tester, 'Policy one.pdf', 'Delete');
+      await bulkTap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move to recycle bin')));
+      await ready(tester, () => !source.existsSync());
+      await tick(tester);
+      final record = (await db.query('documents')).single;
+      expect(record['deleted_at'], isNotNull);
+      expect(record['source'], 'phone_storage_recycle_bin');
+      expect(File(record['storage_uri'] as String).readAsBytesSync(), bytes);
+      final origin = (jsonDecode(record['metadata_json'] as String) as Map)['phoneTrashOrigin'] as Map;
+      expect(origin['sourceUri'], one);
+      expect(origin['folderPath'], 'Internal/Download');
+      expect(origin['rootUri'], primary);
+      expect(count('deletePdf'), 1);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Phone recycle provider deletion denial keeps source and independent archive', (tester) async {
+      prepareOriginal();
+      rejectDelete = true;
+      final source = providerFiles[one]!;
+      final bytes = source.readAsBytesSync();
+      await startSearch(tester);
+      await action(tester, 'Policy one.pdf', 'Delete');
+      await bulkTap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move to recycle bin')));
+      await ready(tester, () => find.textContaining('Could not safely move PDF to Recycle Bin').evaluate().isNotEmpty);
+      expect(source.readAsBytesSync(), bytes);
+      final record = (await db.query('documents')).single;
+      expect(record['deleted_at'], isNotNull);
+      expect(File(record['storage_uri'] as String).readAsBytesSync(), bytes);
+      expect(count('deletePdf'), 1);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Phone recycle fails closed on inaccessible original folder', (tester) async {
+      prepareOriginal();
+      final source = providerFiles[one]!;
+      final bytes = source.readAsBytesSync();
+      await startSearch(tester);
+      roots = [];
+      await action(tester, 'Policy one.pdf', 'Delete');
+      await bulkTap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move to recycle bin')));
+      await ready(tester, () => find.textContaining('Original Phone storage is not accessible').evaluate().isNotEmpty);
+      expect(source.readAsBytesSync(), bytes);
+      expect(count('deletePdf'), 0);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Phone bulk recycle archives accessible original and keeps failed second PDF', (tester) async {
+      prepareOriginal();
+      final source = providerFiles[one]!;
+      final bytes = source.readAsBytesSync();
+      rows.add(pdf(two, 'Policy two.pdf'));
+      await startSearch(tester);
+      await hold(tester, one);
+      await bulkTap(tester, find.byTooltip('Select all'));
+      await bulkTap(tester, find.byTooltip('Move selected to Recycle Bin'));
+      await bulkTap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move to recycle bin')));
+      await ready(tester, () => !source.existsSync() && find.textContaining('1 Phone PDF originals were kept safely.').evaluate().isNotEmpty);
+      final record = (await db.query('documents')).single;
+      expect(record['deleted_at'], isNotNull);
+      expect(File(record['storage_uri'] as String).readAsBytesSync(), bytes);
+      expect(phoneRow(two), findsOneWidget);
+      expect(phoneRow(one), findsNothing);
+      expect(count('deletePdf'), 1);
+      await disposeScreen(tester);
+    });
+
+    for (final denied in [false, true]) {
+      testWidgets('Phone to Grid import verifies archive and handles source deletion result: $denied', (tester) async {
+        prepareOriginal();
+        rejectDelete = denied;
+        final source = providerFiles[one]!;
+        final bytes = source.readAsBytesSync();
+        await startSearch(tester);
+        await action(tester, 'Policy one.pdf', 'Move to Grid');
+        await bulkTap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.widgetWithText(FilledButton, 'Move')));
+        await ready(tester, () => count('deletePdf') > 0);
+        await tick(tester, cycles: 30);
+        final record = (await db.query('documents')).single;
+        expect(record['deleted_at'], isNull);
+        expect(File(record['storage_uri'] as String).readAsBytesSync(), bytes);
+        expect(source.existsSync(), denied);
+        if (denied) {
+          expect(source.readAsBytesSync(), bytes);
+          expect(find.textContaining('moves not confirmed'), findsWidgets);
+        }
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Existing Grid duplicate prevents removal of Phone original', (tester) async {
+      prepareOriginal();
+      final source = providerFiles[one]!;
+      final bytes = source.readAsBytesSync();
+      await tester.runAsync(() => DocumentRepository().importScannedPdf(source, displayName: 'Existing Grid policy'));
+      final before = await db.query('documents');
+      await startSearch(tester);
+      await action(tester, 'Policy one.pdf', 'Move to Grid');
+      await bulkTap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.widgetWithText(FilledButton, 'Move')));
+      await ready(tester, () => find.textContaining('This PDF already exists in Grid.').evaluate().isNotEmpty);
+      expect(await db.query('documents'), before);
+      expect(source.readAsBytesSync(), bytes);
+      expect(count('deletePdf'), 0);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Star follows verified physical move without retaining stale locator', (tester) async {
+      prepareOriginal();
+      await startSearch(tester);
+      await action(tester, 'Policy one.pdf', 'Add to Star');
+      final prefs = await SharedPreferences.getInstance();
+      await ready(tester, () => (prefs.getStringList(PhoneStarRepository.storageKey) ?? []).any((x) => x.contains(one)));
+      await action(tester, 'Policy one.pdf', 'Move');
+      await bulkTap(tester, find.text('Internal'));
+      await bulkTap(tester, find.text('Destination'));
+      await bulkTap(tester, find.text('Move here'));
+      await ready(tester, () => (prefs.getStringList(PhoneStarRepository.storageKey) ?? []).any((x) => x.contains(movedUri)));
+      final record = jsonDecode(prefs.getStringList(PhoneStarRepository.storageKey)!.single) as Map;
+      expect(record['uri'], movedUri);
+      expect(record['folderPath'], 'Internal/Destination');
+      expect(providerFiles[movedUri]!.existsSync(), isTrue);
+      expect(await db.query('documents'), isEmpty);
+      await tick(tester);
       await disposeScreen(tester);
     });
   });

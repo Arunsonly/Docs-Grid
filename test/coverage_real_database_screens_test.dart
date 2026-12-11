@@ -3,6 +3,7 @@ import 'package:docs_grid/core/security/app_lock.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:docs_grid/features/reminders/data/reminder_notifications.dart';
 import 'package:docs_grid/main.dart';
+import 'package:docs_grid/features/about/app_tour.dart';
 import 'dart:convert';
 import 'support/audit_file_picker.dart';
 
@@ -1898,6 +1899,433 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await waitFor(tester, find.text('Find this PDF.pdf'));
       expect(await db.query('documents'), hasLength(1));
+      await disposeScreen(tester);
+    });
+  });
+
+
+
+  group('Real Home organization callbacks and profile/navigation actions', () {
+    const storage = MethodChannel('docsgrid/storage');
+    late List<MethodCall> calls;
+
+    setUp(() async {
+      calls = [];
+      SharedPreferences.setMockInitialValues({
+        'docsgrid_restore_prompt_shown': true,
+        for (final key in HomeSections.keys) HomeSections.prefix + key: key == 'my_collections' || key == 'quick_access',
+      });
+      await HomeSections.load();
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        calls.add(call);
+        if (call.method == 'openPdf') return true;
+        if (call.method == 'consumeSharedPdfs') return <Object?>[];
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    });
+
+    Future<void> seed(String id, String name, {bool removed = false}) async {
+      await insertPdf(id, name, deleted: removed);
+      await db.update('documents', {'category_id': 'insurance'}, where: 'id = ?', whereArgs: [id]);
+      File('${root.path}/$id.pdf').writeAsStringSync('%PDF-1.4 $id');
+    }
+
+    Future<void> home(WidgetTester tester) async {
+      await open(tester, const Scaffold(body: DocumentsScreen()));
+      await waitFor(tester, find.byKey(const ValueKey('home-organization-card')));
+    }
+
+    Future<void> chooseInsurance(WidgetTester tester) async {
+      await home(tester);
+      await tap(tester, find.byKey(const ValueKey('home-organize-categories')));
+      await tap(tester, find.text('View all'));
+      await tap(tester, find.byKey(const ValueKey('organization-folder-insurance')));
+    }
+
+    Future<void> back(WidgetTester tester) async {
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('Home category preview opens actual PDF and records activity but keeps file identity', (tester) async {
+      await seed('home-org', 'Home policy');
+      final bytes = File('${root.path}/home-org.pdf').readAsBytesSync();
+      await chooseInsurance(tester);
+      await waitFor(tester, find.text('Home policy.pdf'));
+      await tap(tester, find.text('Home policy.pdf'));
+      for (var i = 0; i < 15; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(calls.singleWhere((c) => c.method == 'openPdf').arguments,
+          {'uri': File('${root.path}/home-org.pdf').uri.toString()});
+      final row = (await db.query('documents')).single;
+      expect(row['id'], 'home-org');
+      expect(row['last_opened_at'], isNotNull);
+      expect(File('${root.path}/home-org.pdf').readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home organization star uses saved record and does not copy original', (tester) async {
+      await seed('home-org', 'Home policy');
+      final bytes = File('${root.path}/home-org.pdf').readAsBytesSync();
+      await chooseInsurance(tester);
+      await tap(tester, find.byTooltip('Actions for Home policy.pdf'));
+      await tap(tester, find.text('Toggle Star'));
+      await waitFor(tester, find.text('Home policy.pdf'));
+      expect((await db.query('documents')).single['is_favorite'], 1);
+      expect(File('${root.path}/home-org.pdf').readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home collection bulk copy creates independent verified file through actual callback', (tester) async {
+      await seed('home-org', 'Home policy');
+      final bytes = File('${root.path}/home-org.pdf').readAsBytesSync();
+      await chooseInsurance(tester);
+      await waitFor(tester, find.text('Home policy.pdf'));
+      await tester.longPress(find.text('Home policy.pdf'));
+      await tester.pumpAndSettle();
+      await tap(tester, find.byType(PopupMenuButton<String>));
+      await tap(tester, find.text('Copy selected'));
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      final rows = await db.query('documents');
+      expect(rows, hasLength(2));
+      final copied = rows.singleWhere((r) => r['id'] != 'home-org');
+      expect(copied['storage_uri'], isNot('${root.path}/home-org.pdf'));
+      expect(File(copied['storage_uri'] as String).readAsBytesSync(), bytes);
+      expect(File('${root.path}/home-org.pdf').readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home organization bulk trash confirms and retains original document bytes', (tester) async {
+      await seed('home-org', 'Home policy');
+      final bytes = File('${root.path}/home-org.pdf').readAsBytesSync();
+      await chooseInsurance(tester);
+      await waitFor(tester, find.text('Home policy.pdf'));
+      await tester.longPress(find.text('Home policy.pdf'));
+      await tester.pumpAndSettle();
+      await tap(tester, find.byType(PopupMenuButton<String>));
+      await tap(tester, find.text('Move to Recycle Bin'));
+      await tap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move to recycle bin')));
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      final row = (await db.query('documents')).single;
+      expect(row['id'], 'home-org');
+      expect(row['deleted_at'], isNotNull);
+      expect(File(row['storage_uri'] as String).readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    for (final kind in [PinKind.category, PinKind.tag, PinKind.collection]) {
+      testWidgets('Home shortcut opens actual organization group: $kind', (tester) async {
+        await seed('home-org', 'Home policy');
+        final repo = QuickAccessRepository();
+        final choice = (await repo.choices(kind)).first;
+        await repo.pin(choice);
+        final before = await db.query('documents');
+        await home(tester);
+        final tile = find.descendant(of: find.byType(QuickAccessCard), matching: find.text(choice.name!));
+        await tap(tester, tile);
+        await waitFor(tester, find.text(choice.name!));
+        await back(tester);
+        await waitFor(tester, find.byType(QuickAccessCard));
+        expect(await db.query('documents'), before);
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Home folder shortcut resolves real nested ancestors and returns to caller', (tester) async {
+      await db.insert('folders', {'id': 'pin-parent', 'name': 'Pin parent', 'created_at': stamp, 'updated_at': stamp});
+      await db.insert('folders', {'id': 'pin-child', 'name': 'Pin child', 'parent_id': 'pin-parent',
+        'created_at': stamp, 'updated_at': stamp});
+      await QuickAccessRepository().pin(const QuickPin(PinKind.folder, 'pin-child'));
+      final before = await db.query('folders');
+      await home(tester);
+      await tap(tester, find.descendant(of: find.byType(QuickAccessCard), matching: find.text('Pin child')));
+      await waitFor(tester, find.byType(FoldersScreen));
+      expect(find.text('Pin child'), findsWidgets);
+      await back(tester);
+      await waitFor(tester, find.byType(QuickAccessCard));
+      expect(await db.query('folders'), before);
+      await disposeScreen(tester);
+    });
+  });
+
+  group('App tour startup and route ownership', () {
+    const storage = MethodChannel('docsgrid/storage');
+    late AppLockController lock;
+
+    setUp(() async {
+      lock = AppLockController();
+      addTearDown(lock.dispose);
+      SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true,
+        AppTour.pendingKey: true});
+      await HomeSections.load();
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        if (call.method == 'consumeSharedPdfs') return <Object?>[];
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    });
+
+    Future<void> step(WidgetTester tester) async {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+
+    Future<void> until(WidgetTester tester, bool Function() condition) async {
+      for (var i = 0; i < 180; i++) {
+        if (condition()) return;
+        await step(tester);
+      }
+      expect(condition(), isTrue);
+    }
+
+    Future<void> mount(WidgetTester tester, {bool auto = true}) async {
+      tester.view.physicalSize = const Size(800, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(MaterialApp(home: DocsGridHome(
+        darkMode: false, onDarkModeChanged: (_) {}, automaticTour: auto, tourLock: lock)));
+    }
+
+    TourSpotlight spotlight(WidgetTester tester) => tester.widget<TourSpotlight>(find.byType(TourSpotlight));
+    Future<void> onStep(WidgetTester tester, String anchor) =>
+        until(tester, () => find.byType(TourSpotlight).evaluate().length == 1 && spotlight(tester).step.anchor == anchor);
+    Future<void> act(WidgetTester tester, String label) async {
+      final button = find.descendant(of: find.byType(TourSpotlight), matching: find.text(label));
+      await until(tester, () => button.evaluate().length == 1);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await step(tester);
+    }
+
+    testWidgets('Automatic first-use tour traverses actual Home Phone and Settings then restores Home without writes', (tester) async {
+      await mount(tester);
+      await onStep(tester, 'tour-library');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(AppTour.seenKey), isNot(true));
+      await act(tester, 'Next');
+      await onStep(tester, 'home-organization-card');
+      expect(prefs.getBool(AppTour.seenKey), isTrue);
+      expect(prefs.getBool(AppTour.pendingKey), isNull);
+      await act(tester, 'Back');
+      await onStep(tester, 'tour-library');
+      for (final anchor in ['home-organization-card', 'home-duplicate-files-card', 'tour-phone-tab',
+          'tour-grid-tab', 'tour-settings-custom', 'tour-about']) {
+        await act(tester, 'Next');
+        await onStep(tester, anchor);
+      }
+      await act(tester, 'Finish');
+      await until(tester, () => find.byType(TourSpotlight).evaluate().isEmpty &&
+        find.byType(NavigationBar).evaluate().length == 1);
+      expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 1);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Interrupted first-use tour preserves pending flag and creates no records', (tester) async {
+      await mount(tester);
+      await onStep(tester, 'tour-library');
+      tester.view.physicalSize = const Size(900, 1100);
+      await until(tester, () => find.byType(TourSpotlight).evaluate().isEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(AppTour.seenKey), isNot(true));
+      expect(prefs.getBool(AppTour.pendingKey), isTrue);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Manual App Tour from About includes real profile and Skip returns to original Home', (tester) async {
+      SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true, AppTour.seenKey: true});
+      await insertPdf('tour-policy', 'Tour policy');
+      final file = File('${root.path}/tour-policy.pdf')..writeAsStringSync('%PDF-1.4 existing document');
+      final bytes = file.readAsBytesSync();
+      final before = await db.query('documents');
+      await mount(tester, auto: false);
+      await until(tester, () => find.byTooltip('Settings').evaluate().length == 1);
+      await tap(tester, find.byTooltip('Settings'));
+      await tap(tester, find.byKey(const ValueKey('tour-about')));
+      await tap(tester, find.text('App Tour'));
+      await onStep(tester, 'tour-library');
+      for (final anchor in ['home-organization-card', 'home-duplicate-files-card', 'tour-phone-tab',
+          'tour-grid-tab', 'tour-profile-timing', 'tour-profile-links', 'tour-profile-versions',
+          'tour-profile-notes']) {
+        await act(tester, 'Next');
+        await onStep(tester, anchor);
+      }
+      await act(tester, 'Skip tour');
+      await until(tester, () => find.byType(TourSpotlight).evaluate().isEmpty &&
+          find.byType(NavigationBar).evaluate().length == 1);
+      expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 1);
+      expect(await db.query('documents'), before);
+      expect(file.readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+  });
+
+
+
+  group('Home Grid search, selection and recovery with actual stored PDFs', () {
+    Future<void> seed(String id, {bool favorite = false, bool missing = false}) async {
+      await insertPdf(id, 'Audit policy $id');
+      if (favorite) await db.update('documents', {'is_favorite': 1}, where: 'id = ?', whereArgs: [id]);
+      final file = File('${root.path}/$id.pdf');
+      if (missing) {
+        if (file.existsSync()) file.deleteSync();
+      } else {
+        file.writeAsStringSync('%PDF-1.4 audit $id');
+      }
+    }
+
+    Future<void> tick(WidgetTester tester) async {
+      for (var i = 0; i < 12; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    Future<void> click(WidgetTester tester, Finder finder) async {
+      await waitFor(tester, finder);
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tick(tester);
+    }
+
+    Future<void> startGrid(WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true,
+        for (final key in HomeSections.keys) HomeSections.prefix + key: false});
+      await HomeSections.load();
+      await open(tester, const Scaffold(body: DocumentsScreen()));
+      await tester.enterText(find.byKey(const ValueKey('tour-home-search')), 'Audit policy');
+      await tester.pump(const Duration(milliseconds: 300));
+      await click(tester, find.byKey(const ValueKey('home-search-grid-tab')));
+    }
+
+    Future<void> hold(WidgetTester tester, String id) async {
+      final tile = find.byKey(ValueKey(id));
+      await waitFor(tester, tile);
+      await tester.ensureVisible(tile);
+      await tester.longPress(tile);
+      await tick(tester);
+    }
+
+    testWidgets('Grid select all reaches beyond the loaded page and never includes unrelated names', (tester) async {
+      for (var i = 0; i < 45; i++) {
+        await seed('pagination-$i');
+      }
+      await insertPdf('not-a-match', 'Unrelated invoice');
+      final before = await db.query('documents');
+      await startGrid(tester);
+      await hold(tester, 'pagination-0');
+      await click(tester, find.byTooltip('Select all'));
+      await waitFor(tester, find.text('45 selected'));
+      expect(find.byTooltip('Clear all selection'), findsOneWidget);
+      await click(tester, find.byTooltip('Clear all selection'));
+      expect(find.text('45 selected'), findsNothing);
+      expect(await db.query('documents'), before);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Grid query change invalidates prior selected IDs before the next query is loaded', (tester) async {
+      await seed('old');
+      await seed('new');
+      final before = await db.query('documents');
+      await startGrid(tester);
+      await hold(tester, 'old');
+      await click(tester, find.byTooltip('Select all'));
+      await waitFor(tester, find.text('2 selected'));
+      await tester.enterText(find.byKey(const ValueKey('tour-home-search')), 'Audit policy new');
+      await tester.pump(const Duration(milliseconds: 300));
+      await tick(tester);
+      expect(find.byTooltip('Clear selection'), findsNothing);
+      await waitFor(tester, find.byKey(const ValueKey('new')));
+      expect(find.byKey(const ValueKey('old')), findsNothing);
+      expect(await db.query('documents'), before);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Confirmed Grid bulk recycle hides selected rows but preserves every PDF byte', (tester) async {
+      await seed('trash-a');
+      await seed('trash-b');
+      final a = File('${root.path}/trash-a.pdf');
+      final b = File('${root.path}/trash-b.pdf');
+      final first = a.readAsBytesSync(), second = b.readAsBytesSync();
+      await startGrid(tester);
+      await hold(tester, 'trash-a');
+      await click(tester, find.byTooltip('Select all'));
+      await waitFor(tester, find.text('2 selected'));
+      await click(tester, find.byTooltip('Move selected to Recycle Bin'));
+      await click(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move to recycle bin')));
+      await tick(tester);
+      final rows = await db.query('documents');
+      expect(rows, hasLength(2));
+      expect(rows.every((r) => r['deleted_at'] != null), isTrue);
+      expect(a.readAsBytesSync(), first);
+      expect(b.readAsBytesSync(), second);
+      expect(find.byTooltip('Clear selection'), findsNothing);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Grid bulk share with missing PDF preserves database and source bytes', (tester) async {
+      await seed('share-present');
+      await seed('share-missing', missing: true);
+      final original = File('${root.path}/share-present.pdf');
+      final bytes = original.readAsBytesSync();
+      final before = await db.query('documents');
+      await startGrid(tester);
+      await hold(tester, 'share-present');
+      await click(tester, find.byTooltip('Select all'));
+      await click(tester, find.byTooltip('Share selected'));
+      await waitFor(tester, find.textContaining('Could not share selected PDFs:'));
+      expect(await db.query('documents'), before);
+      expect(original.readAsBytesSync(), bytes);
+      expect(find.byTooltip('Clear selection'), findsNothing);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Removing a star from dedicated Grid favorites hides only that row', (tester) async {
+      await seed('starred', favorite: true);
+      await seed('other', favorite: false);
+      final bytes = File('${root.path}/starred.pdf').readAsBytesSync();
+      await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+      await waitFor(tester, find.byKey(const ValueKey('starred')));
+      expect(find.byKey(const ValueKey('other')), findsNothing);
+      await click(tester, find.byTooltip('Actions for Audit policy starred'));
+      await click(tester, find.text('Remove from Star'));
+      await tick(tester);
+      expect((await db.query('documents', where: 'id = ?', whereArgs: ['starred'])).single['is_favorite'], 0);
+      expect(find.byKey(const ValueKey('starred')), findsNothing);
+      expect(File('${root.path}/starred.pdf').readAsBytesSync(), bytes);
+      expect(await db.query('documents'), hasLength(2));
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Grid document reminder creates real linked record without altering PDF bytes', (tester) async {
+      await seed('renewal');
+      final bytes = File('${root.path}/renewal.pdf').readAsBytesSync();
+      await startGrid(tester);
+      await click(tester, find.byTooltip('Actions for Audit policy renewal'));
+      await click(tester, find.text('Add to reminder'));
+      final title = find.widgetWithText(TextField, 'Reminder title');
+      final note = find.widgetWithText(TextField, 'Note (optional)');
+      await tester.enterText(title, 'Renew policy tomorrow');
+      await tester.enterText(note, 'Keep original');
+      await click(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Save')));
+      await tick(tester);
+      final rows = await db.query('reminders');
+      expect(rows, hasLength(1));
+      expect(rows.single['document_id'], 'renewal');
+      expect(rows.single['title'], 'Renew policy tomorrow');
+      expect(rows.single['note'], 'Keep original');
+      expect(File('${root.path}/renewal.pdf').readAsBytesSync(), bytes);
       await disposeScreen(tester);
     });
   });

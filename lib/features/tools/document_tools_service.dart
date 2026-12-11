@@ -60,11 +60,13 @@ class DocumentToolsService {
     @visibleForTesting this._snapshotLocations,
     @visibleForTesting this._recoveryLocations,
     @visibleForTesting this._archiveLocations,
+    @visibleForTesting this._iosRecoveryStorage,
   }) : _database = database ?? AppDatabase.instance;
 
   final Future<Map<String, String>> Function()? _snapshotLocations;
   final Future<Map<String, String>> Function()? _recoveryLocations;
   final Future<Map<String, String>> Function()? _archiveLocations;
+  final StorageLocationService? _iosRecoveryStorage;
 
   Future<Map<String, String>> _manualArchiveLocations() async =>
       await (_archiveLocations?.call() ?? (Platform.isIOS
@@ -357,8 +359,8 @@ class DocumentToolsService {
   /// A provider failure must never invalidate or delete the local backup.
   /// Verified provider bytes do not prove completion of cloud upload.
   Future<bool> publishIosRecoveryArchive(File archive) async {
-    if (!Platform.isIOS) return false;
-    final storage = StorageLocationService.instance;
+    if (!Platform.isIOS && _iosRecoveryStorage == null) return false;
+    final storage = _iosRecoveryStorage ?? StorageLocationService.instance;
     final destination = await storage.iosRecoveryDestination();
     if (destination == null) return false;
     final manifest = await BackupChain.manifest(archive);

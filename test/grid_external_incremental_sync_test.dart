@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:async';
+import 'package:flutter/services.dart';
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/core/storage/grid_external_index.dart';
 import 'package:docs_grid/core/storage/portable_snapshot_events.dart';
@@ -294,4 +296,214 @@ void main() {
     final pause = source.substring(source.indexOf('override fun onPause()'), source.indexOf('private fun registerStorageChangeObservers()'));
     expect(pause, isNot(contains('stopGridWatches()')));
   });
+
+
+  group('Actual external watcher reconciliation', () {
+    const bridge = MethodChannel('docsgrid/grid_external');
+    const storage = MethodChannel('docsgrid/storage');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final directory = File(oldPath).parent.path;
+    late StreamController<dynamic> events;
+    late GridExternalSync sync;
+    late List<MethodCall> calls;
+    late List<GridFolderChange> previews;
+    late List<Map<String, Object?>> entries;
+    var rejectWatch = false;
+    var rejectSnapshot = false;
+    var unknownProbe = false;
+    var watchVersion = 0;
+    var revision = 0;
+    var libraryEvents = 0;
+    var backupEvents = 0;
+
+    Map<String, Object?> row(String path) => {'uri': Uri.file(path).toString(),
+      'name': File(path).uri.pathSegments.last, 'size': 100, 'sizeKnown': true, 'lastModified': 42};
+    int count(String method) => calls.where((c) => c.method == method).length;
+
+    setUp(() async {
+      await db.update('folders', {'storage_uri_or_relative_path': Uri.directory(directory).toString()},
+          where: 'id = ?', whereArgs: [folder]);
+      await add('original', oldPath);
+      states[oldPath] = 'available';
+      entries = [row(oldPath)];
+      calls = [];
+      previews = [];
+      rejectWatch = false;
+      rejectSnapshot = false;
+      unknownProbe = false;
+      watchVersion = 0;
+      revision = 0;
+      libraryEvents = 0;
+      backupEvents = 0;
+      events = StreamController<dynamic>.broadcast();
+      sync = GridExternalSync(eventsForTesting: events.stream, databaseForTesting: db);
+      final previewSub = PortableSnapshotEvents.gridPreviewChanges.listen(previews.add);
+      final librarySub = PortableSnapshotEvents.libraryChanges.listen((_) => libraryEvents++);
+      final backupSub = PortableSnapshotEvents.changes.listen((_) => backupEvents++);
+      messenger.setMockMethodCallHandler(bridge, (call) async {
+        calls.add(call);
+        if (call.method == 'setWatches') {
+          watchVersion++;
+          if (rejectWatch) throw PlatformException(code: 'DENIED');
+          expect(call.arguments, [directory]);
+          return {'watchedPaths': [directory],
+            'newlyWatchedPaths': watchVersion == 1 ? [directory] : <String>[]};
+        }
+        if (call.method == 'snapshotDirectory') {
+          if (rejectSnapshot) throw PlatformException(code: 'DENIED');
+          final args = call.arguments as Map;
+          expect(args['directory'], directory);
+          final stamp = 'r$revision';
+          if (args['knownStamp'] == stamp) {
+            return {'complete': true, 'unchanged': true, 'stamp': stamp};
+          }
+          return {'complete': true, 'stamp': stamp, 'entries': entries};
+        }
+        if (call.method == 'probe') {
+          final path = call.arguments as String;
+          if (unknownProbe) throw PlatformException(code: 'DENIED');
+          return {'state': states[path] ?? 'unknown', 'uri': Uri.file(path).toString(),
+            'size': 100, 'modified': 42};
+        }
+        throw MissingPluginException(call.method);
+      });
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        calls.add(call);
+        if (call.method == 'sha256Pdf') return hash;
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() async {
+        sync.dispose();
+        await events.close();
+        await previewSub.cancel();
+        await librarySub.cancel();
+        await backupSub.cancel();
+        messenger.setMockMethodCallHandler(bridge, null);
+        messenger.setMockMethodCallHandler(storage, null);
+      });
+    });
+
+    Future<void> until(FutureOr<bool> Function() condition) async {
+      for (var i = 0; i < 100; i++) {
+        if (await condition()) return;
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      }
+      expect(await condition(), isTrue, reason: 'Watcher did not settle: ${calls.map((c) => c.method).toList()}');
+    }
+    Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 650));
+    Future<void> start() async {
+      sync.start();
+      sync.start();
+      await until(() => count('snapshotDirectory') > 0);
+      await settle();
+      expect(count('setWatches'), 1);
+      expect(count('snapshotDirectory'), 1);
+      expect(await documents.countInFolder(folder), 1);
+    }
+
+    test('Cold start registers one watch; warm resume never enumerates unchanged local folder', () async {
+      await start();
+      sync.refreshWatches(reconcile: true);
+      sync.refreshWatches(reconcile: true);
+      await until(() => count('setWatches') == 2);
+      await settle();
+      expect(count('snapshotDirectory'), 1);
+      expect(count('sha256Pdf'), 0);
+      expect(libraryEvents, 0);
+      expect(backupEvents, 0);
+    });
+
+    test('Precise file disappearance updates derived visibility only and no directory scan', () async {
+      await start();
+      final before = await db.query('documents');
+      states[oldPath] = 'missing';
+      events.add(oldPath);
+      await until(() async => (await db.query('grid_external_missing')).length == 1);
+      await until(() => previews.isNotEmpty);
+      expect(await db.query('documents'), before);
+      expect(await documents.countInFolder(folder), 0);
+      expect(count('probe'), 2);
+      expect(count('snapshotDirectory'), 1);
+      expect(count('sha256Pdf'), 0);
+      expect(previews.single.affectedFolderIds, {folder, null});
+      expect(previews.single.precise, isTrue);
+      expect(libraryEvents, 1);
+      expect(backupEvents, 0);
+    });
+
+    test('Verified directory event hides only absent indexed row; unrelated scopes ignored', () async {
+      await start();
+      final before = await db.query('documents');
+      events.add({'directory': '/unrelated'});
+      events.add(17);
+      await settle();
+      expect(count('snapshotDirectory'), 1);
+      revision++;
+      entries = [];
+      events.add({'directory': directory});
+      await until(() async => await documents.countInFolder(folder) == 0);
+      await until(() => previews.isNotEmpty);
+      expect(count('snapshotDirectory'), 3);
+      expect(count('probe'), 0);
+      expect(await db.query('documents'), before);
+      expect(backupEvents, 0);
+    });
+
+    test('A native rename publishes metadata only after the new bytes match', () async {
+      await start();
+      states[oldPath] = 'missing';
+      states[newPath] = 'available';
+      events.add(oldPath);
+      events.add(newPath);
+      await until(() async => (await db.query('documents')).single['name'] == 'new');
+      await until(() => backupEvents == 1);
+      final saved = (await db.query('documents')).single;
+      expect(saved['id'], 'original');
+      expect(saved['storage_uri'], Uri.file(newPath).toString());
+      expect(saved['metadata_json'], '{"note":"preserve me"}');
+      expect(saved['sha256'], hash);
+      expect(await db.query('grid_external_missing'), isEmpty);
+      expect(count('sha256Pdf'), 1);
+      expect(backupEvents, 1);
+      expect(libraryEvents, 1);
+    });
+
+    test('Provider denial and invalid notification preserve database; dispose cancels further watches', () async {
+      await start();
+      final before = await db.query('documents');
+      rejectSnapshot = true;
+      unknownProbe = true;
+      events.add(oldPath);
+      events.add({'directory': directory});
+      await until(() => count('snapshotDirectory') == 2);
+      await settle();
+      expect(await documents.countInFolder(folder), 1);
+      expect(await db.query('documents'), before);
+      expect(await db.query('grid_external_missing'), isEmpty);
+      expect(backupEvents, 0);
+      sync.dispose();
+      final oldCount = calls.length;
+      sync.refreshWatches(reconcile: true);
+      events.add(oldPath);
+      await settle();
+      expect(calls, hasLength(oldCount));
+    });
+
+    test('Watch setup denial is retryable without modifying saved PDF', () async {
+      rejectWatch = true;
+      final before = await db.query('documents');
+      sync.start();
+      await until(() => count('setWatches') == 1);
+      await settle();
+      expect(count('snapshotDirectory'), 0);
+      expect(await db.query('documents'), before);
+      rejectWatch = false;
+      sync.refreshWatches(reconcile: true);
+      await until(() => count('snapshotDirectory') == 1);
+      await settle();
+      expect(await db.query('documents'), before);
+      expect(await documents.countInFolder(folder), 1);
+    });
+  });
+
 }

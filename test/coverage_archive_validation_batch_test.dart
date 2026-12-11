@@ -5,6 +5,8 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 
 import 'package:docs_grid/core/database/app_database.dart';
+import 'package:docs_grid/core/storage/storage_location_service.dart';
+import 'package:flutter/material.dart' show TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:docs_grid/features/tools/document_tools_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1994,6 +1996,128 @@ void main() {
       await expectLater(svc.shareManualBackupSeries('A001'), throwsStateError);
       await expectLater(svc.deleteManualBackupSeries('A001'), throwsStateError);
       expect(methods, isEmpty);
+    });
+  });
+
+
+
+  group('iOS recovery publication verifies actual owned archive bytes', () {
+    const external = 'content://fixture/apple-files';
+    const copyUri = 'content://fixture/apple-files/verified.zip';
+    String? destination;
+    bool corrupt = false;
+    bool denied = false;
+    late List<MethodCall> calls;
+    late List<int> copiedBytes;
+
+    void installPublication() {
+      destination = external;
+      corrupt = false;
+      denied = false;
+      calls = [];
+      copiedBytes = [];
+      messenger.setMockMethodCallHandler(native, (call) async {
+        calls.add(call);
+        switch (call.method) {
+          case 'getIosRecoveryDestination':
+            return destination == null ? null : {'uri': destination, 'name': 'Apple Files'};
+          case 'copyFileToStorage':
+            final args = call.arguments as Map;
+            expect(args['parentUri'], external);
+            expect(args['mimeType'], 'application/zip');
+            if (denied) throw PlatformException(code: 'DENIED');
+            copiedBytes = await File(args['sourcePath'] as String).readAsBytes();
+            return copyUri;
+          case 'sha256Pdf':
+            expect(call.arguments, {'uri': copyUri});
+            return sha256.convert(corrupt ? [1, 2, 3] : copiedBytes).toString();
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+    }
+
+    DocumentToolsService publisher() => DocumentToolsService(database: database,
+      iosRecoveryStorage: StorageLocationService.forTesting(TargetPlatform.iOS));
+
+    Future<File> ownedArchive({bool full = true}) async {
+      final archive = full ? await verifiedArchive() : await service().createBackup(includePdfs: false);
+      final folder = Directory('${root.path}/DocsGrid/Backups/${full ? 'Full' : 'Database'}');
+      await folder.create(recursive: true);
+      return archive.copy('${folder.path}/owned.zip');
+    }
+
+    for (final full in [true, false]) {
+      test('Recovery protection publishes verified owned Full or Database archive only: $full', () async {
+        installPublication();
+        final file = await ownedArchive(full: full);
+        final original = await file.readAsBytes();
+        expect(await publisher().publishIosRecoveryArchive(file), isTrue);
+        expect(copiedBytes, original);
+        expect(await file.readAsBytes(), original);
+        expect(calls.map((c) => c.method), ['getIosRecoveryDestination', 'copyFileToStorage', 'sha256Pdf']);
+        final prefs = await SharedPreferences.getInstance();
+        final type = full ? 'full' : 'database';
+        final other = full ? 'database' : 'full';
+        expect(prefs.getString('docsgrid_ios_external_${type}_destination'), external);
+        expect(DateTime.tryParse(prefs.getString('docsgrid_ios_external_${type}_verified_at')!), isNotNull);
+        expect(prefs.getString('docsgrid_ios_external_${other}_verified_at'), isNull);
+      });
+    }
+
+    test('No selected external recovery destination never reads or copies an archive', () async {
+      installPublication();
+      destination = null;
+      expect(await publisher().publishIosRecoveryArchive(File('${root.path}/missing.zip')), isFalse);
+      expect(calls.map((c) => c.method), ['getIosRecoveryDestination']);
+      expect(copiedBytes, isEmpty);
+    });
+
+    for (final mismatch in [false, true]) {
+      test('External copy failure retains verified ZIP and last successful protection evidence: $mismatch', () async {
+        installPublication();
+        final file = await ownedArchive();
+        final original = await file.readAsBytes();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('docsgrid_ios_external_full_verified_at', stamp);
+        await prefs.setString('docsgrid_ios_external_full_destination', 'content://old/protection');
+        corrupt = mismatch;
+        denied = !mismatch;
+        await expectLater(publisher().publishIosRecoveryArchive(file), throwsA(anything));
+        expect(await file.readAsBytes(), original);
+        expect(prefs.getString('docsgrid_ios_external_full_verified_at'), stamp);
+        expect(prefs.getString('docsgrid_ios_external_full_destination'), 'content://old/protection');
+        expect(calls.map((c) => c.method), [
+          'getIosRecoveryDestination', 'copyFileToStorage', if (mismatch) 'sha256Pdf',
+        ]);
+      });
+    }
+
+    test('External publication rejects archive outside owned directory and symlink escape', () async {
+      installPublication();
+      final owned = await ownedArchive();
+      final foreign = await owned.copy('${root.path}/unowned.zip');
+      final link = await Link('${owned.parent.path}/escaped.zip').create(foreign.path);
+      final bytes = await foreign.readAsBytes();
+      for (final file in [foreign, File(link.path)]) {
+        await expectLater(publisher().publishIosRecoveryArchive(file), throwsStateError);
+      }
+      expect(calls.where((c) => c.method == 'copyFileToStorage'), isEmpty);
+      expect(await foreign.readAsBytes(), bytes);
+      expect(await owned.readAsBytes(), bytes);
+    });
+
+    test('External publication does not treat an incremental archive as standalone recovery', () async {
+      installPublication();
+      final dir = Directory('${root.path}/DocsGrid/Backups/Full/A001');
+      await chain_fixture.makeArchive(dir, 'A001', 'A001',
+          documents: ['a'], payloadDocuments: ['a'], parent: null);
+      final inc = await chain_fixture.makeArchive(dir, 'A001', 'I001',
+          documents: ['a', 'b'], payloadDocuments: ['b'], parent: 'A001');
+      final bytes = await inc.readAsBytes();
+      await expectLater(publisher().publishIosRecoveryArchive(inc), throwsStateError);
+      expect(calls.where((c) => c.method == 'copyFileToStorage'), isEmpty);
+      expect(await inc.readAsBytes(), bytes);
     });
   });
 

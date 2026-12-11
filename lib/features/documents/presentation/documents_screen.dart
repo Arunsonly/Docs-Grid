@@ -927,7 +927,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 parsed!.pathSegments.isNotEmpty)
             ? parsed.pathSegments.first
             : null);
-    final roots = await StorageLocationService.instance.accessibleStorageRoots();
+    final roots = await _phoneStorage.accessibleStorageRoots();
     final originalFolder = (entry['folderPath'] ?? entry['path']) as String?;
     final root = PhoneTrashOrigin.selectGrantedRoot(
       sourceUri: uri, folderPath: originalFolder ?? '',
@@ -957,7 +957,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     // provider cannot expose its modification time directly.
     int? originalModified;
     try {
-      originalModified = await StorageLocationService.instance
+      originalModified = await _phoneStorage
           .phonePdfLastModifiedMillis(uri);
     } catch (_) {
       // Unknown metadata does not justify inventing a timestamp.
