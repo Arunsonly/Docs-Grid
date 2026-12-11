@@ -2991,4 +2991,107 @@ void main() {
     });
   });
 
+
+  group('Root app and Home remaining user-visible paths', () {
+    Future<void> tick(WidgetTester tester,{int cycles=8}) async {
+      for(var i=0;i<cycles;i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds:20)));
+        await tester.pump(const Duration(milliseconds:50));
+      }
+    }
+    Future<void> awaitFinder(WidgetTester tester,Finder finder) async {
+      for(var i=0;i<100 && finder.evaluate().length!=1;i++) {
+        await tick(tester,cycles:1);
+      }
+      expect(finder,findsOneWidget);
+    }
+    Future<void> mount(WidgetTester tester,Widget child) async {
+      tester.view.physicalSize=const Size(800,1100);
+      tester.view.devicePixelRatio=1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(MaterialApp(home:child));
+      await tick(tester);
+    }
+    for(final action in ['Later','Start fresh','dismiss']) {
+      testWidgets('Non-Android recovery startup $action preserves retained library and records exact decision', (tester) async {
+        final original=File('${root.path}/retained-recovery.pdf')..writeAsStringSync('%PDF-1.4 retained');
+        await insertPdf('retained-recovery','Retained recovery');
+        final before=await db.query('documents');
+        SharedPreferences.setMockInitialValues({});
+        const storage=MethodChannel('docsgrid/storage');
+        messenger.setMockMethodCallHandler(storage,(call) async {
+          if(call.method=='consumeSharedPdfs') return <Object?>[];
+          throw MissingPluginException(call.method);
+        });
+        addTearDown(()=>messenger.setMockMethodCallHandler(storage,null));
+        await mount(tester,DocsGridHome(darkMode:false,onDarkModeChanged:(_) {}));
+        await awaitFinder(tester,find.text('Recover your DocsGrid data?'));
+        if(action=='dismiss') {
+          await tester.tapAt(const Offset(5,5));
+        } else {
+          await tester.tap(find.text(action));
+        }
+        await tick(tester,cycles:20);
+        expect(find.text('Recover your DocsGrid data?'),findsNothing);
+        final prefs=await SharedPreferences.getInstance();
+        if(action=='Start fresh') {
+          expect(prefs.getBool('docsgrid_restore_prompt_shown'),isTrue);
+          expect(prefs.getString('docsgrid_restore_prompt_snoozed_until'),isNull);
+        } else {
+          expect(prefs.getBool('docsgrid_restore_prompt_shown'),isNot(true));
+          final until=DateTime.parse(prefs.getString('docsgrid_restore_prompt_snoozed_until')!);
+          final expected=action=='Later'?7:1;
+          expect(until.difference(DateTime.now()).inHours,inInclusiveRange(expected*24-1,expected*24));
+        }
+        expect(await db.query('documents'),before);
+        expect(original.readAsStringSync(),'%PDF-1.4 retained');
+        await disposeScreen(tester);
+      });
+    }
+
+    for(final recent in [false,true]) {
+      testWidgets('Home ${recent?'recent':'starred'} library pagination retrieves second page without duplicates or missing records', (tester) async {
+        for(var i=0;i<51;i++) {
+          final id='paged-${i.toString().padLeft(2,'0')}';
+          await insertPdf(id,'Paged policy ${i.toString().padLeft(2,'0')}');
+          await db.update('documents',{'is_favorite':1,'last_opened_at':stamp},where:'id = ?',whereArgs:[id]);
+        }
+        await insertPdf('removed-page','Removed policy',deleted:true);
+        await mount(tester,Scaffold(body:DocumentsScreen(favoritesOnly:!recent,recentOnly:recent)));
+        await awaitFinder(tester,find.byKey(const ValueKey('paged-00')));
+        final page2=find.byKey(const ValueKey('paged-50'));
+        expect(page2,findsNothing);
+        final scroll= tester.widget<SingleChildScrollView>(
+          find.descendant(of:find.byType(DocumentsScreen),matching:find.byType(SingleChildScrollView)).first);
+        final controller=scroll.controller!;
+        for(var i=0;i<20 && page2.evaluate().isEmpty;i++) {
+          controller.jumpTo(controller.position.maxScrollExtent);
+          await tick(tester);
+        }
+        await awaitFinder(tester,page2);
+        for(var i=0;i<51;i++) {
+          expect(find.byKey(ValueKey('paged-${i.toString().padLeft(2,'0')}')),findsOneWidget);
+        }
+        expect(find.byKey(const ValueKey('removed-page')),findsNothing);
+        expect(await db.query('documents'),hasLength(52));
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Home starred action removes only selected favorite from list while keeping the real file', (tester) async {
+      final original=File('${root.path}/favorite-final.pdf')..writeAsStringSync('%PDF-1.4 favorite');
+      await insertPdf('favorite-final','Favorite final');
+      await db.update('documents',{'is_favorite':1});
+      await mount(tester,const Scaffold(body:DocumentsScreen(favoritesOnly:true)));
+      await awaitFinder(tester,find.byTooltip('Actions for Favorite final'));
+      await tap(tester,find.byTooltip('Actions for Favorite final'));
+      await tap(tester,find.text('Remove from Star'));
+      await awaitFinder(tester,find.text('No starred PDFs yet'));
+      expect((await db.query('documents')).single['is_favorite'],0);
+      expect(original.readAsStringSync(),'%PDF-1.4 favorite');
+      await disposeScreen(tester);
+    });
+  });
+
 }

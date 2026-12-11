@@ -1,3 +1,4 @@
+import 'package:docs_grid/features/documents/presentation/phone_storage_browser_screen.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -355,5 +356,125 @@ void main() {
       expect(tester.takeException(),isNull);
     });
   }
+
+
+  group('Phone browser real preview and selection safety', () {
+    Future<void> tick(WidgetTester tester, {int count = 10}) async {
+      for (var i=0;i<count;i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds:15)));
+        await tester.pump(const Duration(milliseconds:40));
+      }
+    }
+    Future<void> wait(WidgetTester tester, Finder finder) async {
+      for(var i=0;i<100 && finder.evaluate().length!=1;i++) {
+        await tick(tester,count:1);
+      }
+      expect(finder,findsOneWidget);
+    }
+    void viewport(WidgetTester tester) {
+      tester.view.physicalSize=const Size(800,1000);
+      tester.view.devicePixelRatio=1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+    }
+
+    testWidgets('Cold Phone preview is read only until current root is verified; changing grant hides old preview', (tester) async {
+      viewport(tester);
+      final key=FolderPreviewCache.phoneKey('grant-one','Download');
+      await tester.runAsync(() => FolderPreviewCache.write(FolderPreview(key:key,
+        savedAt:DateTime.now(),items:const [
+          FolderPreviewItem(name:'Old policy.pdf',isFolder:false,sizeBytes:2048),
+          FolderPreviewItem(name:'Big invoice.pdf',isFolder:false,sizeBytes:1073741824),
+        ])));
+      final opened=<String>[];
+      Future<void> render(String scope,List<Map<String,Object?>> rows,{bool loading=true}) async {
+        await tester.pumpWidget(MaterialApp(home:Scaffold(body:PhoneStorageBrowserScreen(
+          key:const ValueKey('stable-phone-preview'),
+          embedded:true,rootName:'Internal Storage',initialPath:'Internal/Download',
+          cacheScope:scope,isLoading:loading,entries:rows,
+          onOpenPdf:(uri,_) async {opened.add(uri);},
+        ))));
+        await tick(tester);
+      }
+      await render('grant-one',[]);
+      await wait(tester,find.text('Saved folder preview · verifying PDFs'));
+      expect(find.text('Old policy.pdf'),findsOneWidget);
+      expect(find.text('2.0 KB'),findsOneWidget);
+      expect(find.text('1.00 GB'),findsOneWidget);
+      await tester.tap(find.text('Old policy.pdf'));
+      await tick(tester);
+      expect(opened,isEmpty);
+      await render('grant-two',[]);
+      expect(find.text('Old policy.pdf'),findsNothing);
+      expect(find.text('Saved folder preview · verifying PDFs'),findsNothing);
+      final live=File('${root.path}/current.pdf')..writeAsStringSync('%PDF-1.4 current');
+      await render('grant-two',[{'name':'Current.pdf','uri':live.uri.toString(),
+        'folderPath':'Internal/Download','isDirectory':false,'sizeBytes':live.lengthSync(),
+        'lastModified':'2026-01-01T00:00:00Z'}],loading:false);
+      await wait(tester,find.text('Current.pdf'));
+      await tester.tap(find.text('Current.pdf'));
+      await tick(tester);
+      expect(opened,[live.uri.toString()]);
+      FolderPreview? saved;
+      for(var i=0;i<50 && saved==null;i++) {
+        saved=await tester.runAsync(() => FolderPreviewCache.read(FolderPreviewCache.phoneKey('grant-two','Download')));
+        await tick(tester,count:1);
+      }
+      expect(saved?.items.single.name,'Current.pdf');
+      expect(live.readAsStringSync(),'%PDF-1.4 current');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tick(tester);
+    });
+
+    for(final action in ['share','move','delete']) {
+      for(final fail in [false,true]) {
+        testWidgets('Single selected Phone PDF uses actual callback; $action failure=$fail', (tester) async {
+          viewport(tester);
+          final file=File('${root.path}/selected.pdf')..writeAsStringSync('%PDF-1.4 selected');
+          final uri=file.uri.toString();
+          final calls=<String>[];
+          var refreshes=0;
+          Future<bool> operate(String locator,String name) async {
+            expect(locator,uri);
+            expect(name,'Selected.pdf');
+            calls.add(action);
+            if(fail) throw StateError('fixture provider rejected');
+            return true;
+          }
+          await tester.pumpWidget(MaterialApp(home:Scaffold(body:PhoneStorageBrowserScreen(
+            embedded:true,rootName:'Internal Storage',initialPath:'Download',
+            entries:[{'name':'Selected.pdf','uri':uri,'folderPath':'Download','isDirectory':false,
+              'size':file.lengthSync(),'lastModified':DateTime.utc(2026)}],
+            onOpenPdf:(_,_) async {},
+            onSharePdf:action=='share'?(u,n) async {await operate(u,n);}:null,
+            onMoveWithinPhone:action=='move'?operate:null,
+            onTrashPdf:action=='delete'?operate:null,
+            onRefresh:() async {refreshes++;},
+          ))));
+          await tester.pumpAndSettle();
+          await tester.longPress(find.text('Selected.pdf'));
+          await tester.pumpAndSettle();
+          expect(find.text('1 selected'),findsOneWidget);
+          await tester.tap(find.byKey(const ValueKey('phone-pdf-selected-more')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Details'));
+          await tester.pumpAndSettle();
+          expect(find.text('Selected PDFs: 1'),findsOneWidget);
+          expect(find.text('Total PDF size: ${file.lengthSync()} B'),findsOneWidget);
+          await tester.tap(find.text('Close'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(ValueKey('phone-pdf-$action-selected')));
+          await tester.pumpAndSettle();
+          expect(calls,[action]);
+          expect(refreshes,!fail && action!='share'?1:0);
+          if(fail) expect(find.textContaining('Selected PDF action failed:'),findsOneWidget);
+          expect(find.text('1 selected'),fail||action=='share'?findsOneWidget:findsNothing);
+          expect(file.readAsStringSync(),'%PDF-1.4 selected');
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tick(tester);
+        });
+      }
+    }
+  });
 
 }

@@ -1613,7 +1613,7 @@ void main() {
         await action(tester, 'Policy one.pdf', 'Move');
         await tap(tester, find.text('Internal'));
         await tap(tester, find.text('Destination'));
-        await tap(tester, find.text('Move here'));
+        await bulkTap(tester, find.text('Move here'));
         if (outcome == 'verified') {
           await ready(tester, () => !source.existsSync() && phoneRow(one).evaluate().isEmpty);
           expect(providerFiles[movedUri]!.readAsBytesSync(), bytes);
