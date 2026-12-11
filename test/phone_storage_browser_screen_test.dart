@@ -972,4 +972,170 @@ void main() {
     expect(opened, 0);
   });
 
+
+  group('Closeout Phone browser missed UI branches', () {
+    Map<String,Object?> pdf(String uri,String name,String folder,{int bytes=1048576,int date=1794904000000,String? volume}) =>
+      {'uri':uri,'name':name,'folderPath':folder,'path':folder,'isDirectory':false,
+       'sizeBytes':bytes,'lastModified':date,if(volume!=null)'volumeName':volume};
+
+    Future<void> mount(WidgetTester tester,List<Map<String,Object?>> entries,{bool embedded=true,Future<void> Function(String,String)? onOpen}) async {
+      setTestViewport(tester);
+      await tester.pumpWidget(MaterialApp(home:Scaffold(body:PhoneStorageBrowserScreen(
+        rootName:'Internal Storage',embedded:embedded,entries:entries,
+        onOpenPdf:onOpen ?? (_,__) async {},
+      ))));
+      await tester.pumpAndSettle();
+    }
+    Future<void> press(WidgetTester tester,Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+    Future<void> folder(WidgetTester tester,String name) =>
+      press(tester,find.byKey(ValueKey('phone-folder-$name')));
+    Future<void> menu(WidgetTester tester,String uri,String label) async {
+      await press(tester,find.descendant(of:find.byKey(ValueKey('phone-pdf-$uri')),matching:find.byType(PopupMenuButton<String>)));
+      await press(tester,find.text(label));
+    }
+
+    for(final prefix in ['Internal Storage','INTERNAL STORAGE','internal storage','/Internal Storage//']) {
+      testWidgets('Root-relative folder paths retain exact PDF identity: $prefix',(tester) async {
+        final opened=<String>[];
+        await mount(tester,[pdf('content://root/a','Root policy.pdf','$prefix/Policies')],
+          onOpen:(uri,name) async {opened.add('$uri|$name');});
+        await folder(tester,'Policies');
+        await press(tester,find.text('Root policy.pdf'));
+        expect(opened,['content://root/a|Root policy.pdf']);
+      });
+    }
+    for(final volume in ['1234-ABCD','ABCD-1234','sdcard2']) {
+      testWidgets('Root-level removable volume is not merged with internal storage: $volume',(tester) async {
+        await mount(tester,[pdf('content://sd/a','External.pdf','',volume:volume),
+          pdf('content://internal/a','Internal.pdf','',volume:'external_primary')]);
+        await folder(tester,'External storage $volume');
+        expect(find.text('External.pdf'),findsOneWidget);
+        expect(find.text('Internal.pdf'),findsNothing);
+      });
+    }
+    testWidgets('New directory timestamp overrides older direct PDF date for sorting',(tester) async {
+      await mount(tester,[
+        pdf('content://a','A.pdf','Internal/A',date:1700000000000),
+        pdf('content://b','B.pdf','Internal/B',date:1750000000000),
+        {'isDirectory':true,'path':'Internal/A','pdfCount':1,'lastModified':1794904000000},
+      ]);
+      await press(tester,find.byKey(const ValueKey('storage-sort-filter')));
+      await press(tester,find.text('Date'));
+      final a=find.byKey(const ValueKey('phone-folder-A'));
+      final b=find.byKey(const ValueKey('phone-folder-B'));
+      expect(tester.getTopLeft(b).dy,lessThan(tester.getTopLeft(a).dy));
+      await press(tester,find.byKey(const ValueKey('storage-sort-direction')));
+      expect(tester.getTopLeft(a).dy,lessThan(tester.getTopLeft(b).dy));
+    });
+    for(final reverse in [false,true]) {
+      testWidgets('Identical names and dates have deterministic URI tie-break: reversed input=$reverse',(tester) async {
+        final rows=[pdf('content://same/b','Same.pdf','Internal/Policies'),pdf('content://same/a','Same.pdf','Internal/Policies')];
+        await mount(tester,reverse?rows.reversed.toList():rows);
+        await folder(tester,'Policies');
+        expect(tester.getTopLeft(find.byKey(const ValueKey('phone-pdf-content://same/a'))).dy,
+          lessThan(tester.getTopLeft(find.byKey(const ValueKey('phone-pdf-content://same/b'))).dy));
+      });
+    }
+    for(final (bytes,label) in [(1048576,'1.0 MB'),(2621440,'2.5 MB'),(1073741823,'1024.0 MB'),(1073741824,'1.00 GB')]) {
+      testWidgets('Phone file size boundary $bytes renders $label',(tester) async {
+        await mount(tester,[pdf('content://size','Size.pdf','Internal/Policies',bytes:bytes)]);
+        await folder(tester,'Policies');
+        expect(find.textContaining(label),findsWidgets);
+      });
+    }
+    for(final query in ['Alpha','alpha','ALPHA']) {
+      testWidgets('Folder search limits selected URIs to matching name: $query',(tester) async {
+        await mount(tester,[pdf('content://a','Alpha.pdf','Internal/Policies'),pdf('content://b','Beta.pdf','Internal/Policies')]);
+        await folder(tester,'Policies');
+        await tester.enterText(find.byType(TextField),query);
+        await tester.pumpAndSettle();
+        await tester.longPress(find.text('Alpha.pdf'));
+        await tester.pumpAndSettle();
+        expect(find.text('1 selected'),findsOneWidget);
+        expect(find.text('Beta.pdf'),findsNothing);
+        await press(tester,find.byKey(const ValueKey('phone-pdf-select-all')));
+        expect(find.text('1 selected'),findsNothing);
+      });
+    }
+    testWidgets('Root search matches folder name for select-all scope',(tester) async {
+      await mount(tester,[pdf('content://a','Alpha.pdf','Internal/Renewals'),pdf('content://b','Beta.pdf','Internal/Renewals')]);
+      await tester.enterText(find.byType(TextField),'Renewals');
+      await tester.pumpAndSettle();
+      final target=find.byKey(const ValueKey('phone-folder-Renewals'));
+      // The root search may show the folder rather than its descendants.
+      // Verify the actual folder-scoped selection when that is the result.
+      if(target.evaluate().isNotEmpty) {
+        await press(tester,target);
+        await tester.enterText(find.byType(TextField),'');
+        await tester.pumpAndSettle();
+      }
+      await tester.longPress(find.text('Alpha.pdf'));
+      await tester.pumpAndSettle();
+      await press(tester,find.byKey(const ValueKey('phone-pdf-select-all')));
+      expect(find.text('2 selected'),findsOneWidget);
+    });
+    testWidgets('PDF Details opens exact metadata from browser action menu',(tester) async {
+      await mount(tester,[pdf('content://details','Audit details.pdf','Internal/Policies')]);
+      await folder(tester,'Policies');
+      await menu(tester,'content://details','Details');
+      final dialog=find.byType(AlertDialog);
+      expect(find.descendant(of:dialog,matching:find.text('Audit details.pdf')),findsOneWidget);
+      expect(find.descendant(of:dialog,matching:find.text('Phone Storage')),findsOneWidget);
+      await press(tester,find.text('Close'));
+      expect(dialog,findsNothing);
+    });
+    testWidgets('External File Location uses original volume and Close preserves current folder',(tester) async {
+      await mount(tester,[pdf('content://external/details','External details.pdf','External storage 1234/Policies')]);
+      await folder(tester,'External storage 1234/Policies');
+      await menu(tester,'content://external/details','File Location');
+      expect(find.text('External storage 1234/Policies'),findsOneWidget);
+      await press(tester,find.text('Close'));
+      expect(find.byType(AlertDialog),findsNothing);
+      expect(find.text('External details.pdf'),findsOneWidget);
+    });
+    for(final query in ['Alpha','Beta','No results']) {
+      testWidgets('Deleting search text restores previous folder rows: $query',(tester) async {
+        await mount(tester,[pdf('content://a','Alpha.pdf','Internal/Alpha'),pdf('content://b','Beta.pdf','Internal/Beta')]);
+        await tester.enterText(find.byType(TextField),query);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField),'');
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('phone-folder-Alpha')),findsOneWidget);
+        expect(find.byKey(const ValueKey('phone-folder-Beta')),findsOneWidget);
+      });
+    }
+    testWidgets('Folder menu Open folder reaches same direct PDF list',(tester) async {
+      await mount(tester,[pdf('content://folder','Folder policy.pdf','Internal/Policies')]);
+      await press(tester,find.byTooltip('Folder details and actions'));
+      await press(tester,find.text('Open folder'));
+      expect(find.text('Folder policy.pdf'),findsOneWidget);
+    });
+    testWidgets('Standalone browser system back clears search before leaving folder',(tester) async {
+      await mount(tester,[pdf('content://a','Alpha.pdf','Internal/Policies'),pdf('content://b','Beta.pdf','Internal/Policies')],embedded:false);
+      await folder(tester,'Policies');
+      await tester.enterText(find.byType(TextField),'Alpha');
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Beta.pdf'),findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('phone-folder-Policies')),findsOneWidget);
+    });
+    testWidgets('Progressive next page retains loaded PDF count and reveals later rows',(tester) async {
+      await mount(tester,[for(var i=0;i<61;i++)pdf('content://paged/$i','Policy ${i.toString().padLeft(3,'0')}.pdf','Internal/Policies')]);
+      await folder(tester,'Policies');
+      expect(find.text('61 PDFs'),findsOneWidget);
+      final scrollable=find.descendant(of:find.byType(ListView).last,matching:find.byType(Scrollable)).first;
+      await tester.scrollUntilVisible(find.text('Policy 060.pdf'),460,scrollable:scrollable,maxScrolls:30);
+      await tester.pumpAndSettle();
+      expect(find.text('Policy 060.pdf'),findsOneWidget);
+      expect(find.text('61 PDFs'),findsOneWidget);
+    });
+  });
+
 }

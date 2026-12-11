@@ -3257,4 +3257,358 @@ void main() {
     });
   });
 
+
+  group('Closeout Home and root user-visible actions', () {
+    const channel=MethodChannel('docsgrid/storage');
+    late List<MethodCall> nativeCalls;
+    setUp(() async {
+      nativeCalls=[];
+      SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown':true,
+        for(final key in HomeSections.keys) HomeSections.prefix+key:key=='my_collections'||key=='quick_access'});
+      await HomeSections.load();
+      messenger.setMockMethodCallHandler(channel,(call) async {
+        nativeCalls.add(call);
+        if(call.method=='consumeSharedPdfs') return <Object?>[];
+        if(call.method=='openPdf') return true;
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(()=>messenger.setMockMethodCallHandler(channel,null));
+    });
+    Future<void> frames(WidgetTester tester,{int count=10}) async {
+      for(var i=0;i<count;i++) {
+        await tester.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:20)));
+        await tester.pump(const Duration(milliseconds:50));
+      }
+    }
+    Future<void> until(WidgetTester tester,bool Function() condition) async {
+      for(var i=0;i<100&&!condition();i++) {
+        await frames(tester,count:1);
+      }
+      expect(condition(),isTrue);
+    }
+    Future<void> visible(WidgetTester tester,Finder finder) => until(tester,()=>finder.evaluate().length==1);
+    Future<void> press(WidgetTester tester,Finder finder) async {
+      await visible(tester,finder);
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await frames(tester);
+    }
+    Future<File> seed(String id,{bool favorite=true,bool missing=false,int bytes=100}) async {
+      await insertPdf(id,'Closeout policy $id');
+      await db.update('documents',{'is_favorite':favorite?1:0,'last_opened_at':stamp,'category_id':'insurance','size_bytes':bytes},where:'id = ?',whereArgs:[id]);
+      final f=File('${root.path}/$id.pdf');
+      if(missing) {if(f.existsSync())f.deleteSync();}
+      else {f.writeAsStringSync('%PDF-1.4 $id');}
+      return f;
+    }
+    Future<void> mount(WidgetTester tester,Widget screen) async {
+      tester.view.physicalSize=const Size(800,1100);
+      tester.view.devicePixelRatio=1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(MaterialApp(home:screen));
+      await frames(tester);
+    }
+    Future<void> rootHome(WidgetTester tester) =>
+      mount(tester,DocsGridHome(darkMode:false,onDarkModeChanged:(_){}));
+    Future<void> library(WidgetTester tester,{bool recent=false}) =>
+      mount(tester,Scaffold(body:DocumentsScreen(favoritesOnly:!recent,recentOnly:recent)));
+    Future<void> menu(WidgetTester tester,String id,String action) async {
+      await press(tester,find.byTooltip('Actions for Closeout policy $id'));
+      await press(tester,find.text(action));
+    }
+
+    for(final recent in [false,true]) {
+      for(final action in ['Open','Details','Rename cancel','Share missing','Selection back','Toggle selection']) {
+        testWidgets('Closeout ${recent?'Recent':'Starred'} real document action $action',(tester) async {
+          final f=await seed('action',missing:action=='Share missing');
+          final bytes=f.existsSync()?f.readAsBytesSync():<int>[];
+          final before=await db.query('documents');
+          await library(tester,recent:recent);
+          final tile=find.byKey(const ValueKey('action'));
+          await visible(tester,tile);
+          if(action=='Open') {
+            await press(tester,tile);
+            await until(tester,()=>nativeCalls.any((c)=>c.method=='openPdf'));
+            expect(nativeCalls.singleWhere((c)=>c.method=='openPdf').arguments,{'uri':f.uri.toString()});
+            expect((await db.query('documents')).single['last_opened_at'],isNotNull);
+          } else if(action=='Details') {
+            await menu(tester,'action','Details');
+            await visible(tester,find.byType(AlertDialog));
+            expect(find.descendant(of:find.byType(AlertDialog),matching:find.text('Closeout policy action.pdf')),findsOneWidget);
+            await press(tester,find.text('Close'));
+          } else if(action=='Rename cancel') {
+            await menu(tester,'action','Rename');
+            await visible(tester,find.text('Rename PDF'));
+            await tester.enterText(find.descendant(of:find.byType(AlertDialog),matching:find.byType(TextField)),'Do not persist');
+            await press(tester,find.text('Cancel'));
+            expect(await db.query('documents'),before);
+          } else if(action=='Share missing') {
+            await menu(tester,'action','Share PDF');
+            await visible(tester,find.textContaining('Could not share PDF:'));
+            expect(await db.query('documents'),before);
+            expect(f.existsSync(),isFalse);
+          } else {
+            await tester.longPress(tile);
+            await frames(tester);
+            await visible(tester,find.byTooltip('Clear selection'));
+            if(action=='Selection back') {
+              await tester.binding.handlePopRoute();
+              await frames(tester);
+            } else {
+              await press(tester,tile);
+            }
+            expect(find.byTooltip('Clear selection'),findsNothing);
+            expect(await db.query('documents'),before);
+          }
+          expect((await db.query('documents')).single['id'],'action');
+          if(f.existsSync())expect(f.readAsBytesSync(),bytes);
+          await disposeScreen(tester);
+        });
+      }
+    }
+    for(final (key,screen) in [
+      ('tour-settings-custom','HomeCustomisationScreen'),
+      ('tour-settings-backup','DocumentToolsScreen'),
+      ('tour-settings-storage','StorageInformationScreen'),
+      ('tour-settings-lock','AppLockScreen'),
+    ]) {
+      testWidgets('Root settings route $key returns to Settings without altering library',(tester) async {
+        final f=await seed('settings');
+        final before=await db.query('documents');
+        await rootHome(tester);
+        await press(tester,find.byKey(const ValueKey('tour-settings')));
+        final target=find.byKey(ValueKey(key));
+        if(target.evaluate().isEmpty) {
+          await tester.scrollUntilVisible(target,250,scrollable:find.byType(Scrollable).last);
+        }
+        await press(tester,target);
+        await visible(tester,find.byWidgetPredicate((w)=>w.runtimeType.toString()==screen));
+        await tester.binding.handlePopRoute();
+        await frames(tester);
+        await visible(tester,find.text('Settings'));
+        expect(await db.query('documents'),before);
+        expect(f.readAsStringSync(),'%PDF-1.4 settings');
+        await disposeScreen(tester);
+      });
+    }
+    for(final section in ['categories','tags','collections']) {
+      testWidgets('Home organization long-press management route $section retains PDF',(tester) async {
+        final f=await seed('organization');
+        final before=await db.query('documents');
+        await mount(tester,const Scaffold(body:DocumentsScreen()));
+        final target=find.byKey(ValueKey('home-organize-$section'));
+        await visible(tester,target);
+        await tester.ensureVisible(target);
+        await tester.longPress(target);
+        await frames(tester);
+        if(section=='collections') {
+          await visible(tester,find.byType(SmartCollectionsScreen));
+        } else {
+          await visible(tester,find.byType(CategoriesScreen));
+        }
+        await tester.binding.handlePopRoute();
+        await frames(tester);
+        await visible(tester,target);
+        expect(await db.query('documents'),before);
+        expect(f.readAsStringSync(),'%PDF-1.4 organization');
+        await disposeScreen(tester);
+      });
+    }
+    for(final exists in [false,true]) {
+      testWidgets('Live notification dispatch after root mount exact document exists=$exists',(tester) async {
+        File? file;
+        if(exists)file=await seed('live');
+        await rootHome(tester);
+        await visible(tester,find.byKey(const ValueKey('docsgrid-home-reminder-bell')));
+        final callback=ReminderNotifications.onDocumentNotificationTap;
+        expect(callback,isNotNull);
+        callback!('live');
+        if(exists) {
+          await until(tester,()=>nativeCalls.any((c)=>c.method=='openPdf'));
+          final source=file!;
+          expect(nativeCalls.singleWhere((c)=>c.method=='openPdf').arguments,{'uri':source.uri.toString()});
+          expect(source.readAsStringSync(),'%PDF-1.4 live');
+        } else {
+          await visible(tester,find.text('This reminder’s PDF is no longer in the library.'));
+          expect(nativeCalls.where((c)=>c.method=='openPdf'),isEmpty);
+          expect(await db.query('documents'),isEmpty);
+        }
+        await disposeScreen(tester);
+      });
+    }
+    for(final action in ['manage','unlinked','complete','disable']) {
+      testWidgets('Root reminder inbox $action refreshes actual badge and retained library',(tester) async {
+        final f=await seed('inbox');
+        final now=DateTime.now();
+        final when=now.subtract(const Duration(days:1)).toUtc().toIso8601String();
+        await db.insert('reminders',{'id':'closeout-due','title':'Closeout due',
+          'document_id':action=='unlinked'?null:'inbox','remind_at_utc':when,'timezone_id':'UTC',
+          'enabled':1,'status':'scheduled','next_fire_at_utc':when,'created_at':stamp,'updated_at':stamp});
+        await rootHome(tester);
+        final bell=find.byKey(const ValueKey('docsgrid-home-reminder-bell'));
+        await visible(tester,find.descendant(of:bell,matching:find.text('1')));
+        await press(tester,bell);
+        final row=find.byKey(const ValueKey('reminder-inbox-closeout-due'));
+        await visible(tester,row);
+        if(action=='manage'||action=='unlinked') {
+          await press(tester,action=='manage'?find.text('Manage all reminders'):row);
+          await visible(tester,find.byType(RemindersScreen));
+          await tester.binding.handlePopRoute();
+          await frames(tester);
+          expect((await db.query('reminders')).single['status'],'scheduled');
+        } else {
+          await press(tester,find.descendant(of:row,matching:find.byTooltip('Reminder actions')));
+          await press(tester,find.text(action=='complete'?'Mark completed':'Disable'));
+          for(var i=0;i<100;i++){
+            if((await db.query('reminders')).single['enabled']==0)break;
+            await frames(tester,count:1);
+          }
+          expect((await db.query('reminders')).single['enabled'],0);
+          await tester.binding.handlePopRoute();
+          await frames(tester);
+          expect(find.descendant(of:bell,matching:find.text('1')),findsNothing);
+        }
+        expect((await db.query('documents')).single['id'],'inbox');
+        expect(f.readAsStringSync(),'%PDF-1.4 inbox');
+        await disposeScreen(tester);
+      });
+    }
+    for(final decision in ['time saved','time cancelled','database denied']) {
+      testWidgets('Home real reminder date/time and durable-write result $decision',(tester) async {
+        final f=await seed('reminder');
+        await mount(tester,const Scaffold(body:DocumentsScreen()));
+        await press(tester,find.byKey(const ValueKey('home-organize-categories')));
+        await press(tester,find.text('View all'));
+        await press(tester,find.byKey(const ValueKey('organization-folder-insurance')));
+        await press(tester,find.byTooltip('Actions for Closeout policy reminder.pdf'));
+        await press(tester,find.text('Add reminder'));
+        await visible(tester,find.text('Add to reminder'));
+        final dialog=find.byType(AlertDialog);
+        if(decision!='database denied') {
+          await press(tester,find.text('Date & time'));
+          await visible(tester,find.byType(DatePickerDialog));
+          await press(tester,find.descendant(of:find.byType(DatePickerDialog),matching:find.text('OK')));
+          await visible(tester,find.byType(TimePickerDialog));
+          await press(tester,find.descendant(of:find.byType(TimePickerDialog),matching:find.text(decision=='time saved'?'OK':'Cancel')));
+          await visible(tester,find.text('Add to reminder'));
+        }
+        if(decision=='time cancelled') {
+          await press(tester,find.descendant(of:dialog,matching:find.text('Cancel')));
+          expect(await db.query('reminders'),isEmpty);
+        } else {
+          if(decision=='database denied') {
+            await db.execute("CREATE TRIGGER closeout_reminder_denied BEFORE INSERT ON reminders BEGIN SELECT RAISE(ABORT, 'fixture denied'); END");
+            addTearDown(()=>db.execute('DROP TRIGGER IF EXISTS closeout_reminder_denied'));
+          }
+          await press(tester,find.descendant(of:dialog,matching:find.text('Save')));
+          if(decision=='database denied') {
+            await visible(tester,find.textContaining('Could not save reminder:'));
+            expect(await db.query('reminders'),isEmpty);
+          } else {
+            for(var i=0;i<100&&(await db.query('reminders')).isEmpty;i++) {
+              await frames(tester,count:1);
+            }
+            final row=(await db.query('reminders')).single;
+            expect(row['document_id'],'reminder');
+            expect(DateTime.parse(row['remind_at_utc'] as String).isAfter(DateTime.now()),isTrue);
+          }
+        }
+        await until(tester,()=>find.byType(LinearProgressIndicator).evaluate().isEmpty);
+        expect(f.readAsStringSync(),'%PDF-1.4 reminder');
+        await disposeScreen(tester);
+      });
+    }
+    for(final invalid in ['non-map','missing path','missing file']) {
+      testWidgets('Resume native share ignores invalid payload $invalid without phantom import',(tester) async {
+        final f=await seed('resume');
+        final before=await db.query('documents');
+        var delivered=false;
+        messenger.setMockMethodCallHandler(channel,(call) async {
+          nativeCalls.add(call);
+          if(call.method=='consumeSharedPdfs') {
+            if(!delivered)return <Object?>[];
+            if(invalid=='non-map')return <Object?>['invalid'];
+            if(invalid=='missing path')return <Object?>[{'name':'Missing.pdf'}];
+            return <Object?>[{'path':'${root.path}/not-present-closeout.pdf','name':'Missing.pdf'}];
+          }
+          throw MissingPluginException(call.method);
+        });
+        await rootHome(tester);
+        await until(tester,()=>nativeCalls.any((c)=>c.method=='consumeSharedPdfs'));
+        final callsBefore=nativeCalls.where((c)=>c.method=='consumeSharedPdfs').length;
+        delivered=true;
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await until(tester,()=>nativeCalls.where((c)=>c.method=='consumeSharedPdfs').length>callsBefore);
+        await frames(tester);
+        expect(find.text('Save to DocsGrid'),findsNothing);
+        expect(nativeCalls.where((c)=>c.method=='finishSharedPdf'),isEmpty);
+        expect(await db.query('documents'),before);
+        expect(f.readAsStringSync(),'%PDF-1.4 resume');
+        await disposeScreen(tester);
+      });
+    }
+    for(final (bytes,label) in [(1048576,'1.0 MB'),(536870912,'512.0 MB'),(1073741824,'1.00 GB')]) {
+      testWidgets('Home stored document row formats size boundary $bytes',(tester) async {
+        final f=await seed('size',bytes:bytes);
+        await library(tester);
+        final tile=find.byKey(const ValueKey('size'));
+        await visible(tester,tile);
+        expect(find.descendant(of:tile,matching:find.textContaining(label)),findsOneWidget);
+        expect(f.readAsStringSync(),'%PDF-1.4 size');
+        await disposeScreen(tester);
+      });
+    }
+    for(final decision in ['cancel move','cancel folder creation']) {
+      testWidgets('Home move dialog $decision preserves original folder and bytes',(tester) async {
+        final f=await seed('move');
+        final before=await db.query('documents');
+        final foldersBefore=await db.query('folders');
+        await library(tester);
+        await menu(tester,'move','Move to folder');
+        await visible(tester,find.text('Move PDF'));
+        if(decision=='cancel folder creation') {
+          await press(tester,find.text('Create folder'));
+          await visible(tester,find.widgetWithText(FilledButton,'Create'));
+          await tester.enterText(find.byType(TextField).last,'Do not create');
+          await press(tester,find.descendant(of:find.byType(AlertDialog).last,matching:find.text('Cancel')));
+        }
+        await press(tester,find.descendant(of:find.byType(AlertDialog),matching:find.text('Cancel')));
+        expect(await db.query('documents'),before);
+        expect(await db.query('folders'),foldersBefore);
+        expect(f.readAsStringSync(),'%PDF-1.4 move');
+        await disposeScreen(tester);
+      });
+    }
+    for(final selected in [false,true]) {
+      testWidgets('Home tag selection toggles saved link exactly: initially selected=$selected',(tester) async {
+        final f=await seed('tag');
+        final tag=(await db.query('tags')).first;
+        if(selected)await db.insert('document_tags',{'document_id':'tag','tag_id':tag['id']});
+        await library(tester);
+        await menu(tester,'tag','Edit tags');
+        final tile=find.widgetWithText(CheckboxListTile,tag['name'] as String);
+        await visible(tester,tile);
+        expect(tester.widget<CheckboxListTile>(tile).value,selected);
+        await press(tester,tile);
+        await press(tester,find.text('Save tags'));
+        for(var i=0;i<100;i++){
+          final rows=await db.query('document_tags',where:'document_id = ?',whereArgs:['tag']);
+          if(rows.length==(selected?0:1))break;
+          await frames(tester,count:1);
+        }
+        final rows=await db.query('document_tags',where:'document_id = ?',whereArgs:['tag']);
+        expect(rows.length,selected?0:1);
+        if(!selected)expect(rows.single['tag_id'],tag['id']);
+        expect(f.readAsStringSync(),'%PDF-1.4 tag');
+        await disposeScreen(tester);
+      });
+    }
+  });
+
 }
