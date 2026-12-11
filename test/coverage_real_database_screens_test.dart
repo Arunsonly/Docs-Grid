@@ -3331,7 +3331,13 @@ void main() {
             await press(tester,tile);
             await until(tester,()=>nativeCalls.any((c)=>c.method=='openPdf'));
             expect(nativeCalls.singleWhere((c)=>c.method=='openPdf').arguments,{'uri':f.uri.toString()});
-            expect((await db.query('documents')).single['last_opened_at'],isNotNull);
+            for (var i = 0; i < 100; i++) {
+              if ((await db.query('documents')).single['last_opened_at'] != stamp) break;
+              await frames(tester, count: 1);
+            }
+            final openedAt = (await db.query('documents')).single['last_opened_at'];
+            expect(openedAt, isA<String>());
+            expect(DateTime.parse(openedAt as String).isAfter(DateTime.parse(stamp)), isTrue);
           } else if(action=='Details') {
             await menu(tester,'action','Details');
             await visible(tester,find.byType(AlertDialog));
@@ -3362,7 +3368,8 @@ void main() {
             expect(await db.query('documents'),before);
           }
           expect((await db.query('documents')).single['id'],'action');
-          if(f.existsSync())expect(f.readAsBytesSync(),bytes);
+          expect(f.existsSync(), action != 'Share missing');
+          if (action != 'Share missing') expect(f.readAsBytesSync(), bytes);
           await disposeScreen(tester);
         });
       }
@@ -3464,7 +3471,14 @@ void main() {
             if((await db.query('reminders')).single['enabled']==0)break;
             await frames(tester,count:1);
           }
-          expect((await db.query('reminders')).single['enabled'],0);
+          final savedReminder = (await db.query('reminders')).single;
+          expect(savedReminder['enabled'], 0);
+          expect(savedReminder['status'], action == 'complete' ? 'completed' : 'scheduled');
+          if (action == 'complete') {
+            expect(savedReminder['completed_at'], isNotNull);
+          } else {
+            expect(savedReminder['completed_at'], isNull);
+          }
           await tester.binding.handlePopRoute();
           await frames(tester);
           expect(find.descendant(of:bell,matching:find.text('1')),findsNothing);
