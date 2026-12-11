@@ -26,7 +26,7 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    root = await Directory.systemTemp.createTemp('docsgrid_coverage_db_');
+    root = Directory(await (await Directory.systemTemp.createTemp('docsgrid_coverage_db_')).resolveSymbolicLinks());
     messenger.setMockMethodCallHandler(pathChannel, (call) async {
       if (call.method == 'getApplicationDocumentsDirectory' ||
           call.method == 'getApplicationSupportDirectory' ||

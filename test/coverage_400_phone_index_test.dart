@@ -432,7 +432,7 @@ void main() {
 
   group('WhatsApp documents missing from MediaStore', () {
     late Directory root;
-    setUp(() async { root = await Directory.systemTemp.createTemp('docsgrid_whatsapp_'); });
+    setUp(() async { root = Directory(await (await Directory.systemTemp.createTemp('docsgrid_whatsapp_')).resolveSymbolicLinks()); });
     tearDown(() async { await root.delete(recursive:true); });
 
     File write(String path, String bytes) {

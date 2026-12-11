@@ -15,6 +15,60 @@ MAX_PSS_KIB = 163840
 MAX_PSS_DELTA_KIB = 32768
 MAX_APK_BYTES = 80000000
 
+# These Linux-only tests already existed in the verified baseline. They must
+# execute on Linux; macOS may skip exactly this set, never arbitrary tests.
+MACOS_LINUX_ONLY = (
+    "Desktop backup export refuses unavailable managed root",
+    "Desktop sharing rejects unavailable managed archive root",
+    "Desktop cleaning rejects unavailable managed archive root",
+    "Desktop cannot publish an archive into iOS recovery storage",
+    "Desktop loose-file recovery rejects unsupported scanning without data mutation",
+    "Desktop external-folder export fails safely without deleting archive",
+    "Selected source without verified snapshot or archive refuses desktop recovery",
+    "Failed selected snapshot on desktop does not report imported files or fall back silently",
+    "Desktop Grid open forwards exact URI and requires native acceptance: /tmp/docsgrid/policy.pdf / true",
+    "Desktop Grid open forwards exact URI and requires native acceptance: /tmp/docsgrid/policy.pdf / false",
+    "Desktop Grid open forwards exact URI and requires native acceptance: file:///tmp/docsgrid/policy.pdf / true",
+    "Desktop Grid open forwards exact URI and requires native acceptance: file:///tmp/docsgrid/policy.pdf / false",
+    "Desktop storage access never invokes Android or iOS folder pickers",
+    "Desktop rejects unsupported storage mutation and discovery requests without invoking native methods",
+    "First-launch storage inspection cannot succeed on desktop without native permission",
+    "Desktop old-storage discovery never scans unrestricted directories",
+    "Desktop portable data setup refuses to invent native writable destinations",
+)
+
+def test_evidence(log, system):
+    # Expanded Flutter reporter: each test starts on a progress line; a skip
+    # increments the ~ counter on the next progress line.
+    previous = ""
+    skipped = []
+    count = 0
+    summary = None
+    for line in log.splitlines():
+        match = re.match(r"^\s*\d+:\d+\s+\+(\d+)(?:\s+~(\d+))?(?:\s+-(\d+))?:\s*(.*)$", line)
+        if not match:
+            continue
+        passed, skip, failed, name = match.groups()
+        skip = int(skip or 0)
+        if skip != count:
+            if skip != count + 1 or not previous:
+                return False
+            skipped.append(previous)
+            count = skip
+        if failed and int(failed):
+            return False
+        if name == "All tests passed!":
+            summary = int(passed)
+        previous = name
+    if summary is None:
+        return False
+    expected = MACOS_LINUX_ONLY if system == "macOS" else ()
+    if len(skipped) != len(expected):
+        return False
+    if any(sum(name.endswith(item) for name in skipped) != 1 for item in expected):
+        return False
+    return summary >= MIN_TESTS - len(expected) and summary + len(skipped) >= MIN_TESTS
+
 def require(condition, message, errors):
     if not condition:
         errors.append(message)
@@ -46,8 +100,7 @@ def validate(root, commit, source_root=Path('lib')):
             validate_application_coverage(
                 (root / f"docsgrid-coverage-{system}" / "lcov.info").read_text(), source_root)
             log = (root / f"docsgrid-quality-evidence-{system}" / "tests.txt").read_text()
-            counts = re.findall(r"\+(\d+): All tests passed!", log)
-            require(bool(counts) and int(counts[-1]) >= MIN_TESTS, f"{system}: missing or reduced test count", errors)
+            require(test_evidence(log, system), f"{system}: missing or reduced test count, or unexpected skipped tests", errors)
             analyzer = (root / f"docsgrid-quality-evidence-{system}" / "analyzer.txt").read_text()
             require(bool(analyzer.strip()) and "No issues found!" in analyzer and not re.search(r"\b(?:error|warning|info)\s+[•-]", analyzer),
                     f"{system}: analyzer findings or missing clean evidence", errors)

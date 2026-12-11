@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from quality_release_evidence import validate
+from quality_release_evidence import MACOS_LINUX_ONLY, test_evidence, validate
 
 class EvidenceTests(unittest.TestCase):
     def fixture(self, root):
@@ -13,7 +13,14 @@ class EvidenceTests(unittest.TestCase):
         write("lib/a.dart", "// source inventory fixture")
         for system in ("Linux", "macOS"):
             write(f"docsgrid-coverage-{system}/lcov.info", "SF:lib/a.dart\nDA:1,1\nend_of_record\n")
-            write(f"docsgrid-quality-evidence-{system}/tests.txt", "00:00 +1928: All tests passed!\n")
+            if system == "Linux":
+                log = "00:00 +1928: All tests passed!\n"
+            else:
+                log = "\n".join(
+                    f"00:00 +0" + (f" ~{i}" if i else "") + f": {name}"
+                    for i, name in enumerate(MACOS_LINUX_ONLY))
+                log += "\n00:01 +1911 ~17: All tests passed!\n"
+            write(f"docsgrid-quality-evidence-{system}/tests.txt", log)
             write(f"docsgrid-quality-evidence-{system}/analyzer.txt", "No issues found!\n")
         sha = "a" * 64
         write("docsgrid-quality-evidence-Linux/apk-audit.json", {"apk_sha256":sha,"apk_bytes":66983747})
@@ -70,3 +77,14 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(result["status"], "failed")
             self.assertTrue(any("reduced test count" in x for x in result["errors"]))
             self.assertTrue(any("analyzer findings" in x for x in result["errors"]))
+
+    def test_platform_skips_are_exact_and_not_counted_as_passes(self):
+        log = "\n".join(
+            f"00:00 +0" + (f" ~{i}" if i else "") + f": {name}"
+            for i, name in enumerate(MACOS_LINUX_ONLY))
+        log += "\n00:01 +1911 ~17: All tests passed!\n"
+        self.assertTrue(test_evidence(log, "macOS"))
+        self.assertFalse(test_evidence(log, "Linux"))
+        self.assertFalse(test_evidence(log.replace(MACOS_LINUX_ONLY[0], "unknown skipped test"), "macOS"))
+        self.assertFalse(test_evidence(log.replace("+1911", "+1910"), "macOS"))
+        self.assertFalse(test_evidence("00:00 +1928: All tests passed!\n", "macOS"))

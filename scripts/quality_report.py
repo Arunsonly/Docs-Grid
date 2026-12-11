@@ -87,7 +87,8 @@ def main():
             line.strip() for line in analyzer.splitlines()
             if re.search(r"\b(?:error|warning|info)\s+[•-]", line)]
         test_log = read_text(folder / "tests.txt")
-        test_count = metric_count(test_log, r"\+(\d+): All tests passed!")
+        test_count = metric_count(test_log, r"\+(\d+)(?:\s+~\d+)?: All tests passed!")
+        metrics[platform + "_skipped_tests"] = metric_count(test_log, r"~(\d+): All tests passed!") or 0 if test_count is not None else None
         if test_count is None:
             test_count = metric_count(test_log, r"(\d+) tests passed\.")
         metrics[platform + "_tests"] = test_count

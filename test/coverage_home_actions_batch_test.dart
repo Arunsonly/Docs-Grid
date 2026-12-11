@@ -36,7 +36,7 @@ void main() {
     // The library's supported widget-test factory keeps SQLite calls in the
     // test isolate; exercise production schema and repositories, not mock SQL.
     databaseFactory = databaseFactoryFfiNoIsolate;
-    root = await Directory.systemTemp.createTemp('docsgrid_coverage_ui_');
+    root = Directory(await (await Directory.systemTemp.createTemp('docsgrid_coverage_ui_')).resolveSymbolicLinks());
     messenger.setMockMethodCallHandler(paths, (call) async {
       if (call.method == 'getApplicationDocumentsDirectory' ||
           call.method == 'getTemporaryDirectory' ||
