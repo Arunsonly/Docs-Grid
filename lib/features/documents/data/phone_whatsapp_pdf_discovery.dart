@@ -5,8 +5,8 @@ import 'package:path/path.dart' as p;
 import '../../../core/storage/grid_storage_boundary.dart';
 import '../../../core/storage/storage_location_service.dart';
 
-/// Supplements MediaStore with read-only discovery of WhatsApp documents
-/// that were downloaded but not registered by the media scanner.
+/// Supplements MediaStore with read-only discovery of PDFs not registered
+/// by the media scanner.
 /// Call only for OS-authorized local volume roots, never for a SAF URI.
 class PhoneWhatsAppPdfDiscovery {
   PhoneWhatsAppPdfDiscovery._();
@@ -38,63 +38,69 @@ class PhoneWhatsAppPdfDiscovery {
       final uri = Uri.tryParse(raw);
       if (uri?.scheme != 'file') continue;
       final root = Directory(uri!.toFilePath());
-      if (!await root.exists()) continue;
-      final canonicalRoot = await root.resolveSymbolicLinks();
+      String canonicalRoot;
+      try {
+        if (!await root.exists()) continue;
+        canonicalRoot = await root.resolveSymbolicLinks();
+      } on FileSystemException {
+        continue;
+      }
       final volume = index == 0 ? 'external_primary' :
           p.basename(canonicalRoot).toLowerCase();
       final volumeState = volumes[volume];
       final label = index == 0 ? 'Internal' :
           (volumeState is Map ? volumeState['label'] as String? : null) ??
               roots[index]['name'] ?? 'External storage $index';
-      for (final relative in documentFolders) {
-        final candidate = Directory(p.join(canonicalRoot, relative));
-        if (boundary.isManagedPath(candidate.path, scanRootUri: raw) ||
-            !await candidate.exists()) {
-          continue;
-        }
-        // Do not follow an alias outside the granted volume or into Grid.
-        final canonical = await candidate.resolveSymbolicLinks();
-        if (canonical != candidate.path || !p.isWithin(canonicalRoot, canonical)) continue;
-        final pending = <Directory>[Directory(canonical)];
-        final visited = <String>{};
-        var scanned = 0;
-        while (pending.isNotEmpty) {
-          final directory = pending.removeLast();
-          if (!visited.add(directory.path)) continue;
+      var scanned = 0;
+      Future<void> walk(Directory directory) async {
+        try {
+          final canonical = await directory.resolveSymbolicLinks();
+          if (canonical != directory.path ||
+              (canonical != canonicalRoot && !p.isWithin(canonicalRoot, canonical)) ||
+              boundary.isManagedPath(canonical, scanRootUri: raw)) return;
           await for (final entity in directory.list(followLinks: false)) {
-            if (++scanned > 50000) {
-              throw StateError('WhatsApp document scan exceeded the safe entry limit.');
+            if (++scanned % 128 == 0) {
+              await Future<void>.delayed(Duration.zero);
             }
             if (boundary.isManagedPath(entity.path, scanRootUri: raw) ||
                 StorageLocationService.isExcludedStorageDirectoryPath(entity.path)) {
               continue;
             }
             if (entity is Directory) {
-              pending.add(entity);
+              await walk(entity);
             } else if (entity is File && p.extension(entity.path).toLowerCase() == '.pdf') {
-              final actual = await entity.resolveSymbolicLinks();
-              if (actual != entity.path || !p.isWithin(canonicalRoot, actual)) continue;
-              final stat = await entity.stat();
-              if (stat.type != FileSystemEntityType.file) continue;
-              final row = <String,Object?>{
-                'name': p.basename(entity.path),
-                'uri': entity.uri.toString(),
-                'folderPath': '$label/${p.relative(directory.path, from: canonicalRoot)}',
-                'volumeName': volume,
-                'isDirectory': false,
-                'sizeBytes': stat.size,
-                'sizeKnown': true,
-                'lastModified': stat.modified.millisecondsSinceEpoch,
-                'whatsappDirect': true,
-              };
-              if (!boundary.isManagedEntry(row, scanRootUri: raw, rootLabel: label) &&
-                  seen.add(_key(row))) {
-                results.add(row);
+              try {
+                final actual = await entity.resolveSymbolicLinks();
+                if (actual != entity.path || !p.isWithin(canonicalRoot, actual)) continue;
+                final stat = await entity.stat();
+                if (stat.type != FileSystemEntityType.file) continue;
+                final relative = p.relative(directory.path, from: canonicalRoot);
+                final row = <String, Object?>{
+                  'name': p.basename(entity.path),
+                  'uri': entity.uri.toString(),
+                  'folderPath': relative == '.' ? label : '$label/$relative',
+                  'volumeName': volume,
+                  'isDirectory': false,
+                  'sizeBytes': stat.size,
+                  'sizeKnown': true,
+                  'lastModified': stat.modified.millisecondsSinceEpoch,
+                  'whatsappDirect': true,
+                };
+                if (!boundary.isManagedEntry(row, scanRootUri: raw, rootLabel: label) &&
+                    seen.add(_key(row))) {
+                  results.add(row);
+                }
+              } on FileSystemException {
+                continue;
               }
             }
           }
+        } on FileSystemException {
+          // Inaccessible directories must not abort discovery of siblings.
+          return;
         }
       }
+      await walk(Directory(canonicalRoot));
     }
     return results;
   }
