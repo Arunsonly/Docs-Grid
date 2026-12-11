@@ -3245,9 +3245,10 @@ Future<int?> _restoreBackupLocked(
   }) async {
     await StorageMigrationGate.waitUntilReady();
     final storage = StorageLocationService.instance;
-    final locations = await storage.portableDataLocations();
+    final locations = await (_snapshotLocations?.call() ??
+        storage.portableDataLocations());
     final snapshot = await _findLatestVerifiedPortableSnapshot(
-        sourceLocations: sourceLocations);
+        sourceLocations: sourceLocations ?? locations);
     if (snapshot == null) {
       throw StateError('No complete, verified portable recovery snapshot was found.');
     }
@@ -3441,6 +3442,18 @@ Future<int?> _restoreBackupLocked(
       }
     }
 
+    // Resolve the document identity map before inspecting existing locators.
+    for (final row in rowsByTable['documents']!) {
+      final oldId = row['id'] as String;
+      final digest = row['sha256'] as String?;
+      final sameFile = digest == null ? const <Map<String, Object?>>[] :
+          existingDocuments.where((v) => v['sha256'] == digest && v['deleted_at'] == null).toList();
+      final idCollision = existingDocuments.any((v) => v['id'] == oldId);
+      documentIdMap[oldId] = sameFile.isNotEmpty
+          ? sameFile.first['id'] as String
+          : (idCollision ? _uuid.v4() : oldId);
+    }
+
     // Some Android/OEM backup flows may restore the app-private SQLite DB on
     // reinstall while leaving its former PDF storage paths unavailable. Track
     // those rows before the import transaction so a stale existing ID is never
@@ -3494,16 +3507,6 @@ Future<int?> _restoreBackupLocked(
       tagIdMap[oldId] = sameName.isNotEmpty
           ? sameName.first['id'] as String
           : (idTaken ? _uuid.v4() : oldId);
-    }
-    for (final row in rowsByTable['documents']!) {
-      final oldId = row['id'] as String;
-      final digest = row['sha256'] as String?;
-      final sameFile = digest == null ? const <Map<String, Object?>>[] :
-          existingDocuments.where((v) => v['sha256'] == digest && v['deleted_at'] == null).toList();
-      final idCollision = existingDocuments.any((v) => v['id'] == oldId);
-      documentIdMap[oldId] = sameFile.isNotEmpty
-          ? sameFile.first['id'] as String
-          : (idCollision ? _uuid.v4() : oldId);
     }
     for (final row in rowsByTable['reminders']!) {
       final oldId = row['id'] as String;
