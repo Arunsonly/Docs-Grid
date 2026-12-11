@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:async';
 import 'package:crypto/crypto.dart';
 import 'package:docs_grid/features/documents/data/phone_star_repository.dart';
+import 'package:docs_grid/features/documents/data/phone_portable_state.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:docs_grid/features/documents/presentation/phone_storage_browser_screen.dart';
@@ -1788,6 +1789,177 @@ void main() {
       await tick(tester);
       await disposeScreen(tester);
     });
+
+    Future<void> startHomePhone(WidgetTester tester, {bool duplicates = false}) async {
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in HomeSections.keys) {
+        await prefs.setBool(HomeSections.prefix + key, duplicates && key == 'duplicates');
+      }
+      await HomeSections.load();
+      await mountPhone(tester, screen(phoneOnly: false));
+      await ready(tester, () => count('queryPhonePdfIndex') > 0 && prefs.getString(cacheKey) != null);
+      await tick(tester);
+    }
+
+    Future<void> phoneRecent(WidgetTester tester) async {
+      final card = find.byKey(const ValueKey('tour-recent'));
+      await ready(tester, () => card.evaluate().length == 1);
+      await bulkTap(tester, find.descendant(of: card, matching: find.text('Phone')));
+      await tick(tester);
+    }
+
+    testWidgets('Home Phone metric opens real indexed browser without starting another full scan', (tester) async {
+      prepareOriginal();
+      rows.add(pdf(two, 'Policy two.pdf'));
+      await startHomePhone(tester);
+      final scans = count('queryPhonePdfIndex');
+      await bulkTap(tester, find.text('Phone PDFs'));
+      await ready(tester, () => find.byType(PhoneStorageBrowserScreen).evaluate().length == 1);
+      expect(pdfUris(tester), unorderedEquals([one, two]));
+      expect(count('queryPhonePdfIndex'), scans);
+      expect(await db.query('documents'), isEmpty);
+      await tester.pageBack();
+      await tick(tester);
+      expect(find.byType(PhoneStorageBrowserScreen), findsNothing);
+      expect(providerFiles[one]!.existsSync(), isTrue);
+      await disposeScreen(tester);
+    });
+
+    for (final result in ['cancel', 'unreadable', 'verified']) {
+      testWidgets('Restored Phone reference requires explicit verified relink: $result', (tester) async {
+        prepareOriginal();
+        final original = providerFiles[one]!;
+        final bytes = original.readAsBytesSync();
+        final record = {'uri': 'content://old-device/policy', 'name': 'Old policy.pdf',
+          'referenceId': 'portable-policy', 'openedAt': stamp};
+        await PhonePortableState.restoreAsPending({
+          'format': PhonePortableState.format, 'version': PhonePortableState.version,
+          'stars': [record], 'recent': [record],
+        });
+        await startHomePhone(tester);
+        await phoneRecent(tester);
+        final pending = find.byKey(const ValueKey('phone-recent-missing://phone-reference/portable-policy'));
+        await ready(tester, () => pending.evaluate().length == 1);
+        await bulkTap(tester, pending);
+        await ready(tester, () => find.text('Re-link Phone PDF').evaluate().length == 1);
+        final dialog = find.byType(AlertDialog);
+        final field = find.descendant(of: dialog, matching: find.byType(TextField));
+        await tester.enterText(field, 'no match');
+        await tick(tester);
+        expect(find.descendant(of: dialog, matching: find.text('Policy one.pdf')), findsNothing);
+        await tester.enterText(field, 'policy one');
+        await tick(tester);
+        if (result == 'cancel') {
+          await bulkTap(tester, find.descendant(of: dialog, matching: find.text('Cancel')));
+        } else {
+          if (result == 'unreadable') providerFiles.remove(one);
+          await bulkTap(tester, find.descendant(of: dialog, matching: find.text('Policy one.pdf')));
+        }
+        await tick(tester, cycles: 30);
+        if (result == 'verified') {
+          expect(await PhonePortableState.pending(), isEmpty);
+          expect((await PhoneStarRepository.list()).single['uri'], one);
+          final prefs = await SharedPreferences.getInstance();
+          final recent = prefs.getStringList(PhoneRecentHistory.storageKey)!;
+          expect(recent.any((r) => (jsonDecode(r) as Map)['uri'] == one), isTrue);
+          expect(pending, findsNothing);
+          expect(count('sha256Pdf'), greaterThan(0));
+        } else {
+          expect((await PhonePortableState.pending()).single['referenceId'], 'portable-policy');
+          expect((await PhoneStarRepository.list()).single['needsRelinking'], isTrue);
+          if (result == 'unreadable') {
+            expect(find.textContaining('Could not reconnect the PDF'), findsOneWidget);
+          }
+        }
+        expect(original.readAsBytesSync(), bytes);
+        expect(count('deletePdf'), 0);
+        expect(await db.query('documents'), isEmpty);
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Home Phone Recent bulk archive removes only verified source and keeps inaccessible one', (tester) async {
+      prepareOriginal();
+      rows.add(pdf(two, 'Policy two.pdf'));
+      final original = providerFiles[one]!;
+      final bytes = original.readAsBytesSync();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(PhoneRecentHistory.storageKey, [
+        jsonEncode({'uri': one, 'name': 'Policy one.pdf', 'openedAt': stamp, 'folderPath': 'Internal/Download'}),
+        jsonEncode({'uri': two, 'name': 'Policy two.pdf', 'openedAt': stamp, 'folderPath': 'Internal/Download'}),
+      ]);
+      await startHomePhone(tester);
+      await phoneRecent(tester);
+      final tile = find.byKey(const ValueKey('phone-recent-content://media/external_primary/file/1'));
+      await ready(tester, () => tile.evaluate().length == 1);
+      await tester.longPress(tile);
+      await tick(tester);
+      await bulkTap(tester, find.text('Select all'));
+      await bulkTap(tester, find.text('Delete'));
+      await bulkTap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move to recycle bin')));
+      await ready(tester, () => !original.existsSync());
+      await tick(tester, cycles: 35);
+      final archive = (await db.query('documents')).single;
+      expect(archive['deleted_at'], isNotNull);
+      expect(File(archive['storage_uri'] as String).readAsBytesSync(), bytes);
+      expect(count('deletePdf'), 1);
+      expect((prefs.getStringList(PhoneRecentHistory.storageKey) ?? []).any((r) => (jsonDecode(r) as Map)['uri'] == one), isFalse);
+      expect((prefs.getStringList(PhoneRecentHistory.storageKey) ?? []).any((r) => (jsonDecode(r) as Map)['uri'] == two), isTrue);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Actual Home duplicate callback re-verifies Grid and Phone copies before recycling Grid', (tester) async {
+      prepareOriginal();
+      final external = providerFiles[one]!;
+      final bytes = external.readAsBytesSync();
+      await insertPdf('duplicate-grid', 'Grid duplicate');
+      final grid = File('${root.path}/duplicate-grid.pdf')..writeAsBytesSync(bytes);
+      await db.update('documents', {'size_bytes': bytes.length}, where: 'id = ?', whereArgs: ['duplicate-grid']);
+      rows = [pdf(one, 'Policy one.pdf')..['sizeBytes'] = bytes.length];
+      const duplicateChannel = MethodChannel('docsgrid/duplicates');
+      var verified = 0;
+      messenger.setMockMethodCallHandler(duplicateChannel, (call) async {
+        final args = call.arguments as Map;
+        final uri = args['uri'] as String;
+        final file = uri == one ? external : uri == grid.path ? grid : null;
+        if (file == null || !file.existsSync()) throw PlatformException(code: 'NOT_FOUND');
+        if (args['hash'] == true) verified++;
+        return {'identity': file.path, 'revision': file.lastModifiedSync().millisecondsSinceEpoch.toString(),
+          'size': file.lengthSync(), if (args['hash'] == true) 'digest': sha256.convert(file.readAsBytesSync()).toString()};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(duplicateChannel, null));
+      await db.execute('DROP TABLE IF EXISTS duplicate_hash_cache_v1');
+      await db.execute('DROP TABLE IF EXISTS duplicate_saved_groups_v1');
+      await db.execute('DROP TABLE IF EXISTS duplicate_scan_state_v1');
+      await startHomePhone(tester, duplicates: true);
+      final card = find.byKey(const ValueKey('home-duplicate-files-card'));
+      await bulkTap(tester, card);
+      final gridTile = find.byKey(ValueKey('duplicate-copy-${grid.path}'));
+      await ready(tester, () => gridTile.evaluate().length == 1);
+      Future<void> menu(Finder row, String label) async {
+        await bulkTap(tester, find.descendant(of: row, matching: find.byType(PopupMenuButton<String>)));
+        await bulkTap(tester, find.text(label));
+      }
+      await menu(gridTile, 'File location');
+      await ready(tester, () => find.text('File Location').evaluate().length == 1);
+      await bulkTap(tester, find.text('Close'));
+      await menu(gridTile, 'Details');
+      await ready(tester, () => find.text('Full PDF name').evaluate().length == 1);
+      await bulkTap(tester, find.text('Close'));
+      await menu(gridTile, 'Move to Recycle Bin');
+      await bulkTap(tester, find.text('Verify and move'));
+      await ready(tester, () => find.text('No verified duplicate groups in this view.').evaluate().isNotEmpty);
+      final saved = (await db.query('documents')).single;
+      expect(saved['id'], 'duplicate-grid');
+      expect(saved['deleted_at'], isNotNull);
+      expect(grid.readAsBytesSync(), bytes);
+      expect(external.readAsBytesSync(), bytes);
+      expect(verified, greaterThanOrEqualTo(6));
+      expect(count('deletePdf'), 0);
+      await tick(tester);
+      await disposeScreen(tester);
+    });
+
   });
 
 }
