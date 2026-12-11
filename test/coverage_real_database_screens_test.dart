@@ -2443,7 +2443,9 @@ void main() {
       await press(tester, find.text('Related invoice.pdf'));
       await waitFor(tester, find.text('No linked PDFs yet'));
       await tester.pageBack();
+      await tester.pumpAndSettle();
       await flush(tester);
+      await tester.pumpAndSettle();
       await press(tester, find.byTooltip('Remove link'));
       await press(tester, find.text('Cancel'));
       expect((await repository.read('profile-a')).links, ['profile-b']);
@@ -2595,6 +2597,8 @@ void main() {
       await open(tester, const SmartCollectionsScreen());
       await press(tester, find.text('New collection'));
       await tester.enterText(find.byType(TextField).at(0), 'All active PDFs');
+      await flush(tester);
+      expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Save collection')).onPressed, isNotNull);
       await press(tester, find.text('Save collection'));
       await press(tester, find.text('Keep editing'));
       expect(await db.query('smart_collections'), isEmpty);
@@ -2626,8 +2630,8 @@ void main() {
       await flush(tester);
       expect((await db.query('documents', where: 'id = ?', whereArgs: ['trash-good'])).single['deleted_at'], isNull);
       expect(file.readAsBytesSync(), bytes);
-      expect(find.text('Missing archive.pdf'), findsOneWidget);
-      expect(find.text('Archived policy.pdf'), findsNothing);
+      expect(find.byKey(const ValueKey('recycle-pdf-trash-missing')), findsOneWidget);
+      expect(find.byKey(const ValueKey('recycle-pdf-trash-good')), findsNothing);
       await disposeScreen(tester);
     });
 
