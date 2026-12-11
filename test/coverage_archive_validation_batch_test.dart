@@ -2120,4 +2120,113 @@ void main() {
     });
   });
 
+
+  group('Final backup recovery safety branches', () {
+    test('Interrupted restore cleans only owned pending copies, leaves completed files and unsafe journals', () async {
+      final operations = Directory('${root.path}/docsgrid/recovery/operations/active')..createSync(recursive: true);
+      final dest = File('${root.path}/12345678-1234-1234-1234-123456789abc_policy.pdf')..writeAsStringSync('verified PDF');
+      final pending = File('${dest.path}.pending')..writeAsStringSync('incomplete');
+      final original = File('${root.path}/original.pdf')..writeAsStringSync('original');
+      final good = File('${operations.path}/good.jsonl');
+      final bad = File('${operations.path}/bad.jsonl');
+      final invalid = File('${operations.path}/invalid.jsonl');
+      final link = File('${operations.path}/unrelated.txt')..writeAsStringSync('keep');
+      Map<String,Object?> record(String destination, String incomplete) => {
+        'format': 'DocsGridRestoreOperation', 'version': 1,
+        'status': 'copying', 'destination': destination, 'pending': incomplete,
+      };
+      good.writeAsStringSync([
+        jsonEncode({...record(dest.path,pending.path), 'status':'completed'}),
+        jsonEncode(record(dest.path,pending.path)),
+      ].join('\n'));
+      bad.writeAsStringSync(jsonEncode(record(original.path, original.path)));
+      invalid.writeAsStringSync('not-json\n{}\n');
+      await service().recoverInterruptedRestore();
+      expect(pending.existsSync(), isFalse);
+      expect(dest.readAsStringSync(), 'verified PDF');
+      expect(original.readAsStringSync(), 'original');
+      expect(good.existsSync(), isFalse);
+      expect(File('${operations.parent.path}/good.jsonl').existsSync(), isTrue);
+      expect(bad.existsSync(), isTrue);
+      expect(invalid.existsSync(), isTrue);
+      expect(link.readAsStringSync(), 'keep');
+      expect(await db.query('documents'), isEmpty);
+    });
+
+    test('No backup candidate produces an explicit recovery failure without mutating the library', () async {
+      final original = await insertPdf('no-archive', 'Policy');
+      final rows = await db.query('documents');
+      await expectLater(service().restoreNewestPortableBackup(sourceLocations: {}),
+        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('No portable DocsGrid backup ZIP'))));
+      expect(await db.query('documents'), rows);
+      expect(await original.exists(), isTrue);
+    });
+
+    test('Legacy full ZIP is preferred over newer database ZIP and cancellation preserves all original files', () async {
+      final full = await verifiedArchive();
+      final before = await db.query('documents');
+      final legacy = Directory('${root.path}/legacy')..createSync();
+      final fullCopy = await full.copy('${legacy.path}/DocsGrid_legacy_full.zip');
+      await full.delete();
+      final databaseZip = await service().createBackup(includePdfs: false);
+      final dbCopy = await databaseZip.copy('${legacy.path}/DocsGrid_legacy_database.zip');
+      await databaseZip.delete();
+      fullCopy.setLastModifiedSync(DateTime(2020));
+      dbCopy.setLastModifiedSync(DateTime(2025));
+      final broken = File('${legacy.path}/DocsGrid_bad.zip')..writeAsStringSync('not a zip');
+      final counts = <int>[];
+      final result = await service().restoreNewestPortableBackup(
+        sourceLocations: {'backupsUri': legacy.uri.toString()},
+        confirm: (count) async { counts.add(count); return false; },
+      );
+      expect(result, isNull);
+      expect(counts, [1]);
+      expect(await db.query('documents'), before);
+      expect(fullCopy.existsSync(), isTrue);
+      expect(dbCopy.existsSync(), isTrue);
+      expect(broken.readAsStringSync(), 'not a zip');
+    });
+
+    test('Every damaged legacy archive fails safely and leaves originals available for manual recovery', () async {
+      final original = await insertPdf('damaged-archive', 'Policy');
+      final before = await db.query('documents');
+      final legacy = Directory('${root.path}/bad_backups')..createSync();
+      final invalid = File('${legacy.path}/DocsGrid_bad.zip')..writeAsStringSync('bad zip');
+      await expectLater(service().restoreNewestPortableBackup(
+        sourceLocations: {'backupsUri': legacy.uri.toString()}),
+        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('No valid portable backup'))));
+      expect(await db.query('documents'), before);
+      expect(original.existsSync(), isTrue);
+      expect(invalid.readAsStringSync(), 'bad zip');
+    });
+
+    test('Selective restore requires a nonempty section selection after valid archive verification', () async {
+      final archive = await verifiedArchive();
+      final before = await db.query('documents');
+      await expectLater(service().restoreBackup(archive, mode: BackupRestoreMode.selective, selection: {}),
+          throwsArgumentError);
+      expect(await db.query('documents'), before);
+      expect(archive.existsSync(), isTrue);
+    });
+
+    for (final sections in [
+      {BackupRestoreSection.reminders, BackupRestoreSection.history, BackupRestoreSection.settings},
+      {BackupRestoreSection.ocrIndexes, BackupRestoreSection.smartCollections},
+      {BackupRestoreSection.folders, BackupRestoreSection.categories, BackupRestoreSection.tags},
+    ]) {
+      test('Verified selective restore preview cancellation leaves live database unchanged: $sections', () async {
+        final archive = await verifiedArchive();
+        final before = await db.query('documents');
+        var previews = 0;
+        final result = await service().restoreBackup(archive,
+          mode: BackupRestoreMode.selective, selection: sections,
+          confirmPlan: (plan) async { previews++; return false; });
+        expect(result, isNull);
+        expect(previews, 1);
+        expect(await db.query('documents'), before);
+        expect(archive.existsSync(), isTrue);
+      });
+    }
+  });
+
 }
