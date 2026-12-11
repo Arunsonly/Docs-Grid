@@ -6,6 +6,7 @@ import 'package:docs_grid/core/database/document_defaults.dart';
 import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
 import 'package:docs_grid/features/documents/presentation/documents_screen.dart';
 import 'package:docs_grid/features/documents/data/phone_recent_history.dart';
+import 'package:docs_grid/features/documents/data/grid_recent_history.dart';
 import 'package:docs_grid/features/documents/presentation/home_customisation_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -166,6 +167,61 @@ void main() {
     messenger.setMockMethodCallHandler(native, handler);
     addTearDown(() => messenger.setMockMethodCallHandler(native, null));
   }
+  // Run the multi-store clear against a fresh widget-test fixture, before
+  // other cases can leave queued native/storage work in the shared harness.
+  testWidgets('Clear Recent removes activity but preserves the actual Grid PDF', (tester) async {
+    // Establish both stores before mounting, using the same preference
+    // fixture mechanism as the other Phone Recent widget tests.
+    SharedPreferences.setMockInitialValues({
+      PhoneRecentHistory.storageKey: [jsonEncode({
+        'uri': 'content://fixture/clear', 'name': 'Clear.pdf', 'openedAt': stamp,
+      })],
+    });
+    await insertPdf('policy', 'Policy');
+    File('${root.path}/policy.pdf').writeAsStringSync('%PDF-1.4 policy');
+    await db.update('documents', {'last_opened_at': stamp});
+    await home(tester);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), isNotEmpty);
+    final recent = find.byKey(const ValueKey('tour-recent'));
+    await tap(tester, find.descendant(of: recent, matching: find.text('Phone')));
+    await waitFor(tester, find.byKey(const ValueKey('phone-recent-content://fixture/clear')));
+    await tap(tester, find.descendant(of: recent, matching: find.text('Grid')));
+    await waitFor(tester, find.byKey(const ValueKey('recent-policy')));
+    await tap(tester, find.byTooltip('Recent options'));
+    final clearItem = find.text('Clear Recent');
+    await waitFor(tester, clearItem);
+    await tester.ensureVisible(clearItem);
+    await tester.tap(clearItem);
+    // Observe each frame instead of jumping past a failure Snackbar. The
+    // clear action crosses the preferences queue and a SQLite transaction.
+    final failure = find.textContaining('Could not clear Recent:');
+    final emptyGrid = find.text('No recent Grid PDFs');
+    for (var i = 0; i < 200; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+      if (failure.evaluate().isNotEmpty) break;
+      if (prefs.getString(GridRecentHistory.clearedAtKey) != null &&
+          emptyGrid.evaluate().length == 1) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    }
+    final errorText = failure.evaluate().map((e) => (e.widget as Text).data).join('; ');
+    expect(failure, findsNothing, reason: errorText);
+    expect(prefs.getString(GridRecentHistory.clearedAtKey), isNotNull,
+        reason: 'Clear did not persist the Grid cutoff; Phone Recent: '
+            '${prefs.getStringList(PhoneRecentHistory.storageKey)}');
+    expect(emptyGrid, findsOneWidget);
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), isNull);
+    final row = (await db.query('documents')).single;
+    expect(row['id'], 'policy');
+    expect(row['last_opened_at'], isNull);
+    expect(row['deleted_at'], isNull);
+    final history = await db.query('history', where: 'document_id = ? AND action = ?',
+        whereArgs: ['policy', 'recent_cleared']);
+    expect(history, hasLength(1));
+    expect(File(row['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
   testWidgets('Recent Grid details opens metadata without changing bytes or identity', (tester) async {
     await gridPolicy(tester);
     final before = await db.query('documents');
@@ -696,39 +752,6 @@ void main() {
     await disposeScreen(tester);
   });
 
-
-  testWidgets('Clear Recent removes activity but preserves the actual Grid PDF', (tester) async {
-    // Establish both stores before mounting, using the same preference
-    // fixture mechanism as the other Phone Recent widget tests.
-    SharedPreferences.setMockInitialValues({
-      PhoneRecentHistory.storageKey: [jsonEncode({
-        'uri': 'content://fixture/clear', 'name': 'Clear.pdf', 'openedAt': stamp,
-      })],
-    });
-    await insertPdf('policy', 'Policy');
-    File('${root.path}/policy.pdf').writeAsStringSync('%PDF-1.4 policy');
-    await db.update('documents', {'last_opened_at': stamp});
-    await home(tester);
-    final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getStringList(PhoneRecentHistory.storageKey), isNotEmpty);
-    final recent = find.byKey(const ValueKey('tour-recent'));
-    await tap(tester, find.descendant(of: recent, matching: find.text('Phone')));
-    await waitFor(tester, find.byKey(const ValueKey('phone-recent-content://fixture/clear')));
-    await tap(tester, find.descendant(of: recent, matching: find.text('Grid')));
-    await waitFor(tester, find.byKey(const ValueKey('recent-policy')));
-    await tap(tester, find.byTooltip('Recent options'));
-    await tap(tester, find.text('Clear Recent'));
-    // Wait for the durable cutoff, not merely a settled menu animation.
-    await settleIO(tester, () => prefs.getString('docsgrid_grid_recent_cleared_at_utc_v1') != null);
-    await waitFor(tester, find.text('No recent Grid PDFs'));
-    expect(prefs.getStringList(PhoneRecentHistory.storageKey), isNull);
-    final row = (await db.query('documents')).single;
-    expect(row['id'], 'policy');
-    expect(row['last_opened_at'], isNull);
-    expect(row['deleted_at'], isNull);
-    expect(File(row['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
-    await disposeScreen(tester);
-  });
 
   testWidgets('Recent menu switches to starred Grid and returns without modifying documents', (tester) async {
     await gridPolicy(tester);
