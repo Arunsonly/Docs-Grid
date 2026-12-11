@@ -2879,7 +2879,7 @@ void main() {
           expect(find.text('2.0 MB'),findsOneWidget);
           expect(find.byKey(const ValueKey('storage-usage-total')),findsOneWidget);
         }
-        final clear=find.widgetWithText(FilledButton,'Clear Cache');
+        final clear=find.widgetWithText(OutlinedButton,'Clear cache');
         await press(tester,clear);
         await press(tester,find.text('Cancel'));
         expect(preview.existsSync(),isTrue);
