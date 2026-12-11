@@ -521,9 +521,9 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     if (query.isEmpty) return source;
     return source.where((entry) {
       final name = (entry['name'] as String).toLowerCase();
-      if (folder != null) return name.contains(query);
-      return name.contains(query) ||
-          _normalizedFolderPath(entry).toLowerCase().contains(query);
+      // Folder-name matches are rendered as folder tiles, not PDF rows.
+      // Bulk selection must never include PDFs hidden from the search results.
+      return name.contains(query);
     }).toList(growable: false);
   }
 
