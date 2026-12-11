@@ -10,16 +10,24 @@ class PhoneReferenceIdentity {
   PhoneReferenceIdentity._();
   static const storageKey = 'docsgrid_phone_reference_ids_v1';
   static const _uuid = Uuid();
-  static Future<void> _tail = Future<void>.value();
+  static Future<void>? _tail;
 
   static Future<T> _serialized<T>(Future<T> Function() task) async {
     final previous = _tail;
     final done = Completer<void>();
-    _tail = done.future;
-    await previous;
+    final current = done.future;
+    _tail = current;
     try {
+      if (previous != null) {
+        await previous;
+      }
       return await task();
     } finally {
+      // Release idle state; any queued successor must still wait for this
+      // operation. Do not retain a finished Future from a previous test zone.
+      if (identical(_tail, current)) {
+        _tail = null;
+      }
       done.complete();
     }
   }

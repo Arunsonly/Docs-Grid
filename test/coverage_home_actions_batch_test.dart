@@ -1118,10 +1118,23 @@ void main() {
           phoneChangesForTesting: notices.stream,
         ));
 
+    Future<void> mountPhone(WidgetTester tester, Widget child) async {
+      tester.view.physicalSize = const Size(800, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      // A provisional row hides the spinner before the native scan has fully
+      // completed. Pump real I/O rather than advancing fake time indefinitely.
+      await tester.pumpWidget(MaterialApp(home: child));
+    }
+
     Future<void> start(WidgetTester tester, {bool active = true}) async {
-      await open(tester, screen(active: active));
-      await ready(tester, () => !browser(tester).isLoading && count('queryPhonePdfIndex') > 0);
+      await mountPhone(tester, screen(active: active));
+      final prefs = await SharedPreferences.getInstance();
+      await ready(tester, () => count('queryPhonePdfIndex') > 0 &&
+          prefs.getString(cacheKey) != null);
       await tick(tester);
+      expect(browser(tester).isLoading, isFalse);
     }
 
     void notify({String uri = one}) => notices.add(StorageChangeNotice(
@@ -1311,7 +1324,7 @@ void main() {
       roots = [{'uri': cloud, 'name': 'Cloud'}];
       tree[cloud] = [{'uri': 'content://fixture/cloud/policy', 'name': 'Granted.pdf',
         'isDirectory': false, 'size': 200}];
-      await open(tester, screen());
+      await mountPhone(tester, screen());
       await ready(tester, () => pdfUris(tester).contains('content://fixture/cloud/policy'));
       await tick(tester);
       expect(count('queryPhonePdfIndex'), 0);
@@ -1326,7 +1339,7 @@ void main() {
         selectedIos = selected ? cloud : null;
         tree[cloud] = [{'uri': 'content://fixture/cloud/policy', 'name': 'Files policy.pdf',
           'isDirectory': false, 'size': 200}];
-        await open(tester, screen(ios: true));
+        await mountPhone(tester, screen(ios: true));
         await ready(tester, () => count('choosePhoneFolder') == 1 && !browser(tester).isLoading);
         await tick(tester);
         expect(browser(tester).rootName, 'Files');
