@@ -51,7 +51,14 @@ import '../../../core/diagnostics/startup_timeline.dart';
 class DocumentsScreen extends StatefulWidget {
   const DocumentsScreen({super.key, this.favoritesOnly = false, this.recentOnly = false,
     this.phoneOnly = false,
-    this.active = true, this.onBackAtRoot});
+    this.active = true, this.onBackAtRoot,
+    @visibleForTesting this.phonePlatformForTesting,
+    @visibleForTesting this.phoneStorageForTesting,
+    @visibleForTesting this.phoneChangesForTesting,
+  });
+  final TargetPlatform? phonePlatformForTesting;
+  final StorageLocationService? phoneStorageForTesting;
+  final Stream<StorageChangeNotice>? phoneChangesForTesting;
   final bool favoritesOnly;
   final bool recentOnly;
   final bool phoneOnly;
@@ -67,6 +74,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     with WidgetsBindingObserver {
   bool get _isStartupHome =>
       !widget.phoneOnly && !widget.favoritesOnly && !widget.recentOnly;
+  // Widget tests can exercise actual native-channel orchestration with an
+  // isolated service. Production still uses the OS and the singleton.
+  bool get _phoneAndroid => widget.phonePlatformForTesting == null
+      ? Platform.isAndroid : widget.phonePlatformForTesting == TargetPlatform.android;
+  bool get _phoneIOS => widget.phonePlatformForTesting == null
+      ? Platform.isIOS : widget.phonePlatformForTesting == TargetPlatform.iOS;
+  StorageLocationService get _phoneStorage =>
+      widget.phoneStorageForTesting ?? StorageLocationService.instance;
   final _repository = DocumentRepository();
   final _homeCache = HomeDashboardCache();
   GridStorageBoundary _gridBoundary = GridStorageBoundary();
@@ -143,7 +158,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       return summary.complete ? _size(summary.knownBytes) : 'Partial';
     }
     if (_phoneScanLoading) return 'Checking…';
-    if (Platform.isAndroid && _phoneHasAllFilesAccess == false) {
+    if (_phoneAndroid && _phoneHasAllFilesAccess == false) {
       return 'Permission needed';
     }
     return 'Unavailable';
@@ -178,7 +193,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     WidgetsBinding.instance.addObserver(this);
     unawaited(_loadPhoneStarred());
     _storageChangesSubscription =
-        StorageLocationService.instance.storageChanges.listen(
+        (widget.phoneChangesForTesting ?? _phoneStorage.storageChanges).listen(
       (notice) => _schedulePhoneStorageRefresh(notice),
       onError: (_) {
         // Provider change events are best-effort; resume reconciliation remains.
@@ -395,12 +410,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<bool> _canReusePhoneFullBaseline() async {
-    if (!Platform.isAndroid || !_phoneScanCompleted || !_phoneMediaStoreReady ||
+    if (!_phoneAndroid || !_phoneScanCompleted || !_phoneMediaStoreReady ||
         _phoneFullVerifiedAt == null || _phoneLastRoots.isEmpty ||
         _phoneLastRoots.any((root) => !(root['uri'] ?? '').startsWith('file://'))) {
       return false;
     }
-    final storage = StorageLocationService.instance;
+    final storage = _phoneStorage;
     try {
       final permitted = await storage.hasAllFilesAccess();
       if (!permitted) {
@@ -472,8 +487,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
     _phonePatchInFlight = true;
     try {
-      final storage = StorageLocationService.instance;
-      if (!Platform.isAndroid || !await storage.hasAllFilesAccess()) {
+      final storage = _phoneStorage;
+      if (!_phoneAndroid || !await storage.hasAllFilesAccess()) {
         await _scanPhoneStorage(openBrowser: false);
         return;
       }
@@ -792,9 +807,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
     // iOS has no Android-style whole-phone scan. Ask for a Files folder
     // explicitly when the user opens Phone from Home for the first time.
-    if (Platform.isIOS && _phoneLastRoots.isEmpty) {
+    if (_phoneIOS && _phoneLastRoots.isEmpty) {
       final picked =
-          await StorageLocationService.instance.choosePhoneFolder();
+          await _phoneStorage.choosePhoneFolder();
       if (picked == null) return;
       await _scanPhoneStorage(openBrowser: true);
       return;
@@ -803,7 +818,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     // not walk the whole storage tree a second time.
     if (_phoneScanCompleted) {
       await _showRecursiveStoragePdfs(
-          Platform.isIOS ? 'Files' : 'Internal Storage', _phoneEntries);
+          _phoneIOS ? 'Files' : 'Internal Storage', _phoneEntries);
       return;
     }
     await _scanPhoneStorage(openBrowser: true);
@@ -818,15 +833,15 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         // SharedPreferences is only the fast app-local copy. A portable
         // FolderIndex cache survives reinstall and is still refreshed live.
         try {
-          final locations = await StorageLocationService.instance
+          final locations = await _phoneStorage
               .portableDataLocationsIfAvailable();
           final folderIndexUri = locations['folderIndexUri'];
           if (folderIndexUri != null) {
-            final fileUri = await StorageLocationService.instance.findChildUri(
+            final fileUri = await _phoneStorage.findChildUri(
               parentUri: folderIndexUri,
               name: 'phone_storage_index.json',
             );
-            raw = await StorageLocationService.instance.readTextFile(fileUri);
+            raw = await _phoneStorage.readTextFile(fileUri);
           }
         } catch (_) {
           // No previous portable index is a normal first-install condition.
@@ -874,11 +889,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       });
       await prefs.setString('docsgrid_phone_storage_index_v1', payload);
       try {
-        final locations = await StorageLocationService.instance
+        final locations = await _phoneStorage
             .portableDataLocationsIfAvailable();
         final folderIndexUri = locations['folderIndexUri'];
         if (folderIndexUri != null) {
-          await StorageLocationService.instance.writeTextFile(
+          await _phoneStorage.writeTextFile(
             parentUri: folderIndexUri,
             name: 'phone_storage_index.json',
             contents: payload,
@@ -981,7 +996,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _scanPhoneStorage({required bool openBrowser}) async {
-    final storage = StorageLocationService.instance;
+    final storage = _phoneStorage;
     if (_phoneScanLoading) {
       _phoneScanPending = true;
       return;
@@ -1001,7 +1016,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
       _gridBoundary = boundary;
       var hasAllFilesAccess = false;
-      if (Platform.isAndroid) {
+      if (_phoneAndroid) {
         try {
           // The OS permission remains the source of truth for Phone access.
           hasAllFilesAccess = await storage.hasAllFilesAccess();
@@ -1015,7 +1030,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           if (mounted) setState(() { _phoneHasAllFilesAccess = null; _phonePdfStorage = null; });
         }
       }
-      if (Platform.isAndroid && !hasAllFilesAccess) {
+      if (_phoneAndroid && !hasAllFilesAccess) {
         final granted = await storage.accessibleStorageRoots();
         if (granted.isEmpty) {
           if (mounted) {
@@ -1033,7 +1048,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
       var roots = await storage.accessibleStorageRoots();
-      if (roots.isEmpty && Platform.isIOS && widget.phoneOnly &&
+      if (roots.isEmpty && _phoneIOS && widget.phoneOnly &&
           widget.active) {
         // Apple Files access is folder-scoped, not a whole-device index.
         // Browsing must not replace the separately selected Grid root.
@@ -1066,7 +1081,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       final seen = <String>{};
       final completedRootScans = <String, List<Map<String, Object?>>>{};
 
-      if (Platform.isAndroid && hasAllFilesAccess) {
+      if (_phoneAndroid && hasAllFilesAccess) {
         try {
           final index = await storage.queryPhonePdfIndex();
           final indexed = boundary.filterEntries(
@@ -1129,7 +1144,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         final firstLevelEntries = <Map<String, Object?>>[];
         for (var index = 0; index < roots.length; index++) {
           final root = roots[index];
-          final label = Platform.isAndroid && index == 0
+          final label = _phoneAndroid && index == 0
               ? 'Internal' : root['name']!;
           try {
             final children = await storage.listDirectory(root['uri']!);
@@ -1172,10 +1187,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         // when MediaStore could not produce a complete index.
         if (mediaStoreComplete && uri.startsWith('file://')) continue;
         if (!mediaStoreComplete && uri.startsWith('file://') &&
-            Platform.isAndroid && hasAllFilesAccess) {
+            _phoneAndroid && hasAllFilesAccess) {
           // Native file-tree recursion is the safe fallback for failed volumes.
         }
-        final label = Platform.isAndroid && index == 0
+        final label = _phoneAndroid && index == 0
             ? 'Internal' : root['name']!;
         try {
           final found = await storage.listStorageTreeRecursively(
@@ -1261,7 +1276,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       });
       if (openBrowser && !widget.phoneOnly) {
         await _showRecursiveStoragePdfs(
-            Platform.isIOS ? 'Files' : 'Internal Storage',
+            _phoneIOS ? 'Files' : 'Internal Storage',
             boundary.filterEntries(entries));
       }
       if(inaccessibleRoots>0 && mounted) _message('$inaccessibleRoots granted location(s) could not be read; they were not marked empty.');
@@ -3311,7 +3326,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   Widget build(BuildContext context) {
     if (widget.phoneOnly) {
       return PhoneStorageBrowserScreen(
-        rootName: Platform.isIOS ? 'Files' : 'Internal Storage',
+        rootName: _phoneIOS ? 'Files' : 'Internal Storage',
         entries: _phoneEntries,
         onOpenPdf: _openExternalStoragePdf,
         onMovePdf: _movePhonePdfToGrid,

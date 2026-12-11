@@ -1,4 +1,7 @@
 import 'dart:io';
+import 'dart:async';
+import 'package:docs_grid/core/storage/storage_location_service.dart';
+import 'package:docs_grid/features/documents/presentation/phone_storage_browser_screen.dart';
 import 'dart:convert';
 import 'support/audit_file_picker.dart';
 
@@ -983,6 +986,357 @@ void main() {
       expect(await db.query('documents'), before);
       await disposeScreen(tester);
     });
+  });
+
+
+
+  group('Phone index end-to-end native-channel orchestration', () {
+    const primary = 'file:///storage/emulated/0';
+    const one = 'content://media/external_primary/file/1';
+    const two = 'content://media/external_primary/file/2';
+    const cloud = 'content://fixture/cloud';
+    const cacheKey = 'docsgrid_phone_storage_index_v1';
+    late StreamController<StorageChangeNotice> notices;
+    late StorageLocationService android;
+    late List<Map<String, Object?>> rows;
+    late List<Map<String, String>> roots;
+    late Map<String, Object?> tokens;
+    late Map<String, Object?> delta;
+    late List<MethodCall> calls;
+    late Map<String, List<Map<String, Object?>>> tree;
+    bool allowed = true;
+    bool complete = true;
+    bool failIndex = false;
+    bool failTokens = false;
+    bool failRoots = false;
+    String? selectedIos;
+
+    Map<String, Object?> pdf(String uri, String name, {String path = 'Internal/Download'}) =>
+        {'uri': uri, 'name': name, 'folderPath': path, 'isDirectory': false,
+          'sizeBytes': 100, 'lastModified': 1700000000000,
+          'volumeName': 'external_primary'};
+
+    Map<String, Object?> volumes(int generation) => {
+      'external_primary': {'version': 'v1', 'generation': generation, 'label': 'Internal'},
+    };
+    int count(String method) => calls.where((c) => c.method == method).length;
+
+    setUp(() {
+      notices = StreamController<StorageChangeNotice>.broadcast();
+      android = StorageLocationService.forTesting(TargetPlatform.android);
+      rows = [pdf(one, 'Policy one.pdf')];
+      roots = [{'uri': primary, 'name': 'Internal'}];
+      tokens = volumes(1);
+      delta = {'complete': true, 'entries': <Object?>[], 'volumes': tokens,
+        'touchedUris': <String>[], 'touchedPaths': <String>[],
+        'mountedVolumes': ['external_primary']};
+      calls = [];
+      tree = {};
+      allowed = true;
+      complete = true;
+      failIndex = false;
+      failTokens = false;
+      failRoots = false;
+      selectedIos = null;
+      SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
+      addTearDown(notices.close);
+      mockNative((call) async {
+        calls.add(call);
+        switch (call.method) {
+          case 'hasAllFilesAccess':
+            return allowed;
+          case 'getPortableDataLocations':
+            return {'rootUri': 'file:///storage/emulated/0/Android/media/com.docsgrid.mobile',
+              'databaseUri': 'content://fixture/database', 'libraryUri': 'content://fixture/library',
+              'recoveryUri': 'content://fixture/recovery', 'documentsUri': 'content://fixture/documents'};
+          case 'getAccessibleScanRoots':
+            if (failRoots) {
+              throw PlatformException(code: 'DENIED');
+            }
+            return roots;
+          case 'getSelectedFolder':
+            return null;
+          case 'choosePhoneFolder':
+            final uri = selectedIos;
+            if (uri == null) {
+              return null;
+            }
+            roots = [{'uri': uri, 'name': 'Files'}];
+            return {'uri': uri, 'name': 'Files'};
+          case 'queryPhonePdfIndex':
+            if (failIndex) {
+              throw PlatformException(code: 'INDEX_FAILED');
+            }
+            return {'entries': rows, 'volumes': tokens, 'complete': complete};
+          case 'queryPhonePdfChanges':
+            return delta;
+          case 'phonePdfVolumeSnapshot':
+            if (failTokens) {
+              throw PlatformException(code: 'TOKEN_FAILED');
+            }
+            return {'complete': true, 'volumes': tokens};
+          case 'listDirectory':
+            final uri = (call.arguments as Map)['uri'];
+            if (!tree.containsKey(uri)) {
+              throw PlatformException(code: 'DENIED');
+            }
+            return tree[uri];
+        }
+        throw MissingPluginException(call.method);
+      });
+    });
+
+    PhoneStorageBrowserScreen browser(WidgetTester tester) =>
+        tester.widget<PhoneStorageBrowserScreen>(find.byType(PhoneStorageBrowserScreen));
+    List<String> pdfUris(WidgetTester tester) => browser(tester).entries
+        .where((x) => x['isDirectory'] != true)
+        .map((x) => x['uri'] as String).toList();
+
+    Future<void> tick(WidgetTester tester, {int cycles = 15}) async {
+      for (var i = 0; i < cycles; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+    }
+
+    Future<void> ready(WidgetTester tester, bool Function() predicate) async {
+      for (var i = 0; i < 100; i++) {
+        if (predicate()) {
+          return;
+        }
+        await tick(tester, cycles: 1);
+      }
+      expect(predicate(), isTrue, reason: 'Phone index did not settle: ${calls.map((c) => c.method).toList()}');
+    }
+
+    Widget screen({bool active = true, bool phoneOnly = true, bool ios = false}) =>
+        Scaffold(body: DocumentsScreen(
+          key: const ValueKey('audit-phone-index'),
+          phoneOnly: phoneOnly, active: active,
+          phonePlatformForTesting: ios ? TargetPlatform.iOS : TargetPlatform.android,
+          phoneStorageForTesting: ios ? StorageLocationService.forTesting(TargetPlatform.iOS) : android,
+          phoneChangesForTesting: notices.stream,
+        ));
+
+    Future<void> start(WidgetTester tester, {bool active = true}) async {
+      await open(tester, screen(active: active));
+      await ready(tester, () => !browser(tester).isLoading && count('queryPhonePdfIndex') > 0);
+      await tick(tester);
+    }
+
+    void notify({String uri = one}) => notices.add(StorageChangeNotice(
+      mediaUris: [uri], requiresFullRefresh: false,
+    ));
+
+    testWidgets('Complete MediaStore index excludes managed Grid and system trash and persists only verified Phone rows', (tester) async {
+      rows.add(pdf(two, 'Policy two.pdf'));
+      rows.add(pdf('content://media/external_primary/file/9', 'Grid private.pdf',
+          path: 'Internal/Android/media/com.docsgrid.mobile/Documents'));
+      rows.add(pdf('content://media/external_primary/file/10', 'Trash.pdf',
+          path: 'Internal/Download/.Trash'));
+      await start(tester);
+      expect(pdfUris(tester), unorderedEquals([one, two]));
+      expect(count('listDirectory'), 0);
+      final prefs = await SharedPreferences.getInstance();
+      final cached = jsonDecode(prefs.getString(cacheKey)!) as Map;
+      expect((cached['entries'] as List).map((x) => (x as Map)['uri']), unorderedEquals([one, two]));
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Precise MediaStore event renames one row without full scan or changing unrelated file', (tester) async {
+      rows.add(pdf(two, 'Unchanged.pdf'));
+      await start(tester);
+      final initial = count('queryPhonePdfIndex');
+      delta = {'complete': true, 'entries': [pdf(one, 'Renewed.pdf')],
+        'volumes': volumes(2), 'touchedUris': [one], 'touchedPaths': <String>[],
+        'mountedVolumes': ['external_primary']};
+      notify();
+      await ready(tester, () => browser(tester).entries.any((x) => x['name'] == 'Renewed.pdf'));
+      expect(count('queryPhonePdfIndex'), initial);
+      expect(count('queryPhonePdfChanges'), 1);
+      expect(pdfUris(tester), unorderedEquals([one, two]));
+      expect(browser(tester).entries.singleWhere((x) => x['uri'] == two)['name'], 'Unchanged.pdf');
+      expect(calls.lastWhere((c) => c.method == 'queryPhonePdfChanges').arguments,
+          {'mediaUris': [one], 'paths': <String>[]});
+      await tick(tester);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Precise deletion event removes only touched MediaStore row', (tester) async {
+      rows.add(pdf(two, 'Keep.pdf'));
+      await start(tester);
+      delta = {'complete': true, 'entries': <Object?>[], 'volumes': volumes(2),
+        'touchedUris': [one], 'touchedPaths': <String>[],
+        'mountedVolumes': ['external_primary']};
+      final initial = count('queryPhonePdfIndex');
+      notify();
+      await ready(tester, () => pdfUris(tester).length == 1 && pdfUris(tester).single == two);
+      expect(count('queryPhonePdfIndex'), initial);
+      expect(count('queryPhonePdfChanges'), 1);
+      expect(await db.query('documents'), isEmpty);
+      await tick(tester);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Unchanged precise event preserves row and avoids full scan', (tester) async {
+      await start(tester);
+      delta = {'complete': true, 'entries': [pdf(one, 'Policy one.pdf')],
+        'volumes': volumes(2), 'touchedUris': [one], 'touchedPaths': <String>[],
+        'mountedVolumes': ['external_primary']};
+      final before = count('queryPhonePdfIndex');
+      notify();
+      await ready(tester, () => count('queryPhonePdfChanges') == 1);
+      await tick(tester);
+      expect(count('queryPhonePdfIndex'), before);
+      expect(pdfUris(tester), [one]);
+      await disposeScreen(tester);
+    });
+
+    for (final incompatible in [false, true]) {
+      testWidgets('Incomplete or incompatible delta falls back to authoritative full scan: $incompatible', (tester) async {
+        await start(tester);
+        rows = [pdf(two, 'Replacement.pdf')];
+        delta = {'complete': incompatible, 'entries': <Object?>[],
+          'volumes': {'external_primary': {'version': 'reset', 'generation': 0, 'label': 'Internal'}},
+          'touchedUris': [one], 'touchedPaths': <String>[], 'mountedVolumes': ['external_primary']};
+        final initial = count('queryPhonePdfIndex');
+        notify();
+        await ready(tester, () => pdfUris(tester).contains(two));
+        expect(count('queryPhonePdfIndex'), initial + 1);
+        expect(pdfUris(tester), [two]);
+        expect(count('queryPhonePdfChanges'), 1);
+        await tick(tester);
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Hidden tab queues changes until it becomes active', (tester) async {
+      await start(tester);
+      await tester.pumpWidget(MaterialApp(home: screen(active: false)));
+      await tick(tester);
+      delta = {'complete': true, 'entries': [pdf(two, 'Added.pdf')],
+        'volumes': volumes(2), 'touchedUris': [two], 'touchedPaths': <String>[],
+        'mountedVolumes': ['external_primary']};
+      notify(uri: two);
+      await tick(tester);
+      expect(count('queryPhonePdfChanges'), 0);
+      await tester.pumpWidget(MaterialApp(home: screen()));
+      await ready(tester, () => pdfUris(tester).contains(two));
+      expect(count('queryPhonePdfChanges'), 1);
+      expect(pdfUris(tester), unorderedEquals([one, two]));
+      await tick(tester);
+      await disposeScreen(tester);
+    });
+
+    for (final changed in [false, true]) {
+      testWidgets('Resume reuses verified volume baseline only when generation is unchanged: $changed', (tester) async {
+        await start(tester);
+        final initial = count('queryPhonePdfIndex');
+        if (changed) {
+          tokens = volumes(2);
+          rows = [pdf(two, 'Changed while away.pdf')];
+        }
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await ready(tester, () => count('phonePdfVolumeSnapshot') > 0);
+        await tick(tester);
+        if (changed) {
+          await ready(tester, () => pdfUris(tester).contains(two));
+          expect(count('queryPhonePdfIndex'), initial + 1);
+          expect(pdfUris(tester), [two]);
+        } else {
+          expect(count('queryPhonePdfIndex'), initial);
+          expect(pdfUris(tester), [one]);
+        }
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Resume token provider failure refreshes safely rather than deleting cached rows', (tester) async {
+      await start(tester);
+      failTokens = true;
+      final initial = count('queryPhonePdfIndex');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await ready(tester, () => count('queryPhonePdfIndex') > initial);
+      await tick(tester);
+      expect(pdfUris(tester), [one]);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Permission revoked with no persisted grants suppresses stale Phone entries', (tester) async {
+      await start(tester);
+      allowed = false;
+      roots = [];
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await ready(tester, () => pdfUris(tester).isEmpty && !browser(tester).isLoading);
+      expect(count('requestAllFilesAccess'), 0);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Failed full refresh retains last available verified index', (tester) async {
+      await start(tester);
+      failRoots = true;
+      notices.add(const StorageChangeNotice());
+      await ready(tester, () => find.textContaining('Could not refresh Phone Storage.').evaluate().isNotEmpty);
+      expect(pdfUris(tester), [one]);
+      await disposeScreen(tester);
+    });
+
+    for (final failed in [false, true]) {
+      testWidgets('Incomplete or failed MediaStore uses granted SAF tree without broad scanning: $failed', (tester) async {
+        roots = [{'uri': cloud, 'name': 'Cloud'}];
+        complete = false;
+        failIndex = failed;
+        tree[cloud] = [
+          {'uri': 'content://fixture/cloud/policy', 'name': 'Cloud policy.pdf', 'isDirectory': false, 'size': 512},
+          {'uri': 'content://fixture/cloud/folder', 'name': 'Nested', 'isDirectory': true},
+        ];
+        tree['content://fixture/cloud/folder'] = [
+          {'uri': 'content://fixture/cloud/folder/invoice', 'name': 'Invoice.pdf', 'isDirectory': false, 'size': 256},
+        ];
+        await start(tester);
+        expect(pdfUris(tester), unorderedEquals(['content://fixture/cloud/policy',
+          'content://fixture/cloud/folder/invoice']));
+        expect(count('listDirectory'), greaterThanOrEqualTo(3));
+        expect(await db.query('documents'), isEmpty);
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Denied Android all-files permission retains explicitly granted SAF location', (tester) async {
+      allowed = false;
+      roots = [{'uri': cloud, 'name': 'Cloud'}];
+      tree[cloud] = [{'uri': 'content://fixture/cloud/policy', 'name': 'Granted.pdf',
+        'isDirectory': false, 'size': 200}];
+      await open(tester, screen());
+      await ready(tester, () => pdfUris(tester).contains('content://fixture/cloud/policy'));
+      await tick(tester);
+      expect(count('queryPhonePdfIndex'), 0);
+      expect(count('requestAllFilesAccess'), 0);
+      expect(pdfUris(tester), ['content://fixture/cloud/policy']);
+      await disposeScreen(tester);
+    });
+
+    for (final selected in [false, true]) {
+      testWidgets('iOS Phone requests only explicit Files folder and respects cancellation: $selected', (tester) async {
+        roots = [];
+        selectedIos = selected ? cloud : null;
+        tree[cloud] = [{'uri': 'content://fixture/cloud/policy', 'name': 'Files policy.pdf',
+          'isDirectory': false, 'size': 200}];
+        await open(tester, screen(ios: true));
+        await ready(tester, () => count('choosePhoneFolder') == 1 && !browser(tester).isLoading);
+        await tick(tester);
+        expect(browser(tester).rootName, 'Files');
+        expect(count('hasAllFilesAccess'), 0);
+        expect(count('queryPhonePdfIndex'), 0);
+        expect(pdfUris(tester), selected ? ['content://fixture/cloud/policy'] : <String>[]);
+        expect(await db.query('documents'), isEmpty);
+        await disposeScreen(tester);
+      });
+    }
   });
 
 }
