@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'dart:convert';
 
 import 'package:archive/archive.dart';
@@ -36,6 +37,12 @@ class _BackupService extends DocumentToolsService {
   final sharedFiles = <String>[];
   bool failScan = false;
   bool failRestore = false;
+  bool failSnapshot = false;
+  bool failPublication = false;
+  bool published = false;
+  int publishCalls = 0;
+  String? scannedFolder;
+  String? scannedDocuments;
   bool failExport = false;
   String? snapshot = 'verified-snapshot';
   bool archivesAvailable = true;
@@ -103,7 +110,7 @@ class _BackupService extends DocumentToolsService {
   }) async {
     snapshotRestores++;
     receivedSource = sourceLocations;
-    if (failRestore) throw StateError('Fixture restore failed');
+    if (failRestore || failSnapshot) throw StateError('Fixture restore failed');
     onProgress?.call(1, 2);
     onProgress?.call(2, 2);
     return {'documentsAdded': 2, 'documentsLinked': 1, 'pdfsMissing': 1,
@@ -141,6 +148,8 @@ class _BackupService extends DocumentToolsService {
     String? additionalFolderUri, String? additionalDocumentsUri,
   }) async {
     scans++;
+    scannedFolder = additionalFolderUri;
+    scannedDocuments = additionalDocumentsUri;
     if (failScan) throw StateError('Fixture scan unavailable');
     onProgress?.call(0, 3);
     onProgress?.call(3, 3);
@@ -195,6 +204,13 @@ class _BackupService extends DocumentToolsService {
   }
 
   @override
+  Future<bool> publishIosRecoveryArchive(File archive) async {
+    publishCalls++;
+    if (failPublication) throw StateError('Fixture external verification failed');
+    return published;
+  }
+
+  @override
   Future<void> shareFile(String path, {String? text}) async {
     sharedFiles.add(path);
   }
@@ -218,6 +234,7 @@ void main() {
 
   Future<void> open(WidgetTester tester, _BackupService service, {
     String? quickAction, Map<String, String>? source,
+    TargetPlatform? platform, StorageLocationService? storage,
   }) async {
     tester.view.physicalSize = const Size(800, 1000);
     tester.view.devicePixelRatio = 1;
@@ -226,6 +243,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: DocumentToolsScreen(
       service: service, forceAndroidBackupForTesting: true,
       quickAction: quickAction, initialRecoverySource: source,
+      platformForTesting: platform, storageForTesting: storage,
     ))));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -800,6 +818,312 @@ void main() {
       expect(file.readAsBytesSync(), bytes);
       expect(service.zipCalls, 0);
     });
+  });
+
+
+
+  group('Recovery platform orchestration with isolated native-channel service', () {
+    const native = MethodChannel('docsgrid/storage');
+    const oldSource = <String, String>{
+      'rootUri': 'content://fixture/old',
+      'databaseUri': 'content://fixture/old/database',
+      'libraryUri': 'content://fixture/old/folders',
+      'documentsUri': 'content://fixture/old/documents',
+      'fullBackupsUri': 'content://fixture/old/archives',
+    };
+    const current = <String, String>{
+      'rootUri': 'file:///fixture/current',
+      'databaseUri': 'file:///fixture/current/database',
+      'recoveryUri': 'file:///fixture/current/recovery',
+      'libraryUri': 'file:///fixture/current/folders',
+      'documentsUri': 'file:///fixture/current/documents',
+    };
+    const external = 'content://fixture/external';
+    late List<MethodCall> calls;
+    late StorageLocationService android;
+    late StorageLocationService ios;
+    bool allowed = false;
+    bool permissionError = false;
+    bool existingSeries = false;
+    bool externalError = false;
+    String? iosFolder;
+    String? pickedExport;
+    String? pickedPdfs;
+
+    int count(String method) => calls.where((c) => c.method == method).length;
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
+      calls = [];
+      allowed = false;
+      permissionError = false;
+      existingSeries = false;
+      externalError = false;
+      iosFolder = null;
+      pickedExport = null;
+      pickedPdfs = null;
+      android = StorageLocationService.forTesting(TargetPlatform.android);
+      ios = StorageLocationService.forTesting(TargetPlatform.iOS);
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(native, (call) async {
+        calls.add(call);
+        switch (call.method) {
+          case 'hasAllFilesAccess':
+            if (permissionError) throw PlatformException(code: 'UNAVAILABLE');
+            return allowed;
+          case 'requestAllFilesAccess':
+            return false;
+          case 'getPortableDataLocations':
+            return current;
+          case 'listDirectory':
+            return existingSeries ? [
+              {'uri': '${oldSource['fullBackupsUri']}/A001', 'name': 'A001', 'isDirectory': true},
+            ] : <Object?>[];
+          case 'chooseBackupExportFolder':
+            return pickedExport == null ? null : {'uri': pickedExport, 'name': 'Export'};
+          case 'choosePdfRecoveryFolder':
+            return pickedPdfs == null ? null : {'uri': pickedPdfs, 'name': 'PDF source'};
+          case 'getIosRecoveryDestination':
+            if (externalError) throw PlatformException(code: 'REVOKED');
+            return iosFolder == null ? null : {'uri': iosFolder, 'name': 'Recovery Files'};
+          case 'chooseIosRecoveryDestination':
+            iosFolder = external;
+            externalError = false;
+            return {'uri': external, 'name': 'Recovery Files'};
+          case 'clearIosRecoveryDestination':
+            iosFolder = null;
+            externalError = false;
+            return true;
+          case 'chooseBackupChainFolder':
+            return null;
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+    });
+
+    Future<void> showAndroid(WidgetTester tester, _BackupService service,
+        {String? quickAction, Map<String, String>? source}) =>
+        open(tester, service, quickAction: quickAction, source: source,
+          platform: TargetPlatform.android, storage: android);
+
+    Future<void> showIos(WidgetTester tester, _BackupService service) =>
+        open(tester, service, platform: TargetPlatform.iOS, storage: ios);
+
+    Future<void> resume(WidgetTester tester) async {
+      for (final state in [AppLifecycleState.inactive, AppLifecycleState.hidden,
+          AppLifecycleState.paused, AppLifecycleState.hidden,
+          AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
+
+    testWidgets('Selected metadata recovery denied permission does not inspect or mutate source', (tester) async {
+      final service = _BackupService();
+      await showAndroid(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+      expect(find.text('Allow storage access to restore'), findsOneWidget);
+      await tap(tester, find.text('Not now'));
+      expect(service.verifies, 0);
+      expect(service.snapshotRestores, 0);
+      expect(service.scans, 0);
+      expect(count('requestAllFilesAccess'), 0);
+    });
+
+    for (final grant in [false, true]) {
+      testWidgets('Selected source stays intact when resuming storage permission: $grant', (tester) async {
+        final service = _BackupService();
+        await showAndroid(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+        await tap(tester, find.text('Open settings'));
+        expect(count('requestAllFilesAccess'), 1);
+        expect(service.verifies, 0);
+        allowed = grant;
+        await resume(tester);
+        if (grant) {
+          expect(find.text('Restore DocsGrid folder data?'), findsOneWidget);
+          expect(service.receivedSource, oldSource);
+          await tap(tester, find.text('Cancel'));
+          expect(service.snapshotRestores, 0);
+        } else {
+          expect(find.textContaining('Storage access was not granted.'), findsOneWidget);
+          expect(service.verifies, 0);
+        }
+        expect(service.scans, 0);
+      });
+    }
+
+    testWidgets('ZIP permission preflight cannot open picker until granted', (tester) async {
+      final service = _BackupService();
+      final picker = AuditFilePicker.install([]);
+      await showAndroid(tester, service, quickAction: 'restore_zip');
+      expect(find.text('ZIP restore needs storage access'), findsOneWidget);
+      await tap(tester, find.text('Not now'));
+      expect(find.text('Restore cancelled. Nothing was changed.'), findsOneWidget);
+      expect(picker.requests, isEmpty);
+      expect(service.zipCalls, 0);
+    });
+
+    testWidgets('ZIP settings action requires a new user restore choice', (tester) async {
+      final service = _BackupService();
+      final picker = AuditFilePicker.install([]);
+      await showAndroid(tester, service, quickAction: 'restore_zip');
+      await tap(tester, find.text('Open settings'));
+      expect(count('requestAllFilesAccess'), 1);
+      allowed = true;
+      await resume(tester);
+      expect(picker.requests, isEmpty);
+      expect(service.zipCalls, 0);
+    });
+
+    testWidgets('Old external A-series candidate is not treated as missing data', (tester) async {
+      final service = _BackupService()..snapshot = null;
+      allowed = true;
+      existingSeries = true;
+      await showAndroid(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+      expect(find.textContaining('An old A-series backup folder was found.'), findsOneWidget);
+      expect(service.verifies, 1);
+      expect(service.archiveRestores, 0);
+      expect(service.scans, 0);
+      expect(service.receivedSource, oldSource);
+    });
+
+    testWidgets('Missing metadata and ZIP permits only selected loose PDF roots', (tester) async {
+      final service = _BackupService()..snapshot = null..archivesAvailable = false;
+      allowed = true;
+      await showAndroid(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+      expect(dialogText('Recovery completed'), findsOneWidget);
+      expect(service.scannedFolder, oldSource['libraryUri']);
+      expect(service.scannedDocuments, oldSource['documentsUri']);
+      expect(service.scans, 1);
+      expect(service.archiveRestores, 0);
+      await tap(tester, find.text('Done'));
+    });
+
+    for (final recover in [false, true]) {
+      testWidgets('Failed snapshot fallback asks before rebuilding loose folders: $recover', (tester) async {
+        final service = _BackupService()..failSnapshot = true..archivesAvailable = false;
+        allowed = true;
+        await showAndroid(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+        await tap(tester, dialogText('Restore'));
+        expect(find.text('Recover folders and PDFs instead?'), findsOneWidget);
+        await tap(tester, find.text(recover ? 'Recover folders and PDFs' : 'Cancel'));
+        expect(service.snapshotRestores, 1);
+        expect(service.scans, recover ? 1 : 0);
+        if (recover) {
+          expect(service.scannedFolder, oldSource['libraryUri']);
+          expect(service.scannedDocuments, oldSource['documentsUri']);
+          expect(dialogText('Recovery completed'), findsOneWidget);
+          await tap(tester, find.text('Done'));
+        }
+      });
+    }
+
+    testWidgets('Failed snapshot tries available ZIP before any loose PDF scan', (tester) async {
+      final service = _BackupService()..failSnapshot = true;
+      allowed = true;
+      await showAndroid(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+      await tap(tester, dialogText('Restore'));
+      expect(find.text('Apply restore'), findsOneWidget);
+      await tap(tester, find.text('Apply restore'));
+      expect(find.text('Restore latest backup?'), findsOneWidget);
+      await tap(tester, dialogText('Restore'));
+      expect(dialogText('Recovery completed'), findsOneWidget);
+      expect(service.archiveRestores, 1);
+      expect(service.scans, 0);
+      expect(service.receivedSource, oldSource);
+      await tap(tester, find.text('Done'));
+    });
+
+    for (final selected in [false, true]) {
+      testWidgets('PDF folder picker scans only selected root and reports failures: $selected', (tester) async {
+        final service = _BackupService();
+        if (selected) {
+          pickedPdfs = external;
+          service.scanResult['failed'] = 1;
+        }
+        await showAndroid(tester, service, quickAction: 'recover_selected_pdfs');
+        expect(count('choosePdfRecoveryFolder'), 1);
+        expect(service.scans, selected ? 1 : 0);
+        if (selected) {
+          expect(service.scannedFolder, external);
+          expect(service.scannedDocuments, isNull);
+          expect(dialogText('Recovery partially completed'), findsOneWidget);
+          await tap(tester, find.text('Done'));
+        }
+      });
+    }
+
+    for (final selected in [false, true]) {
+      testWidgets('Export to a folder preserves original archive after selection or cancellation: $selected', (tester) async {
+        final service = _BackupService();
+        pickedExport = selected ? external : null;
+        await showAndroid(tester, service);
+        await tap(tester, find.text('Export'));
+        await tap(tester, find.text('A001'));
+        await tap(tester, find.text('Continue'));
+        await tap(tester, find.text('Save to folder'));
+        expect(service.exported, selected ? ['A001:$external'] : <String>[]);
+        expect(service.deleted, isEmpty);
+        expect(service.archives, hasLength(2));
+        if (selected) {
+          expect(find.textContaining('The original backup remains unchanged.'), findsOneWidget);
+        }
+      });
+    }
+
+    testWidgets('Apple Files recovery protection explicitly connects and disconnects without deleting ZIPs', (tester) async {
+      final service = _BackupService();
+      await showIos(tester, service);
+      expect(find.textContaining('Not configured.'), findsOneWidget);
+      await tap(tester, find.text('Choose Recovery Folder'));
+      expect(find.textContaining('Destination: Recovery Files'), findsOneWidget);
+      expect(find.textContaining('Not yet copied'), findsOneWidget);
+      expect(service.publishCalls, 0);
+      await tap(tester, find.text('Disconnect'));
+      expect(find.textContaining('Existing external ZIP files were not deleted.'), findsOneWidget);
+      expect(find.textContaining('Not configured.'), findsOneWidget);
+      expect(service.deleted, isEmpty);
+    });
+
+    testWidgets('Apple Files displays verified dates only for the matching granted destination', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'docsgrid_ios_external_full_destination': external,
+        'docsgrid_ios_external_full_verified_at': '2026-01-01T00:00:00Z',
+        'docsgrid_ios_external_database_destination': 'content://different/location',
+        'docsgrid_ios_external_database_verified_at': '2026-01-01T00:00:00Z',
+      });
+      iosFolder = external;
+      final service = _BackupService();
+      await showIos(tester, service);
+      expect(find.textContaining('Verified Full ZIP: 2026-01-01'), findsOneWidget);
+      expect(find.textContaining('Verified Database ZIP: Not yet copied'), findsOneWidget);
+      externalError = true;
+      await resume(tester);
+      expect(find.text('Recovery folder unavailable. Reconnect it in Files.'), findsOneWidget);
+      expect(service.deleted, isEmpty);
+    });
+
+    for (final outcome in ['verified', 'local', 'failed']) {
+      testWidgets('Apple Files full backup accurately reports external publication outcome: $outcome', (tester) async {
+        final service = _BackupService()
+          ..published = outcome == 'verified'
+          ..failPublication = outcome == 'failed';
+        iosFolder = external;
+        await showIos(tester, service);
+        await tap(tester, find.text('Create Backup'));
+        await tap(tester, dialogText('Create Backup'));
+        expect(find.text('Backup Successful'), findsOneWidget);
+        expect(find.textContaining(outcome == 'verified'
+            ? 'An external copy passed checksum verification.'
+            : outcome == 'local' ? 'Local ZIP only.' : 'External copy failed.'), findsOneWidget);
+        expect(service.publishCalls, 1);
+        expect(service.fullCreates, 1);
+        expect(service.deleted, isEmpty);
+        await tap(tester, find.text('Done'));
+      });
+    }
   });
 
 }
