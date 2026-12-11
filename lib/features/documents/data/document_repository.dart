@@ -1191,7 +1191,7 @@ class DocumentRepository {
           : const <String, String>{};
       final destinationUri = targetFolderId == null
           ? locations['documentsUri']
-          : await FolderRepository().ensurePhysicalStorageUri(targetFolderId);
+          : await FolderRepository(database: _database).ensurePhysicalStorageUri(targetFolderId);
       if (Platform.isAndroid && destinationUri == null) {
         throw StateError('Allow storage access or choose a folder before recovering PDFs.');
       }

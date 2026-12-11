@@ -1635,7 +1635,10 @@ void main() {
       entries['$managed/renewals'] = [fileEntry(pdf, 'Renewal.PDF')];
       entries['$managed/empty'] = [];
       final svc = recovery();
-      final result = await svc.recoverLoosePortablePdfs();
+      final errors = <String>[];
+      final result = await svc.recoverLoosePortablePdfs(
+          onFailure: (stage, error) => errors.add('$stage: $error'));
+      expect(errors, isEmpty, reason: 'Nested recovery failure: $errors');
       expect(result['added'], 1);
       expect(result['folders'], 3);
       expect(result['failed'], 0);
