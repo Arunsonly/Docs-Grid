@@ -4,12 +4,10 @@ import argparse
 import json
 import re
 from pathlib import Path
-from quality_coverage import coverage
+from quality_coverage import MIN_TESTS, validate_application_coverage
 
 # Passing CI #2014 baseline: 51.4% coverage, 635 tests/platform,
 # TTID 3376/3839 ms, maximum PSS 105181 KiB, delta 1500 KiB.
-MIN_COVERAGE = 50.0
-MIN_TESTS = 635
 MAX_TTID_P50_MS = 5500
 MAX_TTID_P95_MS = 6500
 MAX_TTFD_P95_MS = 12000
@@ -21,7 +19,7 @@ def require(condition, message, errors):
     if not condition:
         errors.append(message)
 
-def validate(root, commit):
+def validate(root, commit, source_root=Path('lib')):
     errors = []
     def load(relative):
         try:
@@ -45,14 +43,14 @@ def validate(root, commit):
                     f"{name} regression: median={ordered[3]}, p95={ordered[-1]} ms", errors)
     for system in ("Linux", "macOS"):
         try:
-            hit, total = coverage((root / f"docsgrid-coverage-{system}" / "lcov.info").read_text())
-            require(hit * 100 / total >= MIN_COVERAGE, f"{system}: coverage regression", errors)
+            validate_application_coverage(
+                (root / f"docsgrid-coverage-{system}" / "lcov.info").read_text(), source_root)
             log = (root / f"docsgrid-quality-evidence-{system}" / "tests.txt").read_text()
             counts = re.findall(r"\+(\d+): All tests passed!", log)
             require(bool(counts) and int(counts[-1]) >= MIN_TESTS, f"{system}: missing or reduced test count", errors)
             analyzer = (root / f"docsgrid-quality-evidence-{system}" / "analyzer.txt").read_text()
-            require(bool(analyzer.strip()) and not re.search(r"\b(?:error|warning)\s+[•-]", analyzer),
-                    f"{system}: analyzer errors/warnings or missing evidence", errors)
+            require(bool(analyzer.strip()) and "No issues found!" in analyzer and not re.search(r"\b(?:error|warning|info)\s+[•-]", analyzer),
+                    f"{system}: analyzer findings or missing clean evidence", errors)
         except (OSError, ValueError) as exc:
             errors.append(f"{system}: missing/invalid test evidence: {exc}")
     apk = load("docsgrid-quality-evidence-Linux/apk-audit.json")

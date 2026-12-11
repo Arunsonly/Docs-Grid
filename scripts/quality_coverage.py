@@ -4,6 +4,9 @@ import argparse
 import os
 from pathlib import Path
 
+MIN_COVERAGE = 90
+MIN_TESTS = 1928
+
 REQUIRED_TESTS = (
     "test/smart_collection_selection_test.dart",
     "test/smart_collection_editor_contract_test.dart",
@@ -54,7 +57,7 @@ REQUIRED_TESTS = (
     "scripts/test_quality_ios_instruments.py",
 )
 
-def coverage(text):
+def application_records(text):
     # LCOV may contain multiple records per file. Merge by source and line.
     records = {}
     source = None
@@ -73,12 +76,34 @@ def coverage(text):
             if number < 1 or hits < 0:
                 raise ValueError("Invalid line number or hit count")
             if source.startswith("lib/") or "/lib/" in source:
-                key = (source, number)
+                # Normalize absolute and checkout-relative LCOV paths.
+                canonical = source if source.startswith("lib/") else "lib/" + source.rsplit("/lib/", 1)[1]
+                key = (canonical, number)
                 records[key] = max(hits, records.get(key, 0))
+    return records
+
+def coverage(text):
+    records = application_records(text)
     total = len(records)
     hit = sum(value > 0 for value in records.values())
     if not total or not hit:
         raise ValueError("Missing or empty application coverage")
+    return hit, total
+
+def validate_application_coverage(text, source_root=Path("lib")):
+    hit, total = coverage(text)
+    records = application_records(text)
+    expected = {"lib/" + path.relative_to(source_root).as_posix()
+                for path in source_root.rglob("*.dart") if path.is_file()}
+    measured = {path for path, _ in records}
+    if not expected:
+        raise ValueError("Application source inventory is missing")
+    missing = sorted(expected - measured)
+    unexpected = sorted(measured - expected)
+    if missing or unexpected:
+        raise ValueError(f"LCOV source inventory mismatch: missing={missing}, unexpected={unexpected}")
+    if hit * 100 < MIN_COVERAGE * total:
+        raise ValueError(f"Coverage regression: {hit}/{total} ({100 * hit / total:.2f}%) < {MIN_COVERAGE}%")
     return hit, total
 
 def main():
@@ -94,11 +119,9 @@ def main():
     else:
         if not args.lcov:
             parser.error("LCOV file is required")
-        hit, total = coverage(args.lcov.read_text())
+        hit, total = validate_application_coverage(args.lcov.read_text())
         percent = 100 * hit / total
-        if percent < 50.0:
-            raise SystemExit(f"Coverage regression: {percent:.2f}% < 50.0%")
-        report = f"Application line coverage: {hit}/{total} ({percent:.2f}%). Minimum measured Dart line coverage: 50.0%."
+        report = f"Application line coverage: {hit}/{total} ({percent:.2f}%). Minimum measured Dart line coverage: {MIN_COVERAGE}%; complete Dart source inventory verified."
         print(report)
         if os.getenv("GITHUB_STEP_SUMMARY"):
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as out:

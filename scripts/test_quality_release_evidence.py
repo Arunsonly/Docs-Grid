@@ -10,9 +10,10 @@ class EvidenceTests(unittest.TestCase):
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(value) if isinstance(value, dict) else value)
+        write("lib/a.dart", "// source inventory fixture")
         for system in ("Linux", "macOS"):
-            write(f"docsgrid-coverage-{system}/lcov.info", "SF:lib/a.dart\nDA:1,1\nDA:2,0\nend_of_record\n")
-            write(f"docsgrid-quality-evidence-{system}/tests.txt", "00:00 +635: All tests passed!\n")
+            write(f"docsgrid-coverage-{system}/lcov.info", "SF:lib/a.dart\nDA:1,1\nend_of_record\n")
+            write(f"docsgrid-quality-evidence-{system}/tests.txt", "00:00 +1928: All tests passed!\n")
             write(f"docsgrid-quality-evidence-{system}/analyzer.txt", "No issues found!\n")
         sha = "a" * 64
         write("docsgrid-quality-evidence-Linux/apk-audit.json", {"apk_sha256":sha,"apk_bytes":66983747})
@@ -37,15 +38,15 @@ class EvidenceTests(unittest.TestCase):
         with TemporaryDirectory() as d:
             root=Path(d)
             self.fixture(root)
-            self.assertEqual(validate(root,"candidate")["status"],"passed")
+            self.assertEqual(validate(root,"candidate", root / "lib")["status"],"passed")
 
     def test_stale_and_missing_evidence_fails(self):
         with TemporaryDirectory() as d:
             root=Path(d)
             self.fixture(root)
-            self.assertEqual(validate(root,"different")["status"],"failed")
+            self.assertEqual(validate(root,"different", root / "lib")["status"],"failed")
             (root/"startup/full-display.json").unlink()
-            self.assertEqual(validate(root,"candidate")["status"],"failed")
+            self.assertEqual(validate(root,"candidate", root / "lib")["status"],"failed")
 
     def test_regression_and_empty_coverage_fail(self):
         with TemporaryDirectory() as d:
@@ -54,7 +55,18 @@ class EvidenceTests(unittest.TestCase):
             write("startup/cold-launch.json",{"git_commit":"candidate","apk_sha256":"a"*64,
                   "iterations":7,"samples_ms":[9000]*7,"p50_ms":9000,"p95_ms":9000})
             write("docsgrid-coverage-Linux/lcov.info","SF:lib/a.dart\nDA:1,0\nend_of_record\n")
-            result=validate(root,"candidate")
+            result=validate(root,"candidate", root / "lib")
             self.assertEqual(result["status"],"failed")
             self.assertTrue(any("TTID regression" in e for e in result["errors"]))
             self.assertTrue(any("Linux" in e for e in result["errors"]))
+
+    def test_reduced_count_and_analyzer_info_fail(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            write = self.fixture(root)
+            write("docsgrid-quality-evidence-Linux/tests.txt", "00:00 +1927: All tests passed!\n")
+            write("docsgrid-quality-evidence-macOS/analyzer.txt", "info • fixture finding\n")
+            result = validate(root, "candidate", root / "lib")
+            self.assertEqual(result["status"], "failed")
+            self.assertTrue(any("reduced test count" in x for x in result["errors"]))
+            self.assertTrue(any("analyzer findings" in x for x in result["errors"]))
