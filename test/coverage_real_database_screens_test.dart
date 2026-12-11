@@ -2013,25 +2013,35 @@ void main() {
         final bytes=file.readAsBytesSync();
         await chooseInsurance(tester);
         await tap(tester,find.byTooltip('Actions for Reminder policy.pdf'));
-        await tap(tester,find.text('Add reminder'));
+        // The organization screen intentionally remains busy until the modal
+        // action returns. Its indeterminate progress indicator must not be
+        // awaited with pumpAndSettle while the reminder dialog is still open.
+        Future<void> reminderPress(Finder target) async {
+          await waitFor(tester,target);
+          await tester.ensureVisible(target);
+          await tester.tap(target);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds:400));
+        }
+        await reminderPress(find.text('Add reminder'));
         await waitFor(tester,find.text('Add to reminder'));
         final dialog=find.byType(AlertDialog);
         final fields=find.descendant(of:dialog,matching:find.byType(TextFormField));
         expect(fields,findsNWidgets(2));
         if(decision=='date cancelled') {
-          await tap(tester,find.text('Date & time'));
+          await reminderPress(find.text('Date & time'));
           await waitFor(tester,find.byType(DatePickerDialog));
-          await tap(tester,find.descendant(of:find.byType(DatePickerDialog),matching:find.text('Cancel')));
+          await reminderPress(find.descendant(of:find.byType(DatePickerDialog),matching:find.text('Cancel')));
           await waitFor(tester,find.text('Add to reminder'));
         }
         if(decision=='save') {
           await tester.enterText(fields.first,'   ');
-          await tap(tester,find.descendant(of:dialog,matching:find.text('Save')));
+          await reminderPress(find.descendant(of:dialog,matching:find.text('Save')));
           expect(find.text('Add to reminder'),findsOneWidget);
           expect(await db.query('reminders'),isEmpty);
           await tester.enterText(fields.first,'  Verify renewal  ');
           await tester.enterText(fields.last,'  Collect premium  ');
-          await tap(tester,find.descendant(of:dialog,matching:find.text('Save')));
+          await reminderPress(find.descendant(of:dialog,matching:find.text('Save')));
           for(var i=0;i<80 && (await db.query('reminders')).isEmpty;i++) {
             await tester.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:20)));
             await tester.pump(const Duration(milliseconds:50));
@@ -2042,9 +2052,17 @@ void main() {
           expect(row['note'],'Collect premium');
           expect(DateTime.parse(row['remind_at_utc'] as String).isAfter(DateTime.now()),isTrue);
         } else {
-          await tap(tester,find.descendant(of:dialog,matching:find.text('Cancel')));
+          await reminderPress(find.descendant(of:dialog,matching:find.text('Cancel')));
           expect(await db.query('reminders'),isEmpty);
         }
+        // Require the real action to finish, not just the first dialog frame.
+        for(var i=0;i<100 && (dialog.evaluate().isNotEmpty ||
+            find.byType(LinearProgressIndicator).evaluate().isNotEmpty);i++) {
+          await tester.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:20)));
+          await tester.pump(const Duration(milliseconds:50));
+        }
+        expect(dialog,findsNothing);
+        expect(find.byType(LinearProgressIndicator),findsNothing);
         expect((await db.query('documents')).single['id'],'home-reminder-final');
         expect(file.readAsBytesSync(),bytes);
         await disposeScreen(tester);
@@ -3079,8 +3097,15 @@ void main() {
         expect(tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,dark?ThemeMode.light:ThemeMode.dark);
         await disposeScreen(tester);
         await tester.pumpWidget(DocsGridApp(appLockController:lock));
+        // Before SharedPreferences finishes loading, ThemeMode.system already
+        // exposes the same toggle tooltip as light mode. Wait for the actual
+        // restored mode, and still assert the exact persisted value.
+        final restoredMode=dark?ThemeMode.light:ThemeMode.dark;
+        for(var i=0;i<100 && tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode!=restoredMode;i++) {
+          await tick(tester,cycles:1);
+        }
+        expect(tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,restoredMode);
         await until(tester,find.byTooltip(dark?'Switch to dark theme':'Switch to light theme'));
-        expect(tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,dark?ThemeMode.light:ThemeMode.dark);
         await disposeScreen(tester);
       });
     }
