@@ -10,7 +10,9 @@ import 'storage_location_service.dart';
 /// Only application-owned regeneratable files may be cleared. Never walk a
 /// user-selected portable root for deletion, or remove a whole cache/temp tree.
 class StorageInformationScreen extends StatefulWidget {
-  const StorageInformationScreen({super.key});
+  const StorageInformationScreen({super.key, this.locationsForTesting});
+  @visibleForTesting
+  final Future<Map<String, String>> Function()? locationsForTesting;
   @override
   State<StorageInformationScreen> createState() => _StorageInformationScreenState();
 }
@@ -103,9 +105,9 @@ class _StorageInformationScreenState extends State<StorageInformationScreen> {
       try {
         free=await const MethodChannel('docsgrid/storage').invokeMethod<int>('getFreeStorageBytes');
       } catch (_) {}
-      final locations=Platform.isIOS
-          ? await StorageLocationService.iosPrivateArchiveLocations()
-          : await StorageLocationService.instance.portableDataLocationsIfAvailable();
+      final locations=await (widget.locationsForTesting?.call() ?? (Platform.isIOS
+          ? StorageLocationService.iosPrivateArchiveLocations()
+          : StorageLocationService.instance.portableDataLocationsIfAvailable()));
       ({int bytes,int zipFiles})? backups;
       try {
         if (Platform.isIOS) {
@@ -167,10 +169,10 @@ class _StorageInformationScreenState extends State<StorageInformationScreen> {
 
   String _size(Object? value) {
     if(value is! num) return 'Unavailable';
-    if(value>=1073741824) return (value/1073741824).toStringAsFixed(2)+' GB';
-    if(value>=1048576) return (value/1048576).toStringAsFixed(1)+' MB';
-    if(value>=1024) return (value/1024).toStringAsFixed(1)+' KB';
-    return value.toString()+' B';
+    if(value>=1073741824) return '${(value/1073741824).toStringAsFixed(2)} GB';
+    if(value>=1048576) return '${(value/1048576).toStringAsFixed(1)} MB';
+    if(value>=1024) return '${(value/1024).toStringAsFixed(1)} KB';
+    return '$value B';
   }
 
   @override

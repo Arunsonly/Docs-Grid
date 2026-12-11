@@ -58,8 +58,10 @@ class _HomeCustomisationScreenState extends State<HomeCustomisationScreen> {
     setState(() => _busy = true);
     try { await HomeSections.setVisible(key, value); }
     catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not save Home preference.')));
+      }
     } finally { if (mounted) setState(() => _busy = false); }
   }
 

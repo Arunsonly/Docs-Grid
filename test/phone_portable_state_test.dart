@@ -10,6 +10,20 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('batched reference allocation retains existing IDs and rejects empty locators', () async {
+    const existing = 'content://media/external_primary/file/1';
+    final oldId = await PhoneReferenceIdentity.idForUri(existing);
+    final uris = List.generate(20, (i) => 'content://media/external_primary/file/${i + 2}');
+    final batch = await PhoneReferenceIdentity.idsForUris([existing, ...uris, existing]);
+    expect(batch, hasLength(21));
+    expect(batch[existing], oldId);
+    expect(batch.values.toSet(), hasLength(21));
+    expect(await PhoneReferenceIdentity.idsForUris(uris),
+        {for (final uri in uris) uri: batch[uri]});
+    await expectLater(PhoneReferenceIdentity.idsForUris(['']), throwsArgumentError);
+    expect(await PhoneReferenceIdentity.idForUri(existing), oldId);
+  });
+
   test('Star and Recent share a logical UUID independent from location', () async {
     const first = 'content://media/external_primary/file/101';
     const second = 'content://media/external_primary/file/102';

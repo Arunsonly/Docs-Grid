@@ -56,7 +56,7 @@ void main() {
     ))));
     await tester.pumpAndSettle();
     for(final item in [('a','Disable','Disable this'),('b','Mark completed','Complete this'),('c','Delete','Delete this')]) {
-      await tester.tap(find.descendant(of:find.byKey(ValueKey('reminder-inbox-'+item.$1)),
+      await tester.tap(find.descendant(of:find.byKey(ValueKey('reminder-inbox-${item.$1}')),
         matching:find.byType(PopupMenuButton<String>)));
       await tester.pumpAndSettle();
       await tester.tap(find.text(item.$2));

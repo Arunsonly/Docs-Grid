@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
@@ -10,6 +12,8 @@ import 'package:timezone/timezone.dart' as tz;
 /// Device-local notification scheduler. Reminder contents remain on-device.
 class ReminderNotifications {
   ReminderNotifications._();
+  @visibleForTesting
+  ReminderNotifications.forTesting();
   static final ReminderNotifications instance = ReminderNotifications._();
 
   final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
@@ -79,6 +83,52 @@ class ReminderNotifications {
     }
   }
 
+  static const precisePreferenceKey = 'docsgrid_precise_reminders_v1';
+
+  /// Exact timing is optional; only the user can opt in from Reminders.
+  Future<bool> preciseRemindersEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(precisePreferenceKey) != true) return false;
+    final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    return await android?.canScheduleExactNotifications() == true;
+  }
+
+  Future<bool> enablePreciseReminders() async {
+    await initialize();
+    final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    if (android == null) return false;
+    final granted = await android.canScheduleExactNotifications() == true ||
+        await android.requestExactAlarmsPermission() == true;
+    if (!granted) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.setBool(precisePreferenceKey, true);
+  }
+
+  Future<void> disablePreciseReminders() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setBool(precisePreferenceKey, false)) {
+      throw StateError('Could not save reminder timing preference.');
+    }
+  }
+
+  static AndroidScheduleMode scheduleModeFor(bool precise) => precise
+      ? AndroidScheduleMode.exactAllowWhileIdle
+      : AndroidScheduleMode.inexactAllowWhileIdle;
+
+  Future<void> _withScheduleMode(
+      Future<void> Function(AndroidScheduleMode mode) schedule) async {
+    var precise = false;
+    try { precise = await preciseRemindersEnabled(); } catch (_) {}
+    try {
+      await schedule(scheduleModeFor(precise));
+    } on PlatformException catch (_) {
+      // Access can be revoked between checking and scheduling. Fall back
+      // only when the OS no longer permits precise timing.
+      if (!precise || await preciseRemindersEnabled()) rethrow;
+      await schedule(scheduleModeFor(false));
+    }
+  }
+
   Future<bool> requestPermission() async {
     await initialize();
     final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
@@ -128,6 +178,33 @@ class ReminderNotifications {
   int _id(String id) => stableNotificationId(id);
   static int stableSnoozeNotificationId(String id) => stableNotificationId('$id:snooze');
   int _snoozeId(String id) => stableSnoozeNotificationId(id);
+
+  /// Read the OS queue independently of the saved database records.
+  /// A pending request does not prove delivery; a missing future request
+  /// means the user should be warned and offered a reconciliation retry.
+  Future<Set<int>> pendingAlertIds() async {
+    await initialize();
+    return (await _plugin.pendingNotificationRequests())
+        .map((request) => request.id).toSet();
+  }
+
+  static bool missingFutureAlert({
+    required String id,
+    required bool enabled,
+    required String status,
+    required DateTime at,
+    required DateTime now,
+    required Set<int> pendingIds,
+    String? recurrence,
+    DateTime? snoozedUntil,
+  }) {
+    if (!enabled || status == 'completed' || status == 'cancelled') return false;
+    final normalExpected = !(recurrence == null && snoozedUntil != null) &&
+        nextScheduledOccurrence(at: at, now: now, recurrence: recurrence) != null;
+    final snoozeExpected = snoozedUntil?.isAfter(now) == true;
+    return (normalExpected && !pendingIds.contains(stableNotificationId(id))) ||
+        (snoozeExpected && !pendingIds.contains(stableSnoozeNotificationId(id)));
+  }
 
   /// Computes the next wall-clock occurrence without changing the stored
   /// original date. This keeps daily/weekly reminders alive after their first
@@ -216,7 +293,8 @@ class ReminderNotifications {
       }
       try {
         final until = DateTime.tryParse(row['snoozed_until'] as String? ?? '');
-        if (!(row['recurrence_rule'] == null && until != null)) await schedule(
+        if (!(row['recurrence_rule'] == null && until != null)) {
+          await schedule(
           id: row['id'] as String,
           title: row['title'] as String,
           body: row['note'] as String?,
@@ -224,6 +302,7 @@ class ReminderNotifications {
           recurrence: row['recurrence_rule'] as String?,
           documentId: row['document_id'] as String?,
         );
+        }
         final snoozedUntil = row['snoozed_until'] as String?;
         if (snoozedUntil != null) {
           final snoozeAt = DateTime.parse(snoozedUntil).toLocal();
@@ -270,7 +349,7 @@ class ReminderNotifications {
             : recurrence == 'monthly'
                 ? DateTimeComponents.dayOfMonthAndTime
                 : null;
-    await _plugin.zonedSchedule(
+    await _withScheduleMode((mode) => _plugin.zonedSchedule(
       _id(id),
       title,
       body,
@@ -293,12 +372,10 @@ class ReminderNotifications {
           presentSound: true,
         ),
       ),
-      // Document reminders do not need minute-level precision. Inexact scheduling
-      // avoids the restricted exact-alarm special access and its settings prompt.
-      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      androidScheduleMode: mode,
       matchDateTimeComponents: match,
       payload: documentId,
-    );
+    ));
   }
 
   Future<void> scheduleSnooze({
@@ -313,7 +390,7 @@ class ReminderNotifications {
       await _plugin.cancel(_snoozeId(id));
       return;
     }
-    await _plugin.zonedSchedule(
+    await _withScheduleMode((mode) => _plugin.zonedSchedule(
       _snoozeId(id),
       title,
       body,
@@ -334,9 +411,9 @@ class ReminderNotifications {
           presentSound: true,
         ),
       ),
-      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      androidScheduleMode: mode,
       payload: documentId,
-    );
+    ));
   }
 
   Future<void> cancel(String id) async {

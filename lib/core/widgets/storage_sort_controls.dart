@@ -112,7 +112,9 @@ class StorageSortPreference {
       };
       if (field == null ||
           value['ascending'] is! bool ||
-          value['explicit'] is! bool) return null;
+          value['explicit'] is! bool) {
+        return null;
+      }
       return StorageSortSelection(
         field: field,
         ascending: value['ascending'] as bool,

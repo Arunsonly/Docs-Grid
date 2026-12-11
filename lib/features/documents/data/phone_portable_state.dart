@@ -10,16 +10,24 @@ class PhoneReferenceIdentity {
   PhoneReferenceIdentity._();
   static const storageKey = 'docsgrid_phone_reference_ids_v1';
   static const _uuid = Uuid();
-  static Future<void> _tail = Future<void>.value();
+  static Future<void>? _tail;
 
   static Future<T> _serialized<T>(Future<T> Function() task) async {
     final previous = _tail;
     final done = Completer<void>();
-    _tail = done.future;
-    await previous;
+    final current = done.future;
+    _tail = current;
     try {
+      if (previous != null) {
+        await previous;
+      }
       return await task();
     } finally {
+      // Release idle state; any queued successor must still wait for this
+      // operation. Do not retain a finished Future from a previous test zone.
+      if (identical(_tail, current)) {
+        _tail = null;
+      }
       done.complete();
     }
   }
@@ -39,18 +47,31 @@ class PhoneReferenceIdentity {
     }
   }
 
-  static Future<String> idForUri(String uri) => _serialized(() async {
-    if (uri.isEmpty) throw ArgumentError('Phone URI is required');
+  static Future<String> idForUri(String uri) async =>
+      (await idsForUris([uri]))[uri]!;
+
+  /// One serialized read/write for a batch of discovered PDFs, instead of
+  /// repeatedly parsing and persisting the entire identity map.
+  static Future<Map<String, String>> idsForUris(Iterable<String> uris) =>
+      _serialized(() async {
+    final requested = uris.toSet();
+    if (requested.any((uri) => uri.isEmpty)) {
+      throw ArgumentError('Phone URI is required');
+    }
+    if (requested.isEmpty) return <String, String>{};
     final prefs = await SharedPreferences.getInstance();
     final current = _parse(prefs.getString(storageKey));
-    final known = current[uri];
-    if (known != null) return known;
-    final id = _uuid.v4();
-    current[uri] = id;
-    if (!await prefs.setString(storageKey, jsonEncode(current))) {
+    var changed = false;
+    for (final uri in requested) {
+      if (!current.containsKey(uri)) {
+        current[uri] = _uuid.v4();
+        changed = true;
+      }
+    }
+    if (changed && !await prefs.setString(storageKey, jsonEncode(current))) {
       throw StateError('Could not persist Phone reference identity');
     }
-    return id;
+    return {for (final uri in requested) uri: current[uri]!};
   });
 
   /// A manual file selection may bind an imported logical ID only if the
@@ -312,7 +333,9 @@ class PhonePortableState {
       if (!include) return;
       final current = _readRecords(prefs.getStringList(key));
       if (current.any((e) => e['referenceId'] == selectedReferenceId ||
-          e['uri'] == selectedUri)) return;
+          e['uri'] == selectedUri)) {
+        return;
+      }
       current.insert(0, restored);
       if (!await prefs.setStringList(key,
           (key == recentKey ? current.take(20) : current).map(jsonEncode).toList())) {

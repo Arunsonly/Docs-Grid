@@ -7,7 +7,7 @@ import 'package:docs_grid/features/tools/backup_chain.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-List<int> pdfBytes(String id) => utf8.encode('%PDF-1.7\nDocsGrid ' + id);
+List<int> pdfBytes(String id) => utf8.encode('%PDF-1.7\nDocsGrid $id');
 String pdfHash(List<int> bytes) => sha256.convert(bytes).toString();
 
 const tables = <String>[
@@ -33,7 +33,7 @@ Future<File> makeArchive(Directory folder, String series, String name, {
         }).toList()
         : <Map<String, Object?>>[];
     final bytes = utf8.encode(jsonEncode(rows));
-    final entry = table + '.json';
+    final entry = '$table.json';
     archive.addFile(ArchiveFile(entry, bytes.length, bytes));
     metadata.add({
       'entry': entry, 'sizeBytes': bytes.length,
@@ -43,19 +43,19 @@ Future<File> makeArchive(Directory folder, String series, String name, {
   final payloads = <Map<String, Object?>>[];
   for (final id in payloadDocuments) {
     final bytes = pdfBytes(id);
-    final entry = 'pdfs/' + id + '.pdf';
+    final entry = 'pdfs/$id.pdf';
     archive.addFile(ArchiveFile(entry, bytes.length, bytes));
     payloads.add({
       'documentId': id, 'entry': entry,
-      'sha256': pdfHash(bytes), 'originalName': id + '.pdf',
+      'sha256': pdfHash(bytes), 'originalName': '$id.pdf',
     });
   }
   final manifest = <String, Object?>{
     'format': 'DocsGridBackup', 'version': 1,
     'backupType': parent == null ? 'full' : 'incremental',
-    'backupId': series + '-' + name,
+    'backupId': '$series-$name',
     'seriesId': series, 'backupName': name, 'parentName': parent,
-    'parentBackupId': parent == null ? null : series + '-' + parent,
+    'parentBackupId': parent == null ? null : '$series-$parent',
     'metadataFiles': metadata, 'files': payloads,
     'documentFingerprints': [
       for (final id in documents) {
@@ -69,7 +69,7 @@ Future<File> makeArchive(Directory folder, String series, String name, {
   };
   final bytes = utf8.encode(jsonEncode(manifest));
   archive.addFile(ArchiveFile('manifest.json', bytes.length, bytes));
-  final file = File(p.join(folder.path, name + '.zip'));
+  final file = File(p.join(folder.path, '$name.zip'));
   await file.writeAsBytes(ZipEncoder().encode(archive), flush: true);
   return file;
 }

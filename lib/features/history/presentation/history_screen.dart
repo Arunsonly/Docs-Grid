@@ -24,7 +24,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   Future<void> _refresh() async {
     final future = _repository.list();
-    setState(() => _future = future);
+    if (!mounted) return;
+    setState(() { _future = future; });
     await future;
   }
 

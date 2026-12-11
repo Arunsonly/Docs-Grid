@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import '../data/reminder_repository.dart';
@@ -15,6 +16,10 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
   late Future<List<ReminderRecord>> _future;
   bool? _notificationsEnabled;
   bool? _soundEnabled;
+  bool _preciseEnabled = false;
+  bool _changingPrecision = false;
+  Set<int>? _pendingAlertIds;
+  int _notificationCheckGeneration = 0;
 
   @override
   void initState() {
@@ -38,18 +43,86 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
   }
 
   Future<void> _refreshNotificationPermission() async {
+    final generation = ++_notificationCheckGeneration;
     try {
       final enabled = await ReminderNotifications.instance.areNotificationsEnabled();
       final sound = await ReminderNotifications.instance.isReminderSoundEnabled();
-      if (mounted) setState(() { _notificationsEnabled = enabled; _soundEnabled = sound; });
+      var precise = false;
+      if (Platform.isAndroid) {
+        try { precise = await ReminderNotifications.instance.preciseRemindersEnabled(); } catch (_) {}
+      }
+      if (mounted && generation == _notificationCheckGeneration) {
+        setState(() { _notificationsEnabled = enabled; _soundEnabled = sound; _preciseEnabled = precise; });
+      }
     } catch (_) {
-      if (mounted) setState(() => _notificationsEnabled = false);
+      if (mounted && generation == _notificationCheckGeneration) {
+        setState(() => _notificationsEnabled = false);
+      }
+    }
+    Set<int>? pending;
+    try {
+      pending = await ReminderNotifications.instance.pendingAlertIds();
+    } catch (_) {
+      // An inaccessible OS queue is unknown, not proof of a missing alert.
+    }
+    if (mounted && generation == _notificationCheckGeneration) {
+      setState(() => _pendingAlertIds = pending);
+    }
+  }
+
+  bool _missingAlert(ReminderRecord item) {
+    final pending = _pendingAlertIds;
+    if (pending == null || _notificationsEnabled != true) return false;
+    return ReminderNotifications.missingFutureAlert(
+      id: item.id, enabled: item.enabled, status: item.status,
+      at: item.remindAt, now: DateTime.now(), pendingIds: pending,
+      recurrence: item.recurrenceRule, snoozedUntil: item.snoozedUntil,
+    );
+  }
+
+  Future<void> _changePrecision() async {
+    if (_changingPrecision) return;
+    setState(() => _changingPrecision = true);
+    try {
+      if (_preciseEnabled) {
+        await ReminderNotifications.instance.disablePreciseReminders();
+      } else if (!await ReminderNotifications.instance.enablePreciseReminders()) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Precise alarms were not enabled. Standard reminders remain available.')));
+        }
+        return;
+      }
+      await _repository.rescheduleEnabled();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Could not change reminder timing. Your reminders remain saved.')));
+      }
+    } finally {
+      if (mounted) {
+        await _refreshNotificationPermission();
+        if (mounted) setState(() => _changingPrecision = false);
+      }
+    }
+  }
+
+  Future<void> _retryAlerts() async {
+    try {
+      await _repository.rescheduleEnabled();
+      await _refresh();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not retry alerts. Your reminders remain saved.')),
+      );
+      }
     }
   }
 
   Future<void> _refresh() async {
     final next = _repository.list();
-    if (mounted) setState(() => _future = next);
+    if (mounted) setState(() { _future = next; });
     await next;
     await _refreshNotificationPermission();
   }
@@ -153,6 +226,15 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
               icon: const Icon(Icons.notifications_active_outlined),
               label: const Text('Allow notifications'),
             )),
+            if (Platform.isAndroid) ...[
+              Text(_preciseEnabled
+                  ? 'Precise reminder timing enabled. Device restrictions can still affect delivery.'
+                  : 'Standard reminders may arrive late. Precise timing requires optional Android alarm access.'),
+              Align(alignment: Alignment.centerRight, child: TextButton(
+                onPressed: _changingPrecision ? null : _changePrecision,
+                child: Text(_preciseEnabled ? 'Use standard timing' : 'Enable precise reminders'),
+              )),
+            ],
           ]),
         ),
       ),
@@ -196,8 +278,9 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
           final item = items[index]; final date = item.remindAt;
           final label = '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year} · ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
           return Card(elevation: 0, child: ListTile(leading: CircleAvatar(child: Icon(item.status == 'completed' ? Icons.check : Icons.alarm)),
-            title: Text(item.title), subtitle: Text([if (item.note?.isNotEmpty == true) item.note!, if (item.recurrenceRule != null) 'Repeats ${item.recurrenceRule}', label, if (item.status == 'completed') 'Completed', if (item.enabled && date.isBefore(DateTime.now()) && item.status != 'completed') 'Past due'].join('\n')),
+            title: Text(item.title), subtitle: Text([if (item.note?.isNotEmpty == true) item.note!, if (item.recurrenceRule != null) 'Repeats ${item.recurrenceRule}', label, if (item.status == 'completed') 'Completed', if (_missingAlert(item)) 'Alert not scheduled — use Retry alerts', if (item.enabled && date.isBefore(DateTime.now()) && item.status != 'completed') 'Past due'].join('\n')),
             trailing: PopupMenuButton<String>(onSelected: (value) async {
+              if (value == 'retry') { await _retryAlerts(); return; }
               if (value == 'toggle') await _repository.setEnabled(item, !item.enabled);
               if (value == 'complete') await _repository.complete(item.id);
               if (value == 'snooze') await _repository.snooze(item);
@@ -207,6 +290,7 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
               await _refresh();
             }, itemBuilder: (_) => [
               const PopupMenuItem(value: 'edit', child: Text('Edit')),
+              if (_missingAlert(item)) const PopupMenuItem(value: 'retry', child: Text('Retry alerts')),
               PopupMenuItem(value: 'toggle', child: Text(item.enabled ? 'Disable' : 'Enable')),
               if (item.status != 'completed') const PopupMenuItem(value: 'complete', child: Text('Mark completed')),
               if (item.status != 'completed') const PopupMenuItem(value: 'snooze', child: Text('Snooze 1 day')),

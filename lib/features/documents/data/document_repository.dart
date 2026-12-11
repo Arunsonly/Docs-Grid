@@ -206,9 +206,8 @@ PdfImportDestination resolvePdfImportDestination({
 class DocumentRepository {
   DocumentRepository({
     AppDatabase? database,
-    Future<List<Map<String, String>>> Function()? phoneRootsForTesting,
-  }) : _database = database ?? AppDatabase.instance,
-       _phoneRootsForTesting = phoneRootsForTesting;
+    this._phoneRootsForTesting,
+  }) : _database = database ?? AppDatabase.instance;
 
   final AppDatabase _database;
   // Native Android root discovery is unavailable on desktop test runners.
@@ -436,7 +435,7 @@ class DocumentRepository {
         '(d.name COLLATE NOCASE = ? AND d.id > ?))',
     ];
     final args = <Object?>[
-      if (folderId != null) folderId,
+      ?folderId,
       if (afterName != null) ...[afterName, afterName, afterId!],
       pageSize + 1,
     ];
@@ -1192,7 +1191,7 @@ class DocumentRepository {
           : const <String, String>{};
       final destinationUri = targetFolderId == null
           ? locations['documentsUri']
-          : await FolderRepository().ensurePhysicalStorageUri(targetFolderId);
+          : await FolderRepository(database: _database).ensurePhysicalStorageUri(targetFolderId);
       if (Platform.isAndroid && destinationUri == null) {
         throw StateError('Allow storage access or choose a folder before recovering PDFs.');
       }
@@ -2689,15 +2688,35 @@ class DocumentRepository {
       whereArgs: [document.id],
     );
 
-    await lease.phase('deleting-pdf-bytes');
-    // Keep the database record until the physical delete succeeds. The
-    // Recycle Bin remains the recovery point if storage access is unavailable.
-    if (currentStoragePath.startsWith('content://') ||
+    // Another logical record, active or recycled, may own the same bytes.
+    // Match the stored locator just as the verified Move path does. Removing
+    // this recycle entry must not destroy another document's physical PDF.
+    final locatorVariants = <String>{currentStoragePath};
+    // Legacy records may store a bare path while new records store file://.
+    // Both identify the same local bytes; neither may be deleted separately.
+    if (currentStoragePath.startsWith('/') ||
         currentStoragePath.startsWith('file://')) {
-      await StorageLocationService.instance.deletePdf(currentStoragePath);
-    } else {
-      final file = File(currentStoragePath);
-      if (await file.exists()) await file.delete();
+      final localPath = p.normalize(currentStoragePath.startsWith('/')
+          ? currentStoragePath : Uri.parse(currentStoragePath).toFilePath());
+      locatorVariants.add(localPath);
+      locatorVariants.add(Uri.file(localPath).toString());
+    }
+    final placeholders = List.filled(locatorVariants.length, '?').join(',');
+    final otherReferences = await db.query(
+      'documents', columns: ['id'],
+      where: 'id != ? AND storage_uri IN ($placeholders)',
+      whereArgs: [document.id, ...locatorVariants], limit: 1,
+    );
+    if (otherReferences.isEmpty) {
+      await lease.phase('deleting-pdf-bytes');
+      // Keep the record until physical deletion succeeds.
+      if (currentStoragePath.startsWith('content://') ||
+          currentStoragePath.startsWith('file://')) {
+        await StorageLocationService.instance.deletePdf(currentStoragePath);
+      } else {
+        final file = File(currentStoragePath);
+        if (await file.exists()) await file.delete();
+      }
     }
 
     await lease.phase('deleting-pdf-record');

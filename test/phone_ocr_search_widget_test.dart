@@ -35,7 +35,7 @@ void main() {
             'sizeBytes': 50,
           },
         ],
-        onOpenPdf: (_, __) async {},
+        onOpenPdf: (_, _) async {},
       )),
     ));
     await tester.enterText(find.byType(TextField).first, '982731');
@@ -56,7 +56,7 @@ void main() {
         rootName: 'Internal Storage',
         embedded: true,
         entries: const [],
-        onOpenPdf: (_, __) async {},
+        onOpenPdf: (_, _) async {},
       )),
     ));
     expect(find.byKey(const ValueKey('ocr-search-mode-selector')), findsNothing);

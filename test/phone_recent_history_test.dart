@@ -14,6 +14,18 @@ void main() {
         'uri': uri, 'name': name, 'openedAt': '2026-11-17T11:00:00Z',
       });
 
+  test('successful open publishes a durable Recent change to other tabs', () async {
+    const uri = 'content://media/external_primary/file/101';
+    final observed = PhoneRecentHistory.openedChanges.first.then((_) async {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(PhoneRecentHistory.storageKey)!;
+      expect(jsonDecode(saved.first)['uri'], uri);
+      expect(jsonDecode(saved.first)['openedAt'], isNotNull);
+    });
+    await PhoneRecentHistory.recordOpened(uri, 'Policy.pdf');
+    await observed.timeout(const Duration(seconds: 2));
+  });
+
   test('successful phone move removes only matching URI from durable Recent', () async {
     const moved = 'content://media/external_primary/file/1000702003';
     const retained = 'content://media/external_primary/file/44';

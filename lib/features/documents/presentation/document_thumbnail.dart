@@ -24,7 +24,7 @@ String thumbnailCacheFileName({
 }) {
   final identity = _thumbnailIdentity(documentId, storagePath);
   final revision = sha256.convert(utf8.encode(fingerprint)).toString().substring(0, 32);
-  return '${identity}_${sizeBytes}_${revision}.png';
+  return '${identity}_${sizeBytes}_$revision.png';
 }
 
 // Keep SAF, MediaStore, and shared-storage URIs on the verified Android
@@ -356,7 +356,7 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
       if (localPdf != null) {
         final actualSize = await localPdf.length();
         final modified = await localPdf.lastModified();
-        localFingerprint = 'file:${actualSize}:${modified.microsecondsSinceEpoch}';
+        localFingerprint = 'file:$actualSize:${modified.microsecondsSinceEpoch}';
         if (actualSize != request.sizeBytes) trustedSha = null;
       }
       final modifiedAt = request.sourceLastModifiedMillis;
@@ -465,6 +465,11 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
         return reused;
       }
 
+      // pdfx has no Linux renderer. Its support check can report an
+      // asynchronous error outside openFile's Future on that platform.
+      // Retain verified cache hits, otherwise use the normal placeholder.
+      // Android/iOS and other supported rendering paths are unchanged.
+      if (Platform.isLinux) return null;
       document = await pdfx.PdfDocument.openFile(pdfPath);
       if (document.pagesCount < 1) return null;
       page = await document.getPage(1);

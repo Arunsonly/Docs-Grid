@@ -31,9 +31,9 @@ class FolderPreviewItem {
 
   static FolderPreviewItem? fromJson(Object? value) {
     if (value is! Map || value['name'] is! String ||
-        value['isFolder'] is! bool) return null;
+        value['isFolder'] is! bool) { return null; }
     final name = value['name'] as String;
-    if (name.isEmpty || name.length > 512) return null;
+    if (name.isEmpty || name.length > 512) { return null; }
     return FolderPreviewItem(
       name: name,
       isFolder: value['isFolder'] as bool,
@@ -78,18 +78,18 @@ class FolderPreview {
     if (raw is! Map || raw['schema'] != 2 ||
         raw['keyHash'] != _previewKeyHash(expectedKey) ||
         raw['items'] is! List ||
-        raw['savedAt'] is! String) return null;
+        raw['savedAt'] is! String) { return null; }
     final savedAt = DateTime.tryParse(raw['savedAt'] as String);
     if (savedAt == null || savedAt.isAfter(DateTime.now().add(const Duration(minutes: 5))) ||
         DateTime.now().difference(savedAt) > const Duration(days: 30)) {
       return null;
     }
     final values = raw['items'] as List;
-    if (values.length > FolderPreviewCache.maxItemsPerFolder) return null;
+    if (values.length > FolderPreviewCache.maxItemsPerFolder) { return null; }
     final items = <FolderPreviewItem>[];
     for (final value in values) {
       final parsed = FolderPreviewItem.fromJson(value);
-      if (parsed == null) return null;
+      if (parsed == null) { return null; }
       items.add(parsed);
     }
     return FolderPreview(
@@ -164,7 +164,7 @@ class FolderPreviewCache {
   static Future<FolderPreview?> read(String key) async {
     try {
       final file = await _fileFor(key);
-      if (!await file.exists() || await file.length() > maxFileBytes) return null;
+      if (!await file.exists() || await file.length() > maxFileBytes) { return null; }
       final decoded = await compute(_decodePreviewJson, await file.readAsString());
       return FolderPreview.fromJson(decoded, key);
     } catch (_) {
@@ -175,13 +175,13 @@ class FolderPreviewCache {
 
   static Future<void> write(FolderPreview preview) async {
     if (preview.items.length > maxItemsPerFolder ||
-        preview.key.isEmpty) return;
+        preview.key.isEmpty) { return; }
     await _exclusive(() async {
       File? temporary;
       try {
         final file = await _fileFor(preview.key);
         final payload = await compute(_encodePreviewJson, preview.toJson());
-        if (utf8.encode(payload).length > maxFileBytes) return;
+        if (utf8.encode(payload).length > maxFileBytes) { return; }
         temporary = File('${file.path}.${DateTime.now().microsecondsSinceEpoch}.writing');
         await temporary.writeAsString(payload, flush: true);
         await temporary.rename(file.path);
@@ -204,7 +204,7 @@ class FolderPreviewCache {
   /// No real PDF, SAF tree, backup, or SQLite file is accessed.
   static Future<void> invalidateGridFolders(
       Set<String?>? affectedFolderIds) async {
-    if (affectedFolderIds != null && affectedFolderIds.isEmpty) return;
+    if (affectedFolderIds != null && affectedFolderIds.isEmpty) { return; }
     await _exclusive(() async {
       try {
         if (affectedFolderIds != null) {
@@ -218,7 +218,7 @@ class FolderPreviewCache {
         }
         final directory = await _directory();
         await for (final entry in directory.list(followLinks: false)) {
-          if (entry is! File || !entry.path.endsWith('.json')) continue;
+          if (entry is! File || !entry.path.endsWith('.json')) { continue; }
           try {
             // Older/corrupt preview schemas are treated conservatively.
             final decoded = await compute(

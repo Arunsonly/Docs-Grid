@@ -4,7 +4,8 @@ import 'package:flutter/material.dart';
 import '../data/category_repository.dart';
 
 class CategoriesScreen extends StatefulWidget {
-  const CategoriesScreen({super.key, this.tagsOnly = false, this.categoriesOnly = false});
+  const CategoriesScreen({super.key, this.tagsOnly = false, this.categoriesOnly = false, this.repository});
+  final CategoryRepository? repository;
   final bool tagsOnly;
   final bool categoriesOnly;
 
@@ -13,7 +14,7 @@ class CategoriesScreen extends StatefulWidget {
 }
 
 class _CategoriesScreenState extends State<CategoriesScreen> {
-  final _repository = CategoryRepository();
+  late final _repository = widget.repository ?? CategoryRepository();
   List<CategoryRecord> _categories = [];
   List<TagRecord> _tags = [];
   bool _loading = true;
@@ -49,7 +50,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
 
   Future<String?> _nameDialog({String title = 'Add name', String initial = ''}) async {
     final controller = TextEditingController(text: initial);
-    final result = await showDialog<String>(
+    final route = DialogRoute<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(title),
@@ -67,8 +68,13 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
         ],
       ),
     );
-    controller.dispose();
-    return result;
+    try {
+      return await Navigator.of(context).push(route);
+    } finally {
+      // The outgoing dialog can still render during its exit animation.
+      await route.completed;
+      controller.dispose();
+    }
   }
 
   Future<void> _addCategory() async {

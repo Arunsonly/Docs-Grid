@@ -10,7 +10,7 @@ void main() {
     await db.execute('CREATE TABLE documents (id TEXT, name TEXT, size_bytes INTEGER, is_favorite INTEGER, storage_uri TEXT, last_opened_at TEXT, category_id TEXT, deleted_at TEXT)');
     await db.execute('CREATE TABLE document_tags (document_id TEXT, tag_id TEXT)');
     for (final id in ['a','b','c','trash']) {
-      await db.insert('documents', {'id': id, 'name': 'PDF '+id,
+      await db.insert('documents', {'id': id, 'name': 'PDF $id',
         'category_id': id == 'c' ? 'other' : 'insurance',
         'deleted_at': id == 'trash' ? 'deleted' : null});
       await db.insert('document_tags', {'document_id': id, 'tag_id': 'pending'});

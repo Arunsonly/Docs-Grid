@@ -6,9 +6,9 @@ concurrency:
 
 on:
   push:
-    branches: [development, main, feature/complete-ten-features, fix/crop-ocr-performance, feature/docsgrid-document-engine-upgrade, feature/docsgrid-completion-pr19, fix/grid-ui-selection-search-import, feature/document-management-major, quality/complete-gate-preparation]
+    branches: [development, main, feature/complete-ten-features, fix/crop-ocr-performance, feature/docsgrid-document-engine-upgrade, feature/docsgrid-completion-pr19, fix/grid-ui-selection-search-import, feature/document-management-major, quality/complete-gate-preparation, quality/unified-ci-20261211]
   pull_request:
-    branches: [main]
+    branches: [main, development]
   workflow_dispatch:
   schedule:
     - cron: '30 2 * * 0'
@@ -17,7 +17,139 @@ permissions:
   contents: read
 
 jobs:
+  analyzer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Generate platform scaffolding and resolve packages
+        run: |
+          flutter create --no-pub --platforms=android,ios --org com.docsgrid .
+          flutter pub get
+          sudo apt-get install -y libsqlite3-dev
+      - name: Require zero analyzer findings
+        run: flutter analyze --fatal-infos
+  closeout:
+    needs: analyzer
+    name: Individual closeout tests - shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Generate platform scaffolding and resolve packages
+        run: |
+          flutter create --no-pub --platforms=android,ios --org com.docsgrid .
+          flutter pub get
+          sudo apt-get install -y libsqlite3-dev
+      - name: Run each named scenario separately and collect all failures
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p closeout-logs
+          cat > closeout-cases.txt <<'CASES'
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Root-relative folder paths retain exact PDF identity: Internal Storage
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Root-relative folder paths retain exact PDF identity: INTERNAL STORAGE
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Root-relative folder paths retain exact PDF identity: internal storage
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Root-relative folder paths retain exact PDF identity: /Internal Storage//
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Root-level removable volume is not merged with internal storage: 1234-ABCD
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Root-level removable volume is not merged with internal storage: ABCD-1234
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Root-level removable volume is not merged with internal storage: sdcard2
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches New directory timestamp overrides older direct PDF date for sorting
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Identical names and dates have deterministic URI tie-break: reversed input=false
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Identical names and dates have deterministic URI tie-break: reversed input=true
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Phone file size boundary 1048576 renders 1.0 MB
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Phone file size boundary 2621440 renders 2.5 MB
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Phone file size boundary 1073741823 renders 1024.0 MB
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Phone file size boundary 1073741824 renders 1.00 GB
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Folder search limits selected URIs to matching name: Alpha
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Folder search limits selected URIs to matching name: alpha
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Folder search limits selected URIs to matching name: ALPHA
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Root search matches folder name for select-all scope
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches PDF Details opens exact metadata from browser action menu
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches External File Location uses original volume and Close preserves current folder
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Deleting search text restores previous folder rows: Alpha
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Deleting search text restores previous folder rows: Beta
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Deleting search text restores previous folder rows: No results
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Folder menu Open folder reaches same direct PDF list
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Standalone browser system back clears search before leaving folder
+          phone_storage_browser_screen_test.dart|Closeout Phone browser missed UI branches Progressive next page retains loaded PDF count and reveals later rows
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Starred real document action Open
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Starred real document action Details
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Starred real document action Rename cancel
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Starred real document action Share missing
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Starred real document action Selection back
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Starred real document action Toggle selection
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Recent real document action Open
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Recent real document action Details
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Recent real document action Rename cancel
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Recent real document action Share missing
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Recent real document action Selection back
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Closeout Recent real document action Toggle selection
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Root settings route tour-settings-custom returns to Settings without altering library
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Root settings route tour-settings-backup returns to Settings without altering library
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Root settings route tour-settings-storage returns to Settings without altering library
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Root settings route tour-settings-lock returns to Settings without altering library
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home organization long-press management route categories retains PDF
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home organization long-press management route tags retains PDF
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home organization long-press management route collections retains PDF
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Live notification dispatch after root mount exact document exists=false
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Live notification dispatch after root mount exact document exists=true
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Root reminder inbox manage refreshes actual badge and retained library
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Root reminder inbox unlinked refreshes actual badge and retained library
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Root reminder inbox complete refreshes actual badge and retained library
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Root reminder inbox disable refreshes actual badge and retained library
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home real reminder date/time and durable-write result time saved
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home real reminder date/time and durable-write result time cancelled
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home real reminder date/time and durable-write result database denied
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Resume native share ignores invalid payload non-map without phantom import
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Resume native share ignores invalid payload missing path without phantom import
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Resume native share ignores invalid payload missing file without phantom import
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home stored document row formats size boundary 1048576
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home stored document row formats size boundary 536870912
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home stored document row formats size boundary 1073741824
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home move dialog cancel move preserves original folder and bytes
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home move dialog cancel folder creation preserves original folder and bytes
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home tag selection toggles saved link exactly: initially selected=false
+          coverage_real_database_screens_test.dart|Closeout Home and root user-visible actions Home tag selection toggles saved link exactly: initially selected=true
+          CASES
+          mapfile -t cases < closeout-cases.txt
+          if [[ ${#cases[@]} -ne 64 ]]; then exit 1; fi
+          failed=0
+          for ((i=SHARD*8; i<(SHARD+1)*8; i++)); do
+            IFS='|' read -r file name <<< "${cases[i]}"
+            echo "::group::Scenario $((i+1)): $name"
+            if timeout 150s flutter test --no-pub --reporter expanded --plain-name "$name" "test/$file" > "closeout-logs/$i.log" 2>&1 && grep -Eq '\+1: All tests passed!' "closeout-logs/$i.log"; then
+              printf 'PASS | %s\n' "$name" | tee -a closeout-logs/results.txt
+            else
+              printf 'FAIL OR TIMEOUT | %s\n' "$name" | tee -a closeout-logs/results.txt
+              failed=1
+            fi
+            cat "closeout-logs/$i.log"
+            echo '::endgroup::'
+          done
+          exit "$failed"
+      - name: Upload individual test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: closeout-shard-${{ matrix.shard }}
+          path: closeout-logs/
+          if-no-files-found: warn
   android:
+    needs: [closeout]
     name: Android analyze, test and APK
     runs-on: ubuntu-latest
     steps:
@@ -266,7 +398,7 @@ jobs:
           p = Path('android/app/src/main/AndroidManifest.xml')
           s = p.read_text()
           marker = '<application'
-          permissions = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    '
+          permissions = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    '
           # DocsGrid manages PDFs, not image, video or audio libraries.
           # Suppress transitive library declarations at manifest merge time.
           # Keep All Files Access and legacy storage permissions unchanged.
@@ -370,7 +502,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p quality-reports
-          flutter analyze --no-fatal-infos 2>&1 | tee quality-reports/analyzer.txt
+          flutter analyze --fatal-infos 2>&1 | tee quality-reports/analyzer.txt
       - name: Ensure system SQLite for FFI tests
         id: sqlite
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.packages.outcome == 'success' }}
@@ -669,6 +801,7 @@ jobs:
           retention-days: 14
 
   ios:
+    needs: [closeout]
     name: iOS analyze, test and unsigned build
     runs-on: macos-latest
     steps:
@@ -762,7 +895,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p quality-reports
-          flutter analyze --no-fatal-infos 2>&1 | tee quality-reports/analyzer.txt
+          flutter analyze --fatal-infos 2>&1 | tee quality-reports/analyzer.txt
       - name: Widget and unit tests with line coverage
         id: test_suite
         if: ${{ !cancelled() && steps.packages.outcome == 'success' && (runner.os != 'Linux' || steps.sqlite.outcome == 'success') }}
@@ -822,7 +955,7 @@ jobs:
     name: DocsGrid Quality Gate
     outputs:
       candidate_sha256: ${{ steps.candidate_identity.outputs.sha256 }}
-    needs: [android, ios, android_release_startup, android_upgrade]
+    needs: [analyzer, closeout, android, ios, android_release_startup, android_upgrade]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -834,6 +967,8 @@ jobs:
       - name: Enforce all required platform checks
         id: enforce
         env:
+          ANALYZER_RESULT: ${{ needs.analyzer.result }}
+          CLOSEOUT_RESULT: ${{ needs.closeout.result }}
           ANDROID_RESULT: ${{ needs.android.result }}
           IOS_RESULT: ${{ needs.ios.result }}
           STARTUP_RESULT: ${{ needs.android_release_startup.result }}
@@ -845,7 +980,7 @@ jobs:
             echo '## DocsGrid Quality Gate'
             echo '| Required check | Result |'
             echo '| --- | --- |'
-            for pair in "Android:$ANDROID_RESULT" "iOS:$IOS_RESULT" "Android startup:$STARTUP_RESULT" "Android upgrade:$UPGRADE_RESULT"; do
+            for pair in "Static analyzer:$ANALYZER_RESULT" "64 individual tests:$CLOSEOUT_RESULT" "Android:$ANDROID_RESULT" "iOS:$IOS_RESULT" "Android startup:$STARTUP_RESULT" "Android upgrade:$UPGRADE_RESULT"; do
               name="${pair%%:*}"
               result="${pair#*:}"
               echo "| $name | $result |"

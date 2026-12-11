@@ -243,11 +243,11 @@ void main() {
     final operations = Directory('${appSupport.path}/docsgrid/recovery/operations');
     final active = await Directory('${operations.path}/active').create(recursive: true);
     final journal = File('${active.path}/interrupted.jsonl');
-    await journal.writeAsString(jsonEncode({
+    await journal.writeAsString('${jsonEncode({
       'format': 'DocsGridRestoreOperation', 'version': 1,
       'status': 'copying', 'destination': destination.path,
       'pending': pending.path, 'sha256': _pdfHash, 'documentId': 'restore-test',
-    }) + '\n', flush: true);
+    })}\n', flush: true);
     await service.recoverInterruptedRestore();
     expect(await pending.exists(), isFalse);
     expect(await destination.readAsBytes(), _pdfBytes);
@@ -1026,10 +1026,12 @@ void main() {
       final directory = Directory('${root.path}/$name');
       await directory.create();
       await File('${directory.path}/folders.json').writeAsString('[]');
-      if (owned) await File('${directory.path}/operation.json').writeAsString(jsonEncode({
+      if (owned) {
+        await File('${directory.path}/operation.json').writeAsString(jsonEncode({
         'format': 'DocsGridSnapshotOperation', 'version': 1, 'directoryName': name,
         'createdAtUtc': DateTime.now().toUtc().subtract(Duration(hours: hours)).toIso8601String(),
       }));
+      }
       return directory;
     }
     final old = await incomplete('snapshot_interrupted_old', 72);
@@ -1089,6 +1091,9 @@ void main() {
     final documents = await db.query('documents', orderBy: 'id');
     expect(documents, hasLength(2));
     final imported = documents.singleWhere((row) => row['id'] != 'document-1');
+    // Fixed legacy UUIDv5 vector, independently computed using the RFC URL
+    // namespace and DocsGrid/document/restore-test/document-1.
+    expect(imported['id'], 'ea018b0e-63d2-5671-9acf-fb0ef5f06faa');
     final restoredFile = File(imported['storage_uri'] as String);
     expect(await restoredFile.exists(), isTrue);
     expect(
@@ -1209,6 +1214,8 @@ void main() {
     final activeFolders = folders.where((row) => row['deleted_at'] == null).toList();
     expect(activeFolders, hasLength(1));
     expect(activeFolders.single['id'], isNot('folder-1'));
+    // The new namespace API must preserve the exact historical folder ID.
+    expect(activeFolders.single['id'], '81277eb3-5cec-58eb-8852-49182b84c413');
     final documents = await db.query('documents');
     expect(documents.single['folder_id'], activeFolders.single['id']);
   });
@@ -1241,7 +1248,7 @@ void main() {
     final oldManifest = jsonDecode(utf8.decode(
         decoded.findFile('manifest.json')!.content as List<int>))
         as Map<String, dynamic>;
-    final fullFolder = Directory(temp.path + '/Full/A001');
+    final fullFolder = Directory('${temp.path}/Full/A001');
     await fullFolder.create(recursive: true);
     final fingerprints = [
       {
@@ -1282,10 +1289,10 @@ void main() {
       final manifest = <String, Object?>{
         ...oldManifest,
         'backupType': parent == null ? 'full' : 'incremental',
-        'backupId': 'backup-' + name,
+        'backupId': 'backup-$name',
         'seriesId': 'A001', 'backupName': name,
         'parentName': parent,
-        'parentBackupId': parent == null ? null : 'backup-' + parent,
+        'parentBackupId': parent == null ? null : 'backup-$parent',
         'metadataFiles': metadata,
         'files': includePdf ? oldManifest['files'] : <Object>[],
         'documentFingerprints': fingerprints,
@@ -1293,14 +1300,14 @@ void main() {
       };
       final bytes = utf8.encode(jsonEncode(manifest));
       zip.addFile(ArchiveFile('manifest.json', bytes.length, bytes));
-      await File(fullFolder.path + '/' + name + '.zip')
+      await File('${fullFolder.path}/$name.zip')
           .writeAsBytes(ZipEncoder().encode(zip), flush: true);
     }
     await writeSeries('A001', includePdf: true,
         updatedName: false, parent: null);
     await writeSeries('I001', includePdf: false,
         updatedName: true, parent: 'A001');
-    final incremental = File(fullFolder.path + '/I001.zip');
+    final incremental = File('${fullFolder.path}/I001.zip');
     final incArchive = ZipDecoder().decodeBytes(await incremental.readAsBytes());
     expect(incArchive.findFile('pdfs/document-1.pdf'), isNull);
     expect(await service.restoreBackup(incremental,
@@ -1749,6 +1756,192 @@ void main() {
     expect(await repository.listTrash(), hasLength(1));
     expect(await archive.exists(), isTrue);
     expect(await repository.list(), isEmpty);
+  });
+
+
+
+  group('Pending restore groups with real archives and live SQLite state', () {
+    const at = '2026-01-01T00:00:00Z';
+
+    Future<File> metadataArchive() => _makeBackup(temp, withFolder: true,
+      withReminder: true, withCollection: true, configureRows: (rows) {
+        rows['categories']!.add({
+          'id': 'audit-category', 'name': 'Audit custom category',
+          'is_builtin': 0, 'created_at': at,
+        });
+        rows['tags']!.add({
+          'id': 'audit-tag', 'name': 'Audit custom tag', 'created_at': at,
+        });
+        rows['documents']!.single['category_id'] = 'audit-category';
+        rows['document_tags']!.add({'document_id': 'document-1', 'tag_id': 'audit-tag'});
+        rows['history']!.addAll([
+          {'id': 'audit-history-linked', 'document_id': 'document-1',
+            'action': 'imported', 'details_json': '{}', 'created_at': at},
+          {'id': 'audit-history-independent', 'document_id': null,
+            'action': 'backup_created', 'details_json': '{}', 'created_at': at},
+        ]);
+        rows['settings']!.add({
+          'key': 'audit_custom_setting', 'value_json': '"archive value"', 'updated_at': at,
+        });
+        rows['document_text_index']!.add({
+          'document_id': 'document-1', 'extracted_text': 'Verified policy index',
+          'indexed_at': at, 'page_count': 1,
+        });
+      });
+
+    for (final (section, table, column, id) in [
+      (BackupRestoreSection.folders, 'folders', 'id', 'folder-1'),
+      (BackupRestoreSection.categories, 'categories', 'id', 'audit-category'),
+      (BackupRestoreSection.tags, 'tags', 'id', 'audit-tag'),
+      (BackupRestoreSection.settings, 'settings', 'key', 'audit_custom_setting'),
+    ]) {
+      test('Selective $section restores only requested metadata and does not create PDF payloads', () async {
+        final archive = await metadataArchive();
+        final bytes = await archive.readAsBytes();
+        final result = await service.restoreBackup(archive,
+            confirm: (_) async => true, mode: BackupRestoreMode.selective,
+            selection: {section});
+        expect(result, 0);
+        expect(await db.query(table, where: '$column = ?', whereArgs: [id]), hasLength(1));
+        expect(await db.query('documents'), isEmpty);
+        expect(await db.query('document_tags'), isEmpty);
+        expect(await db.query('reminders'), isEmpty);
+        expect(await db.query('document_text_index'), isEmpty);
+        if (table != 'folders') {
+          expect(await db.query('folders'), isEmpty);
+        }
+        if (table != 'categories') {
+          expect(await db.query('categories', where: 'id = ?', whereArgs: ['audit-category']), isEmpty);
+        }
+        if (table != 'tags') {
+          expect(await db.query('tags', where: 'id = ?', whereArgs: ['audit-tag']), isEmpty);
+        }
+        if (table != 'settings') {
+          expect(await db.query('settings', where: 'key = ?', whereArgs: ['audit_custom_setting']), isEmpty);
+        }
+        expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+        expect(await archive.readAsBytes(), bytes);
+      });
+    }
+
+    test('Selective history retains independent events but excludes orphan document references', () async {
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.history}), 0);
+      expect(await db.query('history', where: 'id = ?', whereArgs: ['audit-history-independent']),
+          hasLength(1));
+      expect(await db.query('history', where: 'id = ?', whereArgs: ['audit-history-linked']),
+          isEmpty);
+      expect(await db.query('documents'), isEmpty);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('Selective history retains document link when matching live document is present', () async {
+      final source = await _makeExistingPdf(temp);
+      final bytes = await source.readAsBytes();
+      await _insertExistingDocument(db, pdfFile: source);
+      final before = await db.query('documents');
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.history}), 0);
+      final history = (await db.query('history', where: 'id = ?',
+          whereArgs: ['audit-history-linked'])).single;
+      expect(history['document_id'], 'document-1');
+      expect(await db.query('documents'), before);
+      expect(await source.readAsBytes(), bytes);
+    });
+
+    test('Selective reminders excludes linked entries if corresponding live documents are absent', () async {
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.reminders}), 0);
+      expect(await db.query('reminders'), isEmpty);
+      expect(await db.query('documents'), isEmpty);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('Selective OCR restore brings required document, verified bytes, folder and label relationships', () async {
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.ocrIndexes}), 1);
+      final row = (await db.query('documents')).single;
+      expect(row['id'], 'document-1');
+      expect(row['folder_id'], 'folder-1');
+      expect(row['category_id'], 'audit-category');
+      expect(await File(row['storage_uri'] as String).readAsBytes(), _pdfBytes);
+      expect((await db.query('document_tags')).single['tag_id'], 'audit-tag');
+      final index = (await db.query('document_text_index')).single;
+      expect(index['document_id'], 'document-1');
+      expect(index['extracted_text'], 'Verified policy index');
+      expect(await db.query('reminders'), isEmpty);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('Selective documents restores document labels but excludes unselected OCR and reminder metadata', () async {
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.documents}), 1);
+      final row = (await db.query('documents')).single;
+      expect(row['category_id'], 'audit-category');
+      expect(row['folder_id'], 'folder-1');
+      expect(await File(row['storage_uri'] as String).readAsBytes(), _pdfBytes);
+      expect((await db.query('document_tags')).single['tag_id'], 'audit-tag');
+      expect(await db.query('document_text_index'), isEmpty);
+      expect(await db.query('reminders'), isEmpty);
+      expect(await db.query('smart_collections'), isEmpty);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('Selective settings never overwrite configured live preference', () async {
+      await db.insert('settings', {
+        'key': 'audit_custom_setting', 'value_json': '"live value"', 'updated_at': at,
+      });
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.settings}), 0);
+      final setting = (await db.query('settings', where: 'key = ?',
+          whereArgs: ['audit_custom_setting'])).single;
+      expect(setting['value_json'], '"live value"');
+      expect(await db.query('documents'), isEmpty);
+    });
+
+    test('History ID conflict fails atomically and leaves independent live event unchanged', () async {
+      await db.insert('history', {
+        'id': 'audit-history-independent', 'document_id': null,
+        'action': 'different_live_action', 'details_json': '{}', 'created_at': at,
+      });
+      final before = await db.query('history');
+      final archive = await metadataArchive();
+      final bytes = await archive.readAsBytes();
+      await expectLater(service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.history}),
+          throwsStateError);
+      expect(await db.query('history'), before);
+      expect(await db.query('documents'), isEmpty);
+      expect(await archive.readAsBytes(), bytes);
+    });
+
+    test('Declined restore preview with multiple metadata groups retains current database', () async {
+      final source = await _makeExistingPdf(temp);
+      await _insertExistingDocument(db, pdfFile: source);
+      final before = await db.query('documents');
+      final bytes = await source.readAsBytes();
+      final archive = await metadataArchive();
+      var previews = 0;
+      final result = await service.restoreBackup(archive,
+          confirm: (_) async => true,
+          confirmPlan: (plan) async {
+            previews++;
+            expect(plan['documents'], 1);
+            return false;
+          });
+      expect(result, isNull);
+      expect(previews, 1);
+      expect(await db.query('documents'), before);
+      expect(await source.readAsBytes(), bytes);
+      expect(await db.query('reminders'), isEmpty);
+      expect(await db.query('document_text_index'), isEmpty);
+    });
   });
 
 }

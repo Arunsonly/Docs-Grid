@@ -75,7 +75,8 @@ class AppTour {
   /// Only called during a tour. Bounded discovery permits lazily built
   /// settings tiles to be located; hidden or unavailable features are skipped.
   static Future<Rect?> locate(BuildContext root, String anchor, {bool searchScroll = false}) async {
-    for (var attempt = 0; attempt < 16 && root.mounted; attempt++) {
+    for (var attempt = 0; attempt < 16; attempt++) {
+      if (!root.mounted) return null;
       final target = _find(root, anchor);
       if (target != null && target.mounted) {
         await Scrollable.ensureVisible(target, alignment: 0.42, duration: Duration.zero);
@@ -95,6 +96,7 @@ class AppTour {
       // The Home sections are optional and Phone may contain many entries.
       // Never scan their lists just to manufacture a highlight.
       if (searchScroll) {
+        if (!root.mounted) return null;
         final scroll = _scrollable(root);
         if (scroll != null && scroll.mounted) {
           final pos = scroll.position;
@@ -124,7 +126,7 @@ class AppTour {
       barrierColor: Colors.transparent,
       barrierLabel: 'App tour',
       transitionDuration: Duration.zero,
-      pageBuilder: (context, _, __) => TourSpotlight(
+      pageBuilder: (context, _, _) => TourSpotlight(
         target: target, step: step, first: first, last: last,
         position: position, total: total,
       ),

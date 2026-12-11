@@ -87,7 +87,8 @@ def main():
             line.strip() for line in analyzer.splitlines()
             if re.search(r"\b(?:error|warning|info)\s+[•-]", line)]
         test_log = read_text(folder / "tests.txt")
-        test_count = metric_count(test_log, r"\+(\d+): All tests passed!")
+        test_count = metric_count(test_log, r"\+(\d+)(?:\s+~\d+)?: All tests passed!")
+        metrics[platform + "_skipped_tests"] = metric_count(test_log, r"~(\d+): All tests passed!") or 0 if test_count is not None else None
         if test_count is None:
             test_count = metric_count(test_log, r"(\d+) tests passed\.")
         metrics[platform + "_tests"] = test_count
@@ -132,7 +133,7 @@ def main():
     add("Regression testing", both(suites, "PARTIAL"), "Existing contracts and tested active features")
     add("Android functionality testing", result([(android, suites)], "PARTIAL"), "Host-side plus fresh Grid emulator evidence")
     add("iOS functionality testing", result([(ios, suites)], "PARTIAL"), "macOS host tests, not physical iPhone")
-    add("Code coverage", both("Validate and summarize coverage", "PARTIAL"), "50% minimum measured Dart line coverage; native coverage remains unmeasured")
+    add("Code coverage", both("Validate and summarize coverage", "PARTIAL"), "90% minimum measured Dart line coverage and complete Dart source inventory; native coverage remains unmeasured")
     add("Dead code re-audit", result([(android, "Retired feature source and dependency audit")], "PARTIAL"), "Known retired symbols and import reachability only")
     add("Unused dependency re-audit", result([(android, "Retired feature source and dependency audit")], "PARTIAL"), "Retired ML Kit only; complete dependency utilization not proven")
     add("Memory leakage testing", "PARTIAL" if resources.get("status") == "measured" else "NOT_TESTED", "PSS trend does not prove heap leak absence")

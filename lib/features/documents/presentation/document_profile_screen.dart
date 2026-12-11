@@ -80,8 +80,10 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
       await operation();
       if (mounted) await _load();
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not save document information.')));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -130,14 +132,18 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
       final title = _reminderTitle;
       final existing = await _reminders.findExpiryReminder(widget.document.id, title);
       if (existing != null) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('An expiry reminder already exists. Open Reminders to edit it.')));
+        }
         return;
       }
       await _reminders.create(title: title, remindAt: when,
           documentId: widget.document.id, requestPermission: true);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Expiry reminder saved for 9:00 AM.')));
+      }
     });
   }
 
@@ -214,8 +220,10 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
       await StorageLocationService.instance.openPdf(document.storagePath, gridPdf: true);
       await DocumentRepository().markOpened(document);
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not open PDF.')));
+      }
     }
   }
 
@@ -237,7 +245,7 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
       color: color ?? scheme.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: scheme.outlineVariant.withOpacity(0.65)),
+        side: BorderSide(color: scheme.outlineVariant.withAlpha(166)),
       ),
       clipBehavior: Clip.antiAlias,
       child: Padding(padding: padding ?? const EdgeInsets.all(14), child: child),
@@ -258,7 +266,7 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Container(
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: Colors.white.withOpacity(0.13),
+            decoration: BoxDecoration(color: Colors.white.withAlpha(33),
               borderRadius: BorderRadius.circular(14)),
             child: const Icon(Icons.picture_as_pdf_outlined, color: Color(0xFFD9E8FF), size: 32),
           ),
@@ -275,7 +283,7 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
         const SizedBox(height: 14),
         FilledButton.tonalIcon(
           style: FilledButton.styleFrom(
-            backgroundColor: Colors.white.withOpacity(0.14),
+            backgroundColor: Colors.white.withAlpha(36),
             foregroundColor: Colors.white,
             disabledForegroundColor: Colors.white54,
           ),

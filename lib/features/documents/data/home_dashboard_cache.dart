@@ -33,7 +33,9 @@ class CachedHomeSummary {
       final bytes = value['totalBytes'];
       if (count is! int || count < 0 || count > 100000000 ||
           favorites is! int || favorites < 0 || favorites > count ||
-          bytes is! int || bytes < 0) return null;
+          bytes is! int || bytes < 0) {
+        return null;
+      }
       return CachedHomeSummary(
         documentCount: count,
         favoriteCount: favorites,
@@ -79,7 +81,9 @@ class HomeDashboardCache {
       final names = value['names'];
       if (names is! List || names.length > maxRecentNames) return const [];
       if (names.any((name) =>
-          name is! String || name.isEmpty || name.length > 160)) return const [];
+          name is! String || name.isEmpty || name.length > 160)) {
+        return const [];
+      }
       return List<String>.unmodifiable(names.cast<String>());
     } catch (_) {
       return const [];

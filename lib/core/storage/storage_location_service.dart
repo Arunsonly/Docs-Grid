@@ -50,8 +50,19 @@ enum GridPdfReferenceKind {
 }
 
 class StorageLocationService {
-  StorageLocationService._();
+  StorageLocationService._([this._testPlatform]);
   static final StorageLocationService instance = StorageLocationService._();
+
+  // A separate instance for host-side native-channel contract tests.
+  // The production singleton always reads dart:io's actual operating system.
+  @visibleForTesting
+  StorageLocationService.forTesting(TargetPlatform platform) : this._(platform);
+
+  final TargetPlatform? _testPlatform;
+  bool get _isAndroid => _testPlatform == null
+      ? Platform.isAndroid : _testPlatform == TargetPlatform.android;
+  bool get _isIOS => _testPlatform == null
+      ? Platform.isIOS : _testPlatform == TargetPlatform.iOS;
   static const MethodChannel _channel = MethodChannel('docsgrid/storage');
   static const EventChannel _changesChannel = EventChannel('docsgrid/storage_changes');
 
@@ -154,7 +165,7 @@ class StorageLocationService {
       }, retryFailed: retryFailed);
 
   Future<void> _inspectBeforePortableSetup() async {
-    if (!Platform.isAndroid || _firstLaunchStorageResolved) return;
+    if (!_isAndroid || _firstLaunchStorageResolved) return;
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool('docsgrid_restore_prompt_shown') == true) {
       _firstLaunchStorageResolved = true;
@@ -172,7 +183,7 @@ class StorageLocationService {
   }
 
   Future<Map<String, String>> portableDataLocations() async {
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!_isAndroid && !_isIOS) {
       throw UnsupportedError('Portable folder storage is not supported on this platform.');
     }
     await _inspectBeforePortableSetup();
@@ -218,7 +229,7 @@ class StorageLocationService {
   /// Inspect only the known managed roots, without initializing any of them.
   /// Manual recovery retains its existing nullable, best-effort contract.
   Future<Map<String, String>?> discoverOldDocsGridStorage() async {
-    if (!Platform.isAndroid || !await hasAllFilesAccess()) return null;
+    if (!_isAndroid || !await hasAllFilesAccess()) return null;
     return _discoverOldDocsGridStorage(strict: false);
   }
 
@@ -263,7 +274,7 @@ class StorageLocationService {
 
   /// Read only MediaStore version/generation tokens, never PDF rows.
   Future<Map<String, Object?>> phonePdfVolumeSnapshot() async {
-    if (!Platform.isAndroid) return const {};
+    if (!_isAndroid) return const {};
     final raw = await _channel.invokeMapMethod<String, dynamic>(
       'phonePdfVolumeSnapshot',
     );
@@ -275,7 +286,7 @@ class StorageLocationService {
 
   /// Queries the Android MediaStore index over mounted shared-storage volumes.
   Future<Map<String, Object?>> queryPhonePdfIndex() async {
-    if (!Platform.isAndroid) {
+    if (!_isAndroid) {
       throw UnsupportedError('MediaStore indexing is available on Android only.');
     }
     final value = await _channel.invokeMapMethod<String, dynamic>('queryPhonePdfIndex');
@@ -291,7 +302,7 @@ class StorageLocationService {
     required List<String> mediaUris,
     required List<String> paths,
   }) async {
-    if (!Platform.isAndroid) {
+    if (!_isAndroid) {
       throw UnsupportedError('Android-only incremental Phone PDF query.');
     }
     final raw = await _channel.invokeMapMethod<String, dynamic>(
@@ -400,7 +411,7 @@ class StorageLocationService {
   /// Resolve the selected *existing* local folders without changing the
   /// application's storage preference or silently choosing another library.
   Future<Map<String, String>> zipRestoreFileLocations() async {
-    if (!Platform.isAndroid) return const <String, String>{};
+    if (!_isAndroid) return const <String, String>{};
     final granted = await hasAllFilesAccess();
     final configured = await portableDataLocationsIfAvailable();
     final documents = configured['documentsUri'];
@@ -499,7 +510,7 @@ class StorageLocationService {
   }
 
   Future<bool> hasAllFilesAccess() async {
-    if (!Platform.isAndroid) return false;
+    if (!_isAndroid) return false;
     return await _channel.invokeMethod<bool>('hasAllFilesAccess') ?? false;
   }
 
@@ -537,10 +548,10 @@ class StorageLocationService {
   }
 
   Future<Map<String, String>> portableDataLocationsIfAvailable() async {
-    if (Platform.isIOS && await selectedFolder() == null) {
+    if (_isIOS && await selectedFolder() == null) {
       return const <String, String>{};
     }
-    if (Platform.isAndroid && !await hasAllFilesAccess()) {
+    if (_isAndroid && !await hasAllFilesAccess()) {
       // A previously selected SAF recovery tree is valid without all-files
       // access. Only fall back when the native layer reports that no
       // accessible portable tree exists because the special permission is off.
@@ -560,14 +571,14 @@ class StorageLocationService {
   /// Opens Android's special app-specific all-files access settings page.
   /// The user must explicitly enable the switch and return to DocsGrid.
   Future<bool> requestAllFilesAccess() async {
-    if (!Platform.isAndroid) {
+    if (!_isAndroid) {
       throw UnsupportedError('All-files access is available only on Android.');
     }
     return await _channel.invokeMethod<bool>('requestAllFilesAccess') ?? false;
   }
 
   Future<Map<String, String>?> selectedFolder() async {
-    if (!Platform.isAndroid && !Platform.isIOS) return null;
+    if (!_isAndroid && !_isIOS) return null;
     final value = await _channel.invokeMapMethod<String, dynamic>('getSelectedFolder');
     if (value == null || value['uri'] == null) return null;
     return {'uri': value['uri'] as String, 'name': (value['name'] as String?) ?? 'Selected folder'};
@@ -590,7 +601,7 @@ class StorageLocationService {
   }
 
   Future<List<Map<String, String>>> accessibleStorageRoots() async {
-    if (!Platform.isAndroid && !Platform.isIOS) return const [];
+    if (!_isAndroid && !_isIOS) return const [];
     final values = await _channel.invokeListMethod<dynamic>('getAccessibleScanRoots') ?? const [];
     return normalizeAccessibleStorageRoots(values);
   }
@@ -598,7 +609,7 @@ class StorageLocationService {
   /// iOS can browse a user-authorized Files folder separately from the Grid
   /// storage destination. Android uses its existing storage roots.
   Future<Map<String, String>?> choosePhoneFolder() async {
-    if (!Platform.isIOS) return null;
+    if (!_isIOS) return null;
     final selected =
         await _channel.invokeMapMethod<String, dynamic>('choosePhoneFolder');
     if (selected == null || selected['uri'] is! String) return null;
@@ -619,7 +630,7 @@ class StorageLocationService {
         if (cached['rootUri'] != null) {
           return GridStorageBoundary(activeRootUri: cached['rootUri']);
         }
-        if (Platform.isIOS) {
+        if (_isIOS) {
           // With no Apple Files Grid root the app-private PDF folder is
           // excluded instead; no storage or database mutation occurs.
           final base = await getApplicationDocumentsDirectory();
@@ -637,7 +648,7 @@ class StorageLocationService {
   /// Checks whether the OS still grants access to the saved external folder.
   /// This does not modify the selected folder or any document record.
   Future<Map<String, String>> checkStorageAccess() async {
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!_isAndroid && !_isIOS) {
       return normalizeAccessStatus({
         'status': 'unsupported',
         'message': 'External folder storage is unavailable on this platform.',
@@ -648,7 +659,7 @@ class StorageLocationService {
   }
 
   Future<Map<String, String>?> chooseFolder() async {
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!_isAndroid && !_isIOS) {
       throw UnsupportedError('Choosing a storage folder is not supported on this device.');
     }
     final value = await _channel.invokeMapMethod<String, dynamic>('chooseFolder');
@@ -663,26 +674,26 @@ class StorageLocationService {
   /// application's managed storage root or creating a destination folder.
   /// User-approved external SAF destination. Does not change Grid storage.
   Future<Map<String, String>?> chooseIosRecoveryDestination() async {
-    if (!Platform.isIOS) return null;
+    if (!_isIOS) return null;
     final result = await _channel.invokeMapMethod<String, dynamic>('chooseIosRecoveryDestination');
     if (result == null || result['uri'] is! String) return null;
     return {'uri': result['uri'] as String, 'name': result['name'] as String? ?? 'Files'};
   }
 
   Future<Map<String, String>?> iosRecoveryDestination() async {
-    if (!Platform.isIOS) return null;
+    if (!_isIOS) return null;
     final result = await _channel.invokeMapMethod<String, dynamic>('getIosRecoveryDestination');
     if (result == null || result['uri'] is! String) return null;
     return {'uri': result['uri'] as String, 'name': result['name'] as String? ?? 'Files'};
   }
 
   Future<void> clearIosRecoveryDestination() async {
-    if (!Platform.isIOS) return;
+    if (!_isIOS) return;
     await _channel.invokeMethod<bool>('clearIosRecoveryDestination');
   }
 
   Future<Map<String, String>?> chooseBackupExportFolder() async {
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!_isAndroid && !_isIOS) {
       throw UnsupportedError('Backup export picker is unavailable on this platform.');
     }
     final result = await _channel.invokeMapMethod<String, dynamic>(
@@ -697,7 +708,7 @@ class StorageLocationService {
 
   /// Read-only selection of an exported A001 folder; no active-root changes.
   Future<Map<String, String>?> chooseBackupChainFolder() async {
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!_isAndroid && !_isIOS) {
       throw UnsupportedError('Backup series folder picker is unavailable on this platform.');
     }
     final result = await _channel.invokeMapMethod<String, dynamic>(
@@ -707,7 +718,7 @@ class StorageLocationService {
   }
 
   Future<Map<String, String>?> choosePdfRecoveryFolder() async {
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!_isAndroid && !_isIOS) {
       throw UnsupportedError('PDF folder recovery is unavailable on this platform.');
     }
     final result = await _channel.invokeMapMethod<String, dynamic>(
@@ -754,7 +765,7 @@ class StorageLocationService {
   }
 
   Future<Map<String, String>?> chooseRecoveryFolder() async {
-    if (!Platform.isAndroid) {
+    if (!_isAndroid) {
       throw UnsupportedError('Selecting an existing portable recovery tree is currently supported on Android only. Existing data has not been changed.');
     }
     final value = await _channel.invokeMapMethod<String, dynamic>('chooseRecoveryFolder');
@@ -793,7 +804,7 @@ class StorageLocationService {
     // filesystem path instead of a URI. Normalize at the storage boundary so
     // every PDF-import caller (Grid folder import, WhatsApp share, scanner,
     // move/copy) sends a valid file:// URI to Android.
-    final normalizedParentUri = Platform.isAndroid && parentUri.startsWith('/')
+    final normalizedParentUri = _isAndroid && parentUri.startsWith('/')
         ? Uri.file(parentUri).toString()
         : parentUri;
     final result = await _channel.invokeMethod<String>('copyPdf', {
@@ -876,7 +887,7 @@ class StorageLocationService {
   /// once through the existing native streaming copy and share only that copy.
   /// Phone PDFs keep their original opening behaviour.
   Future<void> openPdf(String uri, {bool gridPdf = false}) async {
-    if (gridPdf && Platform.isAndroid) {
+    if (gridPdf && _isAndroid) {
       final kind = gridPdfReferenceKind(uri);
       if (kind == GridPdfReferenceKind.missingFile) {
         throw StateError(
@@ -990,7 +1001,7 @@ class StorageLocationService {
   /// Read authoritative source mtime before archiving a Phone PDF.
   /// A provider that does not expose this metadata returns null.
   Future<int?> phonePdfLastModifiedMillis(String uri) async {
-    if (!Platform.isAndroid) return null;
+    if (!_isAndroid) return null;
     final value = await _channel.invokeMethod<int>('phonePdfLastModifiedMillis', {
       'uri': uri,
     });
@@ -1123,7 +1134,7 @@ class StorageLocationService {
   /// System trash folders are not part of the user's document library.
   /// Android vendors (including Samsung My Files) expose these as hidden
   /// ".Trash" directories; never recurse into them or surface their PDFs.
-  @visibleForTesting
+  /// Shared production filter for phone directory discovery.
   static bool isExcludedStorageDirectoryPath(String path) =>
       isAndroidTrashPath(path);
 
@@ -1285,8 +1296,10 @@ class StorageLocationService {
           'isSizeIncomplete':inaccessible.isNotEmpty || totalUnknownSizes > 0});
       }
     }
-    if(inaccessible.isNotEmpty) entries.add({'name':'${inaccessible.length} inaccessible folder(s)',
+    if(inaccessible.isNotEmpty) {
+      entries.add({'name':'${inaccessible.length} inaccessible folder(s)',
       'uri':'','folderPath':'','isDirectory':true,'isInaccessibleSummary':true,'inaccessibleCount':inaccessible.length});
+    }
     return entries;
   }
 
@@ -1295,7 +1308,7 @@ class StorageLocationService {
   /// A local Android Grid directory can be checked without enumerating PDFs.
   /// SAF/iOS retain the existing provider validation and permission semantics.
   Future<void> verifyGridDirectory(String uri) async {
-    if (Platform.isAndroid && uri.startsWith('file://')) {
+    if (_isAndroid && uri.startsWith('file://')) {
       final verified = await _channel.invokeMethod<bool>(
           'checkLocalGridDirectory', {'uri': uri});
       if (verified != true) throw StateError('Grid directory could not be verified.');

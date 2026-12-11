@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/widgets/storage_sort_controls.dart';
@@ -202,12 +203,16 @@ class _FoldersScreenState extends State<FoldersScreen>
   void _scheduleGridContentRefresh() {
     if (!mounted || !_gridContentRefreshPending || !widget.active ||
         !_gridScreenForeground || _gridContentRefreshScheduled ||
-        _gridReadToken != null) return;
+        _gridReadToken != null) {
+      return;
+    }
     _gridContentRefreshScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _gridContentRefreshScheduled = false;
       if (!mounted || !_gridContentRefreshPending || !widget.active ||
-          !_gridScreenForeground || _gridReadToken != null) return;
+          !_gridScreenForeground || _gridReadToken != null) {
+        return;
+      }
       setState(_load);
     });
     // addPostFrameCallback alone does not request a frame while idle.
@@ -294,11 +299,12 @@ class _FoldersScreenState extends State<FoldersScreen>
     try {
       await FolderPreviewCache.invalidateGridFolders(affected);
     } finally {
-      if (!mounted || revision != _folderPreviewRevision) return;
-      _allGridPreviewsInvalidating = false;
-      _pendingGridPreviewInvalidations.clear();
-      // Only verified SQLite/provider reads may repopulate an invalidated
-      // view. External edits do not grant stale cached PDF actions.
+      if (mounted && revision == _folderPreviewRevision) {
+        _allGridPreviewsInvalidating = false;
+        _pendingGridPreviewInvalidations.clear();
+        // Only verified SQLite/provider reads may repopulate an invalidated
+        // view. External edits do not grant stale cached PDF actions.
+      }
     }
   }
 
@@ -353,7 +359,9 @@ class _FoldersScreenState extends State<FoldersScreen>
 
   void _toggleGridListView() {
     if (_isReorderingFolders || _isSelectingFolders ||
-        _isSelectingDocuments) return;
+        _isSelectingDocuments) {
+      return;
+    }
     setState(() {
       _viewPreferenceRevision++;
       _showGridTiles = !_showGridTiles;
@@ -404,7 +412,9 @@ class _FoldersScreenState extends State<FoldersScreen>
 
   void _schedulePagePrefetch(int epoch) {
     if (!_pagedDocumentsMode || !_hasMoreFolderDocuments ||
-        _nextDocumentName == null || _nextDocumentId == null) return;
+        _nextDocumentName == null || _nextDocumentId == null) {
+      return;
+    }
     final folderId = _currentFolderId;
     final name = _nextDocumentName!;
     final id = _nextDocumentId!;
@@ -414,7 +424,9 @@ class _FoldersScreenState extends State<FoldersScreen>
       if (!mounted || epoch != _folderLoadEpoch ||
           folderId != _currentFolderId || !_pagedDocumentsMode ||
           !_hasMoreFolderDocuments || _nextDocumentName != name ||
-          _nextDocumentId != id) return;
+          _nextDocumentId != id) {
+        return;
+      }
       if (_nextPagePrefetchCursor == cursor) return;
       _nextPagePrefetchCursor = cursor;
       _nextPagePrefetch = _documents.listInFolderPage(
@@ -424,7 +436,7 @@ class _FoldersScreenState extends State<FoldersScreen>
         afterId: id,
       ).then<FolderDocumentPage?>(
         (page) => page,
-        onError: (Object _, StackTrace __) => null,
+        onError: (Object _, StackTrace _) => null,
       );
     });
   }
@@ -507,7 +519,7 @@ class _FoldersScreenState extends State<FoldersScreen>
     final token = Object();
     _gridReadToken = token;
     unawaited(Future.wait<Object?>([folderFuture, documentFuture])
-        .then<void>((_) {}, onError: (Object _, StackTrace __) {})
+        .then<void>((_) {}, onError: (Object _, StackTrace _) {})
         .whenComplete(() {
       if (!mounted || !identical(_gridReadToken, token)) return;
       _gridReadToken = null;
@@ -526,7 +538,9 @@ class _FoldersScreenState extends State<FoldersScreen>
 
   Future<void> _loadMoreFolderDocuments() async {
     if (!mounted || !_pagedDocumentsMode || !_hasMoreFolderDocuments ||
-        _loadingMoreFolderDocuments || _pageLoadFailed) return;
+        _loadingMoreFolderDocuments || _pageLoadFailed) {
+      return;
+    }
     final epoch = _folderLoadEpoch;
     final folderId = _currentFolderId;
     final name = _nextDocumentName;
@@ -554,7 +568,9 @@ class _FoldersScreenState extends State<FoldersScreen>
               afterId: id,
             ));
       if (!mounted || epoch != _folderLoadEpoch || !_pagedDocumentsMode ||
-          folderId != _currentFolderId) return;
+          folderId != _currentFolderId) {
+        return;
+      }
       // The loaded page is consumed exactly once. The next cursor gets the
       // same bounded one-page look-ahead, never a bulk read.
       _nextPagePrefetch = null;
@@ -593,7 +609,9 @@ class _FoldersScreenState extends State<FoldersScreen>
         !_pagedDocumentsMode || !_hasMoreFolderDocuments ||
         _loadingMoreFolderDocuments || _pageLoadFailed || _morePageScheduled ||
         notification is! ScrollUpdateNotification &&
-            notification is! OverscrollNotification) return;
+            notification is! OverscrollNotification) {
+      return;
+    }
     _morePageScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _morePageScheduled = false;
@@ -607,7 +625,9 @@ class _FoldersScreenState extends State<FoldersScreen>
         _pendingGridPreviewInvalidations.contains(key) ||
         _savedFolderPreviews.containsKey(key) ||
         _loadingFolderPreviews.contains(key) ||
-        _suppressFolderPreviews.contains(key)) return;
+        _suppressFolderPreviews.contains(key)) {
+      return;
+    }
     final revision = _folderPreviewRevision;
     _loadingFolderPreviews.add(key);
     try {
@@ -617,7 +637,9 @@ class _FoldersScreenState extends State<FoldersScreen>
           _allGridPreviewsInvalidating ||
           _pendingGridPreviewInvalidations.contains(key) ||
           _savedFolderPreviews.containsKey(key) ||
-          _suppressFolderPreviews.contains(key)) return;
+          _suppressFolderPreviews.contains(key)) {
+        return;
+      }
       setState(() => _rememberFolderPreview(preview));
     } finally {
       _loadingFolderPreviews.remove(key);
@@ -637,7 +659,9 @@ class _FoldersScreenState extends State<FoldersScreen>
       if (!mounted || epoch != _folderLoadEpoch ||
           previewRevision != _folderPreviewRevision ||
           folderId != _currentFolderId ||
-          _searchQuery.trim().isNotEmpty) return;
+          _searchQuery.trim().isNotEmpty) {
+        return;
+      }
       final key = FolderPreviewCache.gridKey(folderId);
       final preview = FolderPreview(
         key: key,
@@ -683,14 +707,18 @@ class _FoldersScreenState extends State<FoldersScreen>
     if (!widget.active || !_gridScreenForeground || _prefetchingChildFolders ||
         _prefetchFolderCandidates.isEmpty || _searchQuery.trim().isNotEmpty ||
         _isReorderingFolders || _isSelectingFolders ||
-        _prefetchFolderEpoch != _folderLoadEpoch) return;
+        _prefetchFolderEpoch != _folderLoadEpoch) {
+      return;
+    }
     final epoch = _prefetchFolderEpoch;
     final candidates = _prefetchFolderCandidates;
     // Debounce interaction; run no speculative SAF/provider reads during
     // an active scroll, initial navigation, or while the app is backgrounded.
     _idleFolderPrefetchTimer = Timer(const Duration(milliseconds: 650), () {
       if (!mounted || !widget.active || !_gridScreenForeground ||
-          epoch != _folderLoadEpoch) return;
+          epoch != _folderLoadEpoch) {
+        return;
+      }
       unawaited(_prefetchChildFolderMetadata(candidates, epoch));
     });
   }
@@ -699,7 +727,9 @@ class _FoldersScreenState extends State<FoldersScreen>
     List<Folder> candidates, int epoch,
   ) async {
     if (_prefetchingChildFolders || !mounted || !widget.active ||
-        !_gridScreenForeground || epoch != _folderLoadEpoch) return;
+        !_gridScreenForeground || epoch != _folderLoadEpoch) {
+      return;
+    }
     _prefetchingChildFolders = true;
     final previewRevision = _folderPreviewRevision;
     try {
@@ -707,10 +737,14 @@ class _FoldersScreenState extends State<FoldersScreen>
         if (!mounted || !_gridScreenForeground ||
             epoch != _folderLoadEpoch ||
             previewRevision != _folderPreviewRevision ||
-            _searchQuery.trim().isNotEmpty) return;
+            _searchQuery.trim().isNotEmpty) {
+          return;
+        }
         final key = FolderPreviewCache.gridKey(child.id);
         if (_savedFolderPreviews.containsKey(key) ||
-            _attemptedChildPrefetches.contains(key)) continue;
+            _attemptedChildPrefetches.contains(key)) {
+          continue;
+        }
         // Bound retry bookkeeping as well as work/memory.
         if (_attemptedChildPrefetches.length >= 32) {
           _attemptedChildPrefetches.remove(_attemptedChildPrefetches.first);
@@ -722,7 +756,9 @@ class _FoldersScreenState extends State<FoldersScreen>
           final saved = await FolderPreviewCache.read(key);
           if (!mounted || !_gridScreenForeground ||
               epoch != _folderLoadEpoch ||
-              previewRevision != _folderPreviewRevision) return;
+              previewRevision != _folderPreviewRevision) {
+            return;
+          }
           if (saved != null) {
             _rememberFolderPreview(saved);
             continue;
@@ -734,7 +770,9 @@ class _FoldersScreenState extends State<FoldersScreen>
           );
           if (!mounted || !_gridScreenForeground ||
               epoch != _folderLoadEpoch ||
-              previewRevision != _folderPreviewRevision) return;
+              previewRevision != _folderPreviewRevision) {
+            return;
+          }
           final rows = await Future.wait<Object>([
             _documents.listInFolderPage(child.id, pageSize: _gridPageSize),
             _documents.countInFolder(child.id),
@@ -742,7 +780,9 @@ class _FoldersScreenState extends State<FoldersScreen>
           ]);
           if (!mounted || !_gridScreenForeground ||
               epoch != _folderLoadEpoch ||
-              previewRevision != _folderPreviewRevision) return;
+              previewRevision != _folderPreviewRevision) {
+            return;
+          }
           final page = rows[0] as FolderDocumentPage;
           final count = rows[1] as int;
           final childCount = rows[2] as int;
@@ -800,13 +840,15 @@ class _FoldersScreenState extends State<FoldersScreen>
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 104),
             itemCount: items.length + 1,
             itemBuilder: (context, index) {
-              if (index == 0) return Padding(
+              if (index == 0) {
+                return Padding(
                 padding: const EdgeInsets.all(8),
                 child: Text(
                   '${preview.totalFolderCount ?? preview.folderCount} folders · ${preview.totalPdfCount ?? preview.pdfCount} PDFs (saved preview)',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               );
+              }
               final item = items[index - 1];
               return ListTile(
                 key: ValueKey('saved-preview-${index - 1}'),
@@ -1523,7 +1565,9 @@ class _FoldersScreenState extends State<FoldersScreen>
     try {
       final all = await _allSelectableDocuments(currentlyLoaded);
       if (!mounted || !_isSelectingDocuments ||
-          folderId != _currentFolderId || epoch != _folderLoadEpoch) return;
+          folderId != _currentFolderId || epoch != _folderLoadEpoch) {
+        return;
+      }
       final allIds = all.map((item) => item.id).toSet();
       if (allIds.isEmpty) return;
       setState(() {
@@ -1547,7 +1591,9 @@ class _FoldersScreenState extends State<FoldersScreen>
       final loaded = await _documentsFuture;
       final all = await _allSelectableDocuments(loaded);
       if (!mounted || epoch != _folderLoadEpoch ||
-          folderId != _currentFolderId) return;
+          folderId != _currentFolderId) {
+        return;
+      }
       final selected = all.where((doc) => selectedIds.contains(doc.id));
       var count = 0;
       var sizeBytes = 0;
@@ -1672,7 +1718,9 @@ class _FoldersScreenState extends State<FoldersScreen>
     final epoch = _folderLoadEpoch;
     final all = await _allSelectableDocuments(currentlyLoaded);
     if (!mounted || epoch != _folderLoadEpoch ||
-        folderId != _currentFolderId) return;
+        folderId != _currentFolderId) {
+      return;
+    }
     final selected = all.where((d) => _selectedDocumentIds.contains(d.id))
         .toList();
     if (selected.isEmpty) return;
@@ -1689,7 +1737,9 @@ class _FoldersScreenState extends State<FoldersScreen>
     final epoch = _folderLoadEpoch;
     final all = await _allSelectableDocuments(currentlyLoaded);
     if (!mounted || epoch != _folderLoadEpoch ||
-        folderId != _currentFolderId) return;
+        folderId != _currentFolderId) {
+      return;
+    }
     final selected = all.where(
       (item) => _selectedDocumentIds.contains(item.id),
     ).toList(growable: false);
@@ -1705,7 +1755,9 @@ class _FoldersScreenState extends State<FoldersScreen>
     final epoch = _folderLoadEpoch;
     final all = await _allSelectableDocuments(currentlyLoaded);
     if (!mounted || epoch != _folderLoadEpoch ||
-        folderId != _currentFolderId) return;
+        folderId != _currentFolderId) {
+      return;
+    }
     final selected = all.where((d) => _selectedDocumentIds.contains(d.id)).toList();
     if (selected.isEmpty) return;
     final folders = await _repository.allFoldersWithPaths();
@@ -2500,7 +2552,7 @@ class _FoldersScreenState extends State<FoldersScreen>
                       notificationPredicate: (notification) =>
                           !_isReorderingFolders && notification.depth == 0,
                       child: CustomScrollView(
-                        cacheExtent: 360,
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(360),
                         // Stable folder/view identity, independent of data-load
                         // epochs. PageStorage restores the parent's offset
                         // after the child route or temporary loading UI.

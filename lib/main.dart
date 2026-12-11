@@ -124,7 +124,12 @@ class _DocsGridAppState extends State<DocsGridApp> {
 
 class DocsGridHome extends StatefulWidget {
   const DocsGridHome({super.key, required this.darkMode, required this.onDarkModeChanged,
-    this.automaticTour = false, this.tourLock});
+    this.automaticTour = false, this.tourLock,
+    @visibleForTesting this.androidStartupStorage,
+  });
+  // Host tests exercise the real Android first-launch flow with an isolated
+  // native-channel service. Normal app startup never sets this dependency.
+  final StorageLocationService? androidStartupStorage;
   final bool automaticTour;
   final AppLockController? tourLock;
 
@@ -174,7 +179,8 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   final _gridExternalSync = GridExternalSync();
   bool _tourRunning = false;
   bool _firstTourPending = false;
-  bool _startupContentReady = !Platform.isAndroid;
+  bool get _androidStartup => Platform.isAndroid || widget.androidStartupStorage != null;
+  late bool _startupContentReady = !_androidStartup;
   bool _firstLaunchFlowRunning = true;
   bool _androidDiscoveryPending = false;
   Completer<void>? _storageSettingsReturn;
@@ -204,9 +210,16 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       // Hold the first Android Home/Phone/Grid mount and foreground writes
       // until permission and read-only discovery have been addressed.
-      if (Platform.isAndroid) {
+      if (_androidStartup) {
         if (widget.automaticTour) await _prepareFirstTour();
         try {
+          // Let the App Lock overlay finish reading its preferences before
+          // displaying the first-launch permission prompt.
+          final lock = widget.tourLock ?? AppLockController.instance;
+          await lock.load();
+          if (!mounted) return;
+          StartupTimeline.mark('first_launch_lock_ready');
+          debugPrint('DOCSGRID_ONBOARDING first_launch_lock_ready');
           await _offerRestoreOnFirstLaunch();
         } catch (error) {
           _androidDiscoveryPending = true;
@@ -229,10 +242,10 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       if (pendingDocumentId != null) await _openReminderDocument(pendingDocumentId);
       // Keep incoming share and first-run recovery sequential: both may show
       // dialogs, so running them concurrently would lose or stack user prompts.
-      if (!Platform.isAndroid && widget.automaticTour) await _prepareFirstTour();
+      if (!_androidStartup && widget.automaticTour) await _prepareFirstTour();
       try {
         await _consumeSharedPdfs();
-        if (!Platform.isAndroid) await _offerRestoreOnFirstLaunch();
+        if (!_androidStartup) await _offerRestoreOnFirstLaunch();
       } finally {
         _firstLaunchFlowRunning = false;
       }
@@ -247,7 +260,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     if (state == AppLifecycleState.resumed) {
       final waiting = _storageSettingsReturn;
       if (waiting != null && !waiting.isCompleted) waiting.complete();
-      if (Platform.isAndroid && _firstLaunchFlowRunning) return;
+      if (_androidStartup && _firstLaunchFlowRunning) return;
       if (_androidDiscoveryPending) {
         unawaited(_resumeAndroidDiscovery());
       }
@@ -446,11 +459,15 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   Future<void> _resumeAndroidDiscovery() async {
     if (!mounted || _firstLaunchFlowRunning || !_androidDiscoveryPending ||
         _checkingIncomingShare || _tourRunning ||
-        ModalRoute.of(context)?.isCurrent != true) return;
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     final lock = widget.tourLock ?? AppLockController.instance;
     await lock.load();
     if (!mounted || lock.locked || _firstLaunchFlowRunning ||
-        ModalRoute.of(context)?.isCurrent != true) return;
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     _firstLaunchFlowRunning = true;
     try {
       await _offerRestoreOnFirstLaunch(offerPermission: false);
@@ -517,13 +534,18 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       return;
     }
     if (!mounted) return;
-    if (Platform.isAndroid) {
+    if (_androidStartup) {
       _androidDiscoveryPending = true;
       // A kept app-private SQLite database is already the live library.
       // Never offer an automatic restore over meaningful retained user data.
       // Manual recovery of other sources remains available through Settings.
       try {
-        if (await AppDatabase.instance.hasPortableUserData()) {
+        StartupTimeline.mark('first_launch_retained_db_check_start');
+          debugPrint('DOCSGRID_ONBOARDING first_launch_retained_db_check_start');
+        final retained = await AppDatabase.instance.hasPortableUserData();
+        StartupTimeline.mark('first_launch_retained_db_check_done');
+          debugPrint('DOCSGRID_ONBOARDING first_launch_retained_db_check_done');
+        if (retained) {
           await prefs.setBool('docsgrid_restore_prompt_shown', true);
           await prefs.remove('docsgrid_restore_prompt_snoozed_until');
           _androidDiscoveryPending = false;
@@ -537,12 +559,18 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
         return;
       }
       if (!mounted) return;
-      final storage = StorageLocationService.instance;
+      final storage = widget.androidStartupStorage ?? StorageLocationService.instance;
       Map<String, String>? oldSource;
       try {
+        StartupTimeline.mark('first_launch_storage_access_check_start');
+          debugPrint('DOCSGRID_ONBOARDING first_launch_storage_access_check_start');
         var granted = await storage.hasAllFilesAccess();
+        StartupTimeline.mark('first_launch_storage_access_check_done');
+          debugPrint('DOCSGRID_ONBOARDING first_launch_storage_access_check_done');
         if (!granted && offerPermission &&
             prefs.getBool('docsgrid_first_storage_permission_explained_v1') != true) {
+          StartupTimeline.mark('first_launch_permission_dialog');
+          debugPrint('DOCSGRID_ONBOARDING first_launch_permission_dialog');
           granted = await _requestFirstLaunchStoragePermission(storage);
         }
         // A denial is neither a fresh installation nor a recovery candidate.
@@ -635,6 +663,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       // or the old snapshot turns out to be incomplete.
       await prefs.setString('docsgrid_restore_prompt_snoozed_until',
           DateTime.now().add(const Duration(days: 1)).toIso8601String());
+      if (!mounted) return;
       await Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => Scaffold(
           appBar: AppBar(title: const Text('Restore previous DocsGrid data')),
@@ -701,6 +730,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     if (restoreChoice == 'pdfs') {
       await prefs.setBool('docsgrid_restore_prompt_shown', true);
       await prefs.remove('docsgrid_restore_prompt_snoozed_until');
+      if (!mounted) return;
       await Navigator.of(context).push(MaterialPageRoute(builder: (_) => Scaffold(
         appBar: AppBar(title: const Text('Recover existing PDFs')),
         body: DocumentToolsScreen(
@@ -728,6 +758,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     final restoreAction = Platform.isIOS ? 'restore_zip' :
         hasPortableBackups ? 'restore_latest_backup' : 'restore_portable';
     // The previous Offstage route hid both recovery progress and its outcome.
+    if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => Scaffold(
         appBar: AppBar(title: const Text('Restore DocsGrid data')),
@@ -824,7 +855,9 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       if (!AppTour.shouldOfferFirstLaunch(
           seen: prefs.getBool(AppTour.seenKey) == true,
           pending: prefs.getBool(AppTour.pendingKey) == true,
-          restorePromptShown: prefs.getBool('docsgrid_restore_prompt_shown') == true)) return;
+          restorePromptShown: prefs.getBool('docsgrid_restore_prompt_shown') == true)) {
+        return;
+      }
       _firstTourPending = true;
       await prefs.setBool(AppTour.pendingKey, true);
     } catch (_) { /* Optional guidance cannot interrupt normal startup. */ }
@@ -837,15 +870,20 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       // contain startup-generated history or restored records even on first
       // use; that does not establish that the user has seen this tour.
       if (prefs.getBool(AppTour.seenKey) == true ||
-          prefs.getBool(AppTour.pendingKey) != true) return;
+          prefs.getBool(AppTour.pendingKey) != true) {
+        return;
+      }
       final lock = widget.tourLock ?? AppLockController.instance;
       await lock.load();
       if (!mounted || lock.locked || _selectedIndex != 1 ||
-          _checkingIncomingShare) return;
+          _checkingIncomingShare) {
+        return;
+      }
       // Recovery has returned, but its route can still be transitioning.
       // Wait for the real root to be current, without changing any recovery
       // action or opening a guide over a permission/authentication prompt.
-      for (var attempt = 0; attempt < 12 && mounted; attempt++) {
+      for (var attempt = 0; attempt < 12; attempt++) {
+        if (!mounted) return;
         if (lock.locked || _selectedIndex != 1 || _checkingIncomingShare) return;
         if (ModalRoute.of(context)?.isCurrent == true) {
           await WidgetsBinding.instance.endOfFrame;
@@ -864,7 +902,9 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
 
   Future<void> _runAppTour({bool firstLaunch = false}) async {
     if (_tourRunning || !mounted || _checkingIncomingShare ||
-        ModalRoute.of(context)?.isCurrent != true) return;
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     final lock = widget.tourLock ?? AppLockController.instance;
     if (lock.locked) return;
     _tourRunning = true;
@@ -917,7 +957,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
         };
         final route = PageRouteBuilder<void>(transitionDuration: Duration.zero,
           reverseTransitionDuration: Duration.zero,
-          pageBuilder: (ctx, _, __) => Builder(builder: (pageContext) {
+          pageBuilder: (ctx, _, _) => Builder(builder: (pageContext) {
             routeContext = pageContext;
             return screen;
           }));
@@ -933,7 +973,9 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
         final step = steps[index];
         final root = await openPage(step.page);
         if (root == null || !root.mounted || lock.locked ||
-            ModalRoute.of(root)?.isCurrent != true) break;
+            ModalRoute.of(root)?.isCurrent != true) {
+          break;
+        }
         final target = await AppTour.locate(root, step.anchor,
           searchScroll: step.page == 'settings' || step.page == 'backup' ||
               step.page == 'custom' || step.page == 'profile');
@@ -1137,12 +1179,12 @@ class _SettingsScreenState extends State<_SettingsScreen> {
         ),
       );
 
-  Widget _settingsCard(List<Widget> children) => Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceContainerLow,
+  Widget _settingsCard(List<Widget> children) => Material(
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: Theme.of(context).dividerColor.withOpacity(0.35),
+          side: BorderSide(
+            color: Theme.of(context).dividerColor.withAlpha(89),
           ),
         ),
         clipBehavior: Clip.antiAlias,
@@ -1154,7 +1196,7 @@ class _SettingsScreenState extends State<_SettingsScreen> {
     final mutedDivider = Divider(
       height: 1,
       indent: 64,
-      color: Theme.of(context).dividerColor.withOpacity(0.35),
+      color: Theme.of(context).dividerColor.withAlpha(89),
     );
 
     return ListView(

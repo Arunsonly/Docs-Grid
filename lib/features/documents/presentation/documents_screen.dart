@@ -25,6 +25,7 @@ import '../data/grid_recent_history.dart';
 import '../data/phone_recent_history.dart';
 import '../data/phone_pdf_move_service.dart';
 import '../data/phone_pdf_delta.dart';
+import '../data/phone_whatsapp_pdf_discovery.dart';
 import '../data/phone_pdf_storage_summary.dart';
 import '../data/phone_refresh_queue.dart';
 import '../data/phone_star_repository.dart';
@@ -51,7 +52,14 @@ import '../../../core/diagnostics/startup_timeline.dart';
 class DocumentsScreen extends StatefulWidget {
   const DocumentsScreen({super.key, this.favoritesOnly = false, this.recentOnly = false,
     this.phoneOnly = false,
-    this.active = true, this.onBackAtRoot});
+    this.active = true, this.onBackAtRoot,
+    @visibleForTesting this.phonePlatformForTesting,
+    @visibleForTesting this.phoneStorageForTesting,
+    @visibleForTesting this.phoneChangesForTesting,
+  });
+  final TargetPlatform? phonePlatformForTesting;
+  final StorageLocationService? phoneStorageForTesting;
+  final Stream<StorageChangeNotice>? phoneChangesForTesting;
   final bool favoritesOnly;
   final bool recentOnly;
   final bool phoneOnly;
@@ -67,6 +75,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     with WidgetsBindingObserver {
   bool get _isStartupHome =>
       !widget.phoneOnly && !widget.favoritesOnly && !widget.recentOnly;
+  // Widget tests can exercise actual native-channel orchestration with an
+  // isolated service. Production still uses the OS and the singleton.
+  bool get _phoneAndroid => widget.phonePlatformForTesting == null
+      ? Platform.isAndroid : widget.phonePlatformForTesting == TargetPlatform.android;
+  bool get _phoneIOS => widget.phonePlatformForTesting == null
+      ? Platform.isIOS : widget.phonePlatformForTesting == TargetPlatform.iOS;
+  StorageLocationService get _phoneStorage =>
+      widget.phoneStorageForTesting ?? StorageLocationService.instance;
   final _repository = DocumentRepository();
   final _homeCache = HomeDashboardCache();
   GridStorageBoundary _gridBoundary = GridStorageBoundary();
@@ -108,6 +124,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   bool _phoneMediaStoreReady = false;
   final PhoneRefreshQueue _phoneChangeQueue = PhoneRefreshQueue();
   StreamSubscription<void>? _libraryChangesSubscription;
+  StreamSubscription<void>? _phoneRecentOpenedSubscription;
   Timer? _libraryRefreshDebounce;
   bool _libraryRefreshPendingWhileHidden = false;
   bool _phoneRefreshPendingWhileHidden = false;
@@ -118,6 +135,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   List<Map<String, Object?>> _phoneRecent = [];
   List<DocumentRecord> _gridRecent = [];
   int _recentLoadGeneration = 0;
+  int _phoneRecentLoadGeneration = 0;
   bool _showStarredRecent = false;
   List<DocumentRecord> _starredRecent = [];
   List<Map<String, Object?>> _phoneStarred = [];
@@ -141,7 +159,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       return summary.complete ? _size(summary.knownBytes) : 'Partial';
     }
     if (_phoneScanLoading) return 'Checking…';
-    if (Platform.isAndroid && _phoneHasAllFilesAccess == false) {
+    if (_phoneAndroid && _phoneHasAllFilesAccess == false) {
       return 'Permission needed';
     }
     return 'Unavailable';
@@ -176,7 +194,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     WidgetsBinding.instance.addObserver(this);
     unawaited(_loadPhoneStarred());
     _storageChangesSubscription =
-        StorageLocationService.instance.storageChanges.listen(
+        (widget.phoneChangesForTesting ?? _phoneStorage.storageChanges).listen(
       (notice) => _schedulePhoneStorageRefresh(notice),
       onError: (_) {
         // Provider change events are best-effort; resume reconciliation remains.
@@ -192,6 +210,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       _loadViewPreference();
       _loadTrashSummary();
       _loadRecentDocuments();
+      _phoneRecentOpenedSubscription = PhoneRecentHistory.openedChanges.listen((_) {
+        if (mounted) unawaited(_loadPhoneRecent());
+      });
       _libraryChangesSubscription = PortableSnapshotEvents.libraryChanges.listen((_) {
         _scheduleLibraryRefresh();
       });
@@ -214,6 +235,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   void didUpdateWidget(covariant DocumentsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_isStartupHome) StartupTimeline.setHomeVisible(widget.active);
+    if (!oldWidget.active && widget.active && !widget.phoneOnly) {
+      unawaited(_loadPhoneRecent());
+    }
     if (!oldWidget.active && widget.active &&
         _phoneRefreshPendingWhileHidden) {
       _phoneRefreshPendingWhileHidden = false;
@@ -241,10 +265,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           ? 'home_cache_summary_miss' : 'home_cache_summary_hit');
     }
     if (!mounted || widget.phoneOnly || widget.favoritesOnly ||
-        widget.recentOnly) return;
+        widget.recentOnly) {
+      return;
+    }
     // Live database values always supersede optional cached placeholders.
     if ((_liveHomeSummaryLoaded || summary == null) &&
-        (_liveGridRecentLoaded || names.isEmpty)) return;
+        (_liveGridRecentLoaded || names.isEmpty)) {
+      return;
+    }
     setState(() {
       if (!_liveHomeSummaryLoaded && summary != null) {
         _totalDocumentCount = summary.documentCount;
@@ -286,7 +314,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     if (!_scrollController.hasClients || _loadingMore || !_hasMore) return;
     // Phone-result scrolling must not fetch unrelated Grid pages.
     if (!widget.favoritesOnly && !widget.recentOnly &&
-        _search.text.trim().isNotEmpty && _homeSearchPhoneSelected) return;
+        _search.text.trim().isNotEmpty && _homeSearchPhoneSelected) {
+      return;
+    }
     if (_scrollController.position.extentAfter < 600) _loadMore();
   }
 
@@ -381,19 +411,21 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<bool> _canReusePhoneFullBaseline() async {
-    if (!Platform.isAndroid || !_phoneScanCompleted || !_phoneMediaStoreReady ||
+    if (!_phoneAndroid || !_phoneScanCompleted || !_phoneMediaStoreReady ||
         _phoneFullVerifiedAt == null || _phoneLastRoots.isEmpty ||
         _phoneLastRoots.any((root) => !(root['uri'] ?? '').startsWith('file://'))) {
       return false;
     }
-    final storage = StorageLocationService.instance;
+    final storage = _phoneStorage;
     try {
       final permitted = await storage.hasAllFilesAccess();
       if (!permitted) {
-        if (mounted) setState(() {
+        if (mounted) {
+          setState(() {
           _phoneHasAllFilesAccess = false;
           _phonePdfStorage = null;
         });
+        }
         return false;
       }
       final roots = await storage.accessibleStorageRoots();
@@ -405,12 +437,21 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         return false;
       }
       final current = await storage.phonePdfVolumeSnapshot();
-      return mounted && PhonePdfDelta.canReuseBaseline(
+      if (!mounted || !PhonePdfDelta.canReuseBaseline(
         baseline: _phoneFullVerifiedVolumes,
         current: current,
         verifiedAt: _phoneFullVerifiedAt,
         now: DateTime.now(),
+      )) {
+        return false;
+      }
+      // A new WhatsApp download may not increment a MediaStore generation.
+      // Reuse the fast baseline only after checking the authorized folders.
+      final missing = await PhoneWhatsAppPdfDiscovery.supplement(
+        roots: roots, volumes: current, indexed: _phoneEntries,
+        boundary: boundary,
       );
+      return mounted && missing.isEmpty;
     } catch (_) {
       return false;
     }
@@ -456,8 +497,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
     _phonePatchInFlight = true;
     try {
-      final storage = StorageLocationService.instance;
-      if (!Platform.isAndroid || !await storage.hasAllFilesAccess()) {
+      final storage = _phoneStorage;
+      if (!_phoneAndroid || !await storage.hasAllFilesAccess()) {
         await _scanPhoneStorage(openBrowser: false);
         return;
       }
@@ -495,7 +536,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         ...observedVolumes,
       };
       if (!patch.changed &&
-          patch.entries.length == _phoneEntries.length) return;
+          patch.entries.length == _phoneEntries.length) {
+        return;
+      }
       setState(() {
         final priorSummary = _phonePdfStorage;
         final previousLength = _phoneEntries.length;
@@ -566,6 +609,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     WidgetsBinding.instance.removeObserver(this);
     _storageChangesSubscription?.cancel();
     _libraryChangesSubscription?.cancel();
+    _phoneRecentOpenedSubscription?.cancel();
     _libraryRefreshDebounce?.cancel();
     _phoneRefreshDebounce?.cancel();
     _loadGeneration++;
@@ -773,9 +817,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
     // iOS has no Android-style whole-phone scan. Ask for a Files folder
     // explicitly when the user opens Phone from Home for the first time.
-    if (Platform.isIOS && _phoneLastRoots.isEmpty) {
+    if (_phoneIOS && _phoneLastRoots.isEmpty) {
       final picked =
-          await StorageLocationService.instance.choosePhoneFolder();
+          await _phoneStorage.choosePhoneFolder();
       if (picked == null) return;
       await _scanPhoneStorage(openBrowser: true);
       return;
@@ -784,7 +828,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     // not walk the whole storage tree a second time.
     if (_phoneScanCompleted) {
       await _showRecursiveStoragePdfs(
-          Platform.isIOS ? 'Files' : 'Internal Storage', _phoneEntries);
+          _phoneIOS ? 'Files' : 'Internal Storage', _phoneEntries);
       return;
     }
     await _scanPhoneStorage(openBrowser: true);
@@ -799,15 +843,15 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         // SharedPreferences is only the fast app-local copy. A portable
         // FolderIndex cache survives reinstall and is still refreshed live.
         try {
-          final locations = await StorageLocationService.instance
+          final locations = await _phoneStorage
               .portableDataLocationsIfAvailable();
           final folderIndexUri = locations['folderIndexUri'];
           if (folderIndexUri != null) {
-            final fileUri = await StorageLocationService.instance.findChildUri(
+            final fileUri = await _phoneStorage.findChildUri(
               parentUri: folderIndexUri,
               name: 'phone_storage_index.json',
             );
-            raw = await StorageLocationService.instance.readTextFile(fileUri);
+            raw = await _phoneStorage.readTextFile(fileUri);
           }
         } catch (_) {
           // No previous portable index is a normal first-install condition.
@@ -818,7 +862,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       final signature = roots.map((root) => root['uri']!).join('|');
       if (decoded is! Map || decoded['rootSignature'] != signature ||
           decoded['gridRootSignature'] != boundary.signature ||
-          decoded['entries'] is! List) return false;
+          decoded['entries'] is! List) {
+        return false;
+      }
       // The cache is scoped to the currently granted roots; make that
       // signature available to per-folder previews before the live scan ends.
       _phoneLastRoots = roots;
@@ -853,11 +899,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       });
       await prefs.setString('docsgrid_phone_storage_index_v1', payload);
       try {
-        final locations = await StorageLocationService.instance
+        final locations = await _phoneStorage
             .portableDataLocationsIfAvailable();
         final folderIndexUri = locations['folderIndexUri'];
         if (folderIndexUri != null) {
-          await StorageLocationService.instance.writeTextFile(
+          await _phoneStorage.writeTextFile(
             parentUri: folderIndexUri,
             name: 'phone_storage_index.json',
             contents: payload,
@@ -891,7 +937,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 parsed!.pathSegments.isNotEmpty)
             ? parsed.pathSegments.first
             : null);
-    final roots = await StorageLocationService.instance.accessibleStorageRoots();
+    final roots = await _phoneStorage.accessibleStorageRoots();
     final originalFolder = (entry['folderPath'] ?? entry['path']) as String?;
     final root = PhoneTrashOrigin.selectGrantedRoot(
       sourceUri: uri, folderPath: originalFolder ?? '',
@@ -921,7 +967,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     // provider cannot expose its modification time directly.
     int? originalModified;
     try {
-      originalModified = await StorageLocationService.instance
+      originalModified = await _phoneStorage
           .phonePdfLastModifiedMillis(uri);
     } catch (_) {
       // Unknown metadata does not justify inventing a timestamp.
@@ -960,7 +1006,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _scanPhoneStorage({required bool openBrowser}) async {
-    final storage = StorageLocationService.instance;
+    final storage = _phoneStorage;
     if (_phoneScanLoading) {
       _phoneScanPending = true;
       return;
@@ -980,7 +1026,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
       _gridBoundary = boundary;
       var hasAllFilesAccess = false;
-      if (Platform.isAndroid) {
+      if (_phoneAndroid) {
         try {
           // The OS permission remains the source of truth for Phone access.
           hasAllFilesAccess = await storage.hasAllFilesAccess();
@@ -994,14 +1040,16 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           if (mounted) setState(() { _phoneHasAllFilesAccess = null; _phonePdfStorage = null; });
         }
       }
-      if (Platform.isAndroid && !hasAllFilesAccess) {
+      if (_phoneAndroid && !hasAllFilesAccess) {
         final granted = await storage.accessibleStorageRoots();
         if (granted.isEmpty) {
-          if (mounted) setState(() {
+          if (mounted) {
+            setState(() {
             _phoneEntries = [];
             _phonePdfStorage = null;
             _phoneScanCompleted = false;
           });
+          }
           if (openBrowser && mounted) {
             await storage.requestAllFilesAccess();
             _message('Allow storage access in Settings, or select a folder to view your PDFs.');
@@ -1010,7 +1058,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
       var roots = await storage.accessibleStorageRoots();
-      if (roots.isEmpty && Platform.isIOS && widget.phoneOnly &&
+      if (roots.isEmpty && _phoneIOS && widget.phoneOnly &&
           widget.active) {
         // Apple Files access is folder-scoped, not a whole-device index.
         // Browsing must not replace the separately selected Grid root.
@@ -1020,11 +1068,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
       if (roots.isEmpty) {
-        if (mounted) setState(() {
+        if (mounted) {
+          setState(() {
           _phoneEntries = [];
           _phonePdfStorage = null;
           _phoneScanCompleted = true;
         });
+        }
         return;
       }
 
@@ -1036,27 +1086,33 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       final cacheRestored = sameRoots && _phonePdfStorage != null
           ? true : await _restorePhoneStorageIndexCache(roots, boundary);
       var mediaStoreComplete = false;
+      var hasDirectWhatsAppRows = false;
       var mediaStoreVolumes = <String, Object?>{};
       final entries = <Map<String, Object?>>[];
       final seen = <String>{};
       final completedRootScans = <String, List<Map<String, Object?>>>{};
 
-      if (Platform.isAndroid && hasAllFilesAccess) {
+      if (_phoneAndroid && hasAllFilesAccess) {
         try {
           final index = await storage.queryPhonePdfIndex();
           final indexed = boundary.filterEntries(
               index['entries'] as List<Map<String, Object?>>);
           final complete = index['complete'] == true;
           if (complete) {
+            final volumes = Map<String, Object?>.from(index['volumes'] as Map);
+            final direct = await PhoneWhatsAppPdfDiscovery.supplement(
+              roots: roots, volumes: volumes, indexed: indexed, boundary: boundary,
+            );
+            hasDirectWhatsAppRows = direct.isNotEmpty;
+            final verified = [...indexed, ...direct];
             mediaStoreComplete = true;
-            mediaStoreVolumes =
-                Map<String, Object?>.from(index['volumes'] as Map);
-            entries.addAll(indexed);
+            mediaStoreVolumes = volumes;
+            entries.addAll(verified);
             final completeVolumes = <String, List<Map<String, Object?>>>{
               for (final volume in mediaStoreVolumes.keys)
                 'media:$volume': <Map<String, Object?>>[],
             };
-            for (final item in indexed) {
+            for (final item in verified) {
               final uri = item['uri'] as String? ?? '';
               if (uri.isNotEmpty) seen.add(uri);
               final volume = item['volumeName'] as String?;
@@ -1086,10 +1142,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             } catch (_) {
               // Recent metadata is optional; user PDFs and scan remain intact.
             }
-            if (mounted) setState(() {
+            if (mounted) {
+              setState(() {
               _phoneEntries = List<Map<String, Object?>>.from(entries);
               _phoneScanCompleted = true;
             });
+            }
           }
         } catch (_) {
           // Unsupported provider/API falls back to the bounded SAF/file scan.
@@ -1102,7 +1160,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         final firstLevelEntries = <Map<String, Object?>>[];
         for (var index = 0; index < roots.length; index++) {
           final root = roots[index];
-          final label = Platform.isAndroid && index == 0
+          final label = _phoneAndroid && index == 0
               ? 'Internal' : root['name']!;
           try {
             final children = await storage.listDirectory(root['uri']!);
@@ -1145,10 +1203,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         // when MediaStore could not produce a complete index.
         if (mediaStoreComplete && uri.startsWith('file://')) continue;
         if (!mediaStoreComplete && uri.startsWith('file://') &&
-            Platform.isAndroid && hasAllFilesAccess) {
+            _phoneAndroid && hasAllFilesAccess) {
           // Native file-tree recursion is the safe fallback for failed volumes.
         }
-        final label = Platform.isAndroid && index == 0
+        final label = _phoneAndroid && index == 0
             ? 'Internal' : root['name']!;
         try {
           final found = await storage.listStorageTreeRecursively(
@@ -1169,11 +1227,15 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           }
           for (final item in found) {
             if (boundary.isManagedEntry(item,
-                scanRootUri: uri, rootLabel: label)) continue;
+                scanRootUri: uri, rootLabel: label)) {
+              continue;
+            }
             final itemUri = item['uri'] as String? ?? '';
             if (item['isDirectory'] != true &&
                 itemUri.isNotEmpty &&
-                !seen.add(itemUri)) continue;
+                !seen.add(itemUri)) {
+              continue;
+            }
             entries.add(item);
           }
         } catch (error) {
@@ -1214,10 +1276,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       } else {
         await _persistPhoneStorageIndexCache(roots, entries);
       }
-      _phoneMediaStoreReady = mediaStoreComplete;
+      // A direct row may appear in MediaStore later with a different URI.
+      // Reconcile the complete listing instead of risking duplicate aliases.
+      _phoneMediaStoreReady = mediaStoreComplete && !hasDirectWhatsAppRows;
       _phoneLastMediaVolumes = mediaStoreVolumes;
       _phoneLastRoots = roots;
-      if (mediaStoreComplete && inaccessibleRoots == 0 &&
+      if (_phoneMediaStoreReady && inaccessibleRoots == 0 &&
           roots.every((root) => (root['uri'] ?? '').startsWith('file://'))) {
         _phoneFullVerifiedAt = DateTime.now();
         _phoneFullVerifiedVolumes = Map<String, Object?>.from(mediaStoreVolumes);
@@ -1230,7 +1294,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       });
       if (openBrowser && !widget.phoneOnly) {
         await _showRecursiveStoragePdfs(
-            Platform.isIOS ? 'Files' : 'Internal Storage',
+            _phoneIOS ? 'Files' : 'Internal Storage',
             boundary.filterEntries(entries));
       }
       if(inaccessibleRoots>0 && mounted) _message('$inaccessibleRoots granted location(s) could not be read; they were not marked empty.');
@@ -1316,6 +1380,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     // can appear in Recent, without deleting the PDFs themselves.
     final cutoff = DateTime.now().toUtc();
     ++_recentLoadGeneration; // An older async read must not refill Recent.
+    ++_phoneRecentLoadGeneration;
     try {
       await PhoneRecentHistory.clearRecent();
       await _repository.clearOpenedHistory();
@@ -1699,18 +1764,18 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         final name = row['name'];
         if (row['isDirectory'] == true || row['isInaccessible'] == true ||
             uri is! String || uri.isEmpty || name is! String ||
-            !name.toLowerCase().endsWith('.pdf')) continue;
+            !name.toLowerCase().endsWith('.pdf')) {
+          continue;
+        }
         candidates.putIfAbsent(uri, () => row);
       }
       final files = candidates.values.toList(growable: false);
-      final query = TextEditingController();
-      Map<String, Object?>? selected;
-      try {
-        selected = await showDialog<Map<String, Object?>>(
+      var searchTerm = '';
+      final selected = await showDialog<Map<String, Object?>>(
           context: context,
           builder: (dialog) => StatefulBuilder(
             builder: (dialog, update) {
-              final term = query.text.trim().toLowerCase();
+              final term = searchTerm.trim().toLowerCase();
               final matches = files.where((row) =>
                 (row['name'] as String).toLowerCase().contains(term))
                   .take(50).toList(growable: false);
@@ -1721,9 +1786,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                   child: Column(children: [
                     const Text('Choose the corresponding PDF on this device.'),
                     TextField(
-                      controller: query,
                       decoration: const InputDecoration(labelText: 'Search files'),
-                      onChanged: (_) => update(() {}),
+                      onChanged: (value) => update(() { searchTerm = value; }),
                     ),
                     Expanded(child: ListView.builder(
                       itemCount: matches.length,
@@ -1743,10 +1807,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               );
             },
           ),
-        );
-      } finally {
-        query.dispose();
-      }
+      );
       if (selected == null) return;
       final uri = selected['uri'] as String;
       final name = selected['name'] as String;
@@ -1895,33 +1956,16 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       // not stored documents. Reopening or adding a PDF makes it recent again.
       final boundary =
           await StorageLocationService.instance.gridStorageBoundary();
+      if (!mounted || generation != _recentLoadGeneration) return;
       _gridBoundary = boundary;
+      // Phone Recent is preference-backed; publish independently of Grid SQL.
+      unawaited(_loadPhoneRecent());
       final since = await GridRecentHistory.lastClearedAt();
       final recentDocuments =
           await _repository.recentActivity(limit: 20, since: since);
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getStringList('docsgrid_phone_recent_v1') ?? const <String>[];
-      final phone = <Map<String, Object?>>[];
-      for (final item in saved) {
-        try {
-          final decoded = jsonDecode(item);
-          if (decoded is Map && decoded['uri'] is String && decoded['name'] is String) {
-            phone.add(Map<String, Object?>.from(decoded));
-          }
-        } catch (_) {
-          // Skip malformed optional recent metadata without affecting PDFs.
-        }
-      }
-      final unlinkedRecent = (await PhonePortableState.pending())
-          .where((item) => item['wasRecent'] == true)
-          .toList(growable: false);
-      final visiblePhone = boundary.filterEntries(
-          [...unlinkedRecent, ...phone]);
       if (!mounted || generation != _recentLoadGeneration) return;
       setState(() {
         _gridRecent = recentDocuments;
-        _phoneRecent =
-            visiblePhone.take(20).toList(growable: false);
         _liveGridRecentLoaded = true;
         _cachedGridRecentNames = const [];
       });
@@ -1938,6 +1982,34 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
+  Future<void> _loadPhoneRecent() async {
+    final generation = ++_phoneRecentLoadGeneration;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList('docsgrid_phone_recent_v1') ?? const <String>[];
+      final phone = <Map<String, Object?>>[];
+      for (final item in saved) {
+        try {
+          final decoded = jsonDecode(item);
+          if (decoded is Map && decoded['uri'] is String && decoded['name'] is String) {
+            phone.add(Map<String, Object?>.from(decoded));
+          }
+        } catch (_) {
+          // Skip malformed optional recent metadata without affecting PDFs.
+        }
+      }
+      final unlinkedRecent = (await PhonePortableState.pending())
+          .where((item) => item['wasRecent'] == true)
+          .toList(growable: false);
+      final visiblePhone = _gridBoundary.filterEntries(
+          [...unlinkedRecent, ...phone]);
+      if (!mounted || generation != _phoneRecentLoadGeneration) return;
+      setState(() => _phoneRecent = visiblePhone.take(20).toList(growable: false));
+    } catch (_) {
+      // Preserve the last successful Phone Recent list on metadata failure.
+    }
+  }
+
   Future<void> _recordPhoneRecent(String uri, String name) async {
     try {
       final matchingEntries =
@@ -1950,9 +2022,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       await PhoneRecentHistory.recordOpened(
         uri, name, sizeBytes: bytes, folderPath: folderPath,
       );
-      if (mounted && !widget.phoneOnly) {
-        await _loadRecentDocuments();
-      }
+      // The durable write publishes openedChanges to the mounted Home tab.
+      // No Grid query or full Phone scan is needed to show this shortcut.
     } catch (_) {
       // Failure to save optional recent metadata must not affect PDF opening.
     }
@@ -2228,9 +2299,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   Future<bool> _rename(DocumentRecord document) async {
     final controller = TextEditingController(text: document.name);
+    ModalRoute<String>? dialogRoute;
     final value = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) {
+        dialogRoute = ModalRoute.of<String>(context);
+        return AlertDialog(
         title: const Text('Rename PDF'),
         content: TextField(
           controller: controller,
@@ -2241,8 +2315,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(context, controller.text), child: const Text('Save')),
         ],
-      ),
+        );
+      },
     );
+    await dialogRoute?.completed;
     controller.dispose();
     if (value == null) return false;
     try {
@@ -2256,8 +2332,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _addReminder(DocumentRecord document) async {
-    final title = TextEditingController(text: 'Renewal - ${document.name}');
-    final note = TextEditingController();
+    var reminderTitle = 'Renewal - ${document.name}';
+    var reminderNote = '';
     var selected = DateTime.now().add(const Duration(days: 1));
     final saved = await showDialog<bool>(
       context: context,
@@ -2266,8 +2342,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           scrollable: true,
           title: const Text('Add to reminder'),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(controller: title, decoration: const InputDecoration(labelText: 'Reminder title')),
-            TextField(controller: note, maxLines: 2, decoration: const InputDecoration(labelText: 'Note (optional)')),
+            TextFormField(initialValue: reminderTitle,
+                onChanged: (value) => reminderTitle = value,
+                decoration: const InputDecoration(labelText: 'Reminder title')),
+            TextFormField(initialValue: reminderNote, maxLines: 2,
+                onChanged: (value) => reminderNote = value,
+                decoration: const InputDecoration(labelText: 'Note (optional)')),
             ListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Date & time'),
@@ -2276,29 +2356,24 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 final date = await showDatePicker(context: context, initialDate: selected, firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650)));
                 if (date == null || !context.mounted) return;
                 final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(selected));
-                if (time != null) refresh(() => selected = DateTime(date.year, date.month, date.day, time.hour, time.minute));
+                if (time != null && context.mounted) refresh(() => selected = DateTime(date.year, date.month, date.day, time.hour, time.minute));
               },
             ),
           ]),
           actions: [
             TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
             FilledButton(onPressed: () {
-              if (title.text.trim().isNotEmpty && selected.isAfter(DateTime.now())) Navigator.pop(dialogContext, true);
+              if (reminderTitle.trim().isNotEmpty && selected.isAfter(DateTime.now())) Navigator.pop(dialogContext, true);
             }, child: const Text('Save')),
           ],
         ),
       ),
     );
-    await WidgetsBinding.instance.endOfFrame;
-    final reminderTitle = title.text.trim();
-    final reminderNote = note.text.trim();
-    title.dispose();
-    note.dispose();
-    if (saved != true) return;
+    if (saved != true || !mounted) return;
     try {
       await ReminderRepository().create(
-        title: reminderTitle,
-        note: reminderNote,
+        title: reminderTitle.trim(),
+        note: reminderNote.trim(),
         remindAt: selected,
         documentId: document.id,
       );
@@ -2683,9 +2758,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           ? currentName.substring(0, currentName.length - 4)
           : currentName,
     );
+    ModalRoute<String>? dialogRoute;
     final requested = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) {
+        dialogRoute = ModalRoute.of<String>(dialogContext);
+        return AlertDialog(
         title: const Text('Rename PDF'),
         content: TextField(
           controller: controller,
@@ -2700,8 +2778,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             child: const Text('Rename'),
           ),
         ],
-      ),
+        );
+      },
     );
+    await dialogRoute?.completed;
     controller.dispose();
     if (requested == null) return false;
     final clean = requested.trim();
@@ -2753,7 +2833,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     List<Map<String, Object?>> selected,
   ) async {
     if (selected.isEmpty) return false;
-    final storage = StorageLocationService.instance;
+    final storage = _phoneStorage;
     List<Map<String, String>> roots = [];
     try {
       roots = await storage.accessibleStorageRoots();
@@ -3016,7 +3096,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   /// The Phone three-dot Move action changes only the physical Phone file.
   /// Grid's PDF metadata, folders and duplicate rules are never modified.
   Future<bool> _movePhonePdfWithinPhone(String uri, String name) async {
-    final storage = StorageLocationService.instance;
+    final storage = _phoneStorage;
     List<Map<String, String>> roots;
     try {
       roots = await storage.accessibleStorageRoots();
@@ -3122,6 +3202,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
 
     if (phoneRoot != null) await refreshPhoneFolders();
+    if (!mounted) return;
     final selected = await showDialog<({String location, String? folderId, String? uri})>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
@@ -3130,7 +3211,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const Text('Location'),
             DropdownButtonFormField<String>(
-              value: location,
+              initialValue: location,
               items: [
                 const DropdownMenuItem(value: 'grid', child: Text('Grid')),
                 DropdownMenuItem(value: 'internal', enabled: phoneRoot != null, child: const Text('Internal storage')),
@@ -3154,7 +3235,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               )
             else
               DropdownButtonFormField<String>(
-                value: phoneFolderUri,
+                initialValue: phoneFolderUri,
                 isExpanded: true,
                 items: [
                   if (phoneRoot != null) DropdownMenuItem(value: phoneRoot, child: const Text('Root')),
@@ -3169,14 +3250,19 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 label: const Text('Create folder'),
                 onPressed: () async {
                   final controller = TextEditingController();
-                  final name = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+                  ModalRoute<String>? folderNameRoute;
+                  final name = await showDialog<String>(context: context, builder: (ctx) {
+                    folderNameRoute = ModalRoute.of<String>(ctx);
+                    return AlertDialog(
                     title: const Text('Create folder'),
                     content: TextField(controller: controller, autofocus: true, decoration: const InputDecoration(labelText: 'Folder name')),
                     actions: [
                       TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
                       FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('Create')),
                     ],
-                  ));
+                    );
+                  });
+                  await folderNameRoute?.completed;
                   controller.dispose();
                   if (name == null || name.isEmpty) return;
                   try {
@@ -3251,7 +3337,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   Widget build(BuildContext context) {
     if (widget.phoneOnly) {
       return PhoneStorageBrowserScreen(
-        rootName: Platform.isIOS ? 'Files' : 'Internal Storage',
+        rootName: _phoneIOS ? 'Files' : 'Internal Storage',
         entries: _phoneEntries,
         onOpenPdf: _openExternalStoragePdf,
         onMovePdf: _movePhonePdfToGrid,
@@ -4233,9 +4319,11 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
       await action(_selectedItems);
       if (mounted) Navigator.of(context).pop();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Action failed: $error')),
       );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -4248,9 +4336,11 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
       final completed = await widget.onDelete(_selectedItems);
       if (completed && mounted) Navigator.of(context).pop();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Delete failed: $error')),
       );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -4434,9 +4524,11 @@ class _PhoneRecentSelectionScreenState extends State<_PhoneRecentSelectionScreen
       await action(_chosen);
       if (mounted) Navigator.of(context).pop();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Action failed: $error')),
       );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -4449,9 +4541,11 @@ class _PhoneRecentSelectionScreenState extends State<_PhoneRecentSelectionScreen
       final completed = await widget.onDelete(_chosen);
       if (completed && mounted) Navigator.of(context).pop();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Delete failed: $error')),
       );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }

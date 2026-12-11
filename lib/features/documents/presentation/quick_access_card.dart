@@ -82,8 +82,10 @@ class _QuickAccessCardState extends State<QuickAccessCard> {
   Future<void> _open(QuickPin pin) async {
     try { await widget.onOpen(pin); }
     catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Shortcut is unavailable.')));
+      }
     }
     if (mounted) await _load();
   }
@@ -167,9 +169,11 @@ class _AddPinScreenState extends State<_AddPinScreen> {
     try {
       final choices = await _repository.choices(_kind);
       final pins = await _repository.list();
-      if (mounted && generation == _generation) setState(() {
+      if (mounted && generation == _generation) {
+        setState(() {
         _choices = choices; _pinned = pins.map((p) => p.key).toSet(); _loading = false;
       });
+      }
     } catch (_) {
       if (mounted && generation == _generation) setState(() { _loading = false; _error = true; });
     }
@@ -217,7 +221,7 @@ class _EditPinsScreen extends StatefulWidget {
 
 class _EditPinsScreenState extends State<_EditPinsScreen> {
   final _repository = QuickAccessRepository();
-  late List<QuickPin> _pins = [...widget.initial];
+  late final List<QuickPin> _pins = [...widget.initial];
   bool _busy = false;
 
   Future<void> _remove(QuickPin pin) async {
@@ -246,10 +250,10 @@ class _EditPinsScreenState extends State<_EditPinsScreen> {
     body: Column(children: [
       Expanded(child: ReorderableListView.builder(
         itemCount: _pins.length,
-        onReorder: (oldIndex, newIndex) {
+        onReorderItem: (oldIndex, newIndex) {
           if (_busy) return;
           setState(() {
-            if (newIndex > oldIndex) newIndex--;
+            // Flutter already adjusts newIndex after removing the old item.
             _pins.insert(newIndex, _pins.removeAt(oldIndex));
           });
         },

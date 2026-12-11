@@ -28,6 +28,8 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
   Set<String> _hidden = {};
   List<Map<String,Object?>> _builtIns = [];
   final _categoryRepository = CategoryRepository();
+  final _countFutures = <String, Future<int>>{};
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -58,6 +60,7 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     try {
       final db = await _db;
       await _ensureTable(db);
@@ -66,10 +69,13 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
       final prefs = await db.query('settings', columns: ['value_json'], where: 'key = ?',
         whereArgs: [DocumentDefaults.hiddenKey], limit: 1);
       final hidden = SmartCollectionSelection.ids(prefs.isEmpty ? null : prefs.single['value_json']);
-      if (!mounted) return;
-      setState(() { _collections = rows; _builtIns = builtIns; _hidden = hidden; _loading = false; });
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _countFutures.clear();
+        _collections = rows; _builtIns = builtIns; _hidden = hidden; _loading = false;
+      });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() => _loading = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not load collections: $error')));
     }
@@ -127,8 +133,10 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
             'name = ? COLLATE NOCASE AND id != ?',
         whereArgs: [draft['name'], if (item != null) item['id']], limit: 1);
       if (duplicates.isNotEmpty) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('A Smart Collection with this name already exists.')));
+        }
         return;
       }
       final now = DateTime.now().toUtc().toIso8601String();
@@ -144,8 +152,10 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
       PortableSnapshotEvents.notifyDataChanged();
       await _load();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not save collection: $error')));
+      }
     }
   }
 
@@ -174,14 +184,14 @@ class _SmartCollectionsScreenState extends State<SmartCollectionsScreen> {
     final builtIn = item['built_in'] == true;
     final hidden = builtIn && _hidden.contains(item['id']);
     return FutureBuilder<int>(
-      future: _count(item),
+      future: _countFutures.putIfAbsent(item['id'] as String, () => _count(item)),
       builder: (context,snapshot) => Card(child: ListTile(
         leading: const CircleAvatar(child: Icon(Icons.auto_awesome_outlined)),
         title: Text(item['name'] as String),
         subtitle: Text(builtIn ? (item['rule_label'] as String) + (hidden ? ' · Hidden' : '') :
           [if ((item['category_id'] as String? ?? '').isNotEmpty) 'Category',
            if (_tagIds(item['tag_ids_json']).isNotEmpty) '${_tagIds(item['tag_ids_json']).length} tags',
-           if (SmartCollectionSelection(item).nameRule.isNotEmpty) 'Name: '+SmartCollectionSelection(item).nameRule,
+           if (SmartCollectionSelection(item).nameRule.isNotEmpty) 'Name: ${SmartCollectionSelection(item).nameRule}',
            SmartCollectionSelection(item).mode == 'manual_v2' ? 'Chosen PDFs only' : SmartCollectionSelection(item).mode == 'hybrid_v2' ? 'Automatic + chosen PDFs' : 'Automatic',
            'No file copies'].join(' · ')),
         trailing: Row(mainAxisSize:MainAxisSize.min,children:[
@@ -261,9 +271,11 @@ class _SmartCollectionResultsState extends State<_SmartCollectionResults> {
         document.storagePath, gridPdf: true,
       );
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not open PDF: $error')),
       );
+      }
     }
   }
 
@@ -289,7 +301,9 @@ class _SmartCollectionResultsState extends State<_SmartCollectionResults> {
                 itemBuilder: (_) => const [PopupMenuItem(value:'details',child:Text('Details'))],
                 onSelected: (_) async {
                   final doc=await DocumentRepository().getById(row['id'] as String);
-                  if(doc!=null && mounted) await PdfDetailsDialog.showGrid(context,doc);
+                  if (doc != null && context.mounted) {
+                    await PdfDetailsDialog.showGrid(context, doc);
+                  }
                 }),
               onTap: () => _openPdf(row),
             );
@@ -457,9 +471,11 @@ class _SmartCollectionEditorState extends State<_SmartCollectionEditor> {
       }
       _schedulePreview();
     } catch(error) {
-      if(mounted) await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+      if(mounted) {
+        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
         title:const Text('Could not load Grid PDFs'),content:Text(error.toString()),
         actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
+      }
     } finally {
       if(mounted) setState(()=>_choosing=false);
     }
@@ -517,7 +533,7 @@ class _SmartCollectionEditorState extends State<_SmartCollectionEditor> {
           decoration:const InputDecoration(labelText:'PDF name contains (optional)')),
         const SizedBox(height: 12),
         DropdownButtonFormField<String>(
-          value: _category, isExpanded: true,
+          initialValue: _category, isExpanded: true,
           decoration: const InputDecoration(labelText: 'Category'),
           items: [
             const DropdownMenuItem(value: '', child: Text('Any category')),

@@ -50,7 +50,7 @@ class OldDocsGridSourceDiscovery {
     DateTime? currentInstallAtUtc,
     bool strict = false,
   }) async {
-    if (!await root.exists()) return null;
+    if (!await root.exists()) { return null; }
     final canonical = Directory(p.join(root.path, 'My Files'));
     final system = Directory(p.join(root.path, 'System'));
     // A prior installation may have only a backup or only PDF folders.
@@ -86,7 +86,7 @@ class OldDocsGridSourceDiscovery {
     final hasArchive = await _hasArchivedBackup(backups, currentInstallAtUtc, strict: strict);
     final hasPdfs = await _containsPdf(documents, currentInstallAtUtc, strict: strict) ||
         await _containsPdf(library, currentInstallAtUtc, strict: strict);
-    if (!hasMetadata && !hasArchive && !hasPdfs) return null;
+    if (!hasMetadata && !hasArchive && !hasPdfs) { return null; }
 
     return <String, String>{
       'rootUri': root.uri.toString(),
@@ -110,21 +110,21 @@ class OldDocsGridSourceDiscovery {
 
   static Future<bool> _hasCompletedSnapshot(
       Directory database, DateTime? installedAt, {required bool strict}) async {
-    if (!await database.exists()) return false;
+    if (!await database.exists()) { return false; }
     try {
       await for (final entry in database.list(followLinks: false)) {
         if (entry is! Directory ||
-            !p.basename(entry.path).startsWith('snapshot_')) continue;
+            !p.basename(entry.path).startsWith('snapshot_')) { continue; }
         final manifest = File(p.join(entry.path, 'manifest.json'));
-        if (!await manifest.exists()) continue;
+        if (!await manifest.exists()) { continue; }
         try {
-          if (await manifest.length() > 128 * 1024) continue;
+          if (await manifest.length() > 128 * 1024) { continue; }
           final contents = jsonDecode(await manifest.readAsString());
           if (contents is! Map ||
               contents['format'] != 'DocsGridPortableData' ||
-              contents['formatVersion'] != 1) continue;
+              contents['formatVersion'] != 1) { continue; }
           final tables = contents['tables'];
-          if (tables is! Map) continue;
+          if (tables is! Map) { continue; }
           if (installedAt != null) {
             final createdAt = DateTime.tryParse(
                 contents['createdAtUtc'] as String? ?? '');
@@ -154,14 +154,14 @@ class OldDocsGridSourceDiscovery {
 
   static Future<bool> _hasArchivedBackup(
       Directory backupRoot, DateTime? installedAt, {required bool strict}) async {
-    if (!await backupRoot.exists()) return false;
+    if (!await backupRoot.exists()) { return false; }
     final candidates = <Directory>[
       backupRoot,
       Directory(p.join(backupRoot.path, 'Full')),
       Directory(p.join(backupRoot.path, 'Database')),
     ];
     for (final folder in candidates) {
-      if (!await folder.exists()) continue;
+      if (!await folder.exists()) { continue; }
       try {
         await for (final entry in folder.list(followLinks: false)) {
           if (entry is File && p.extension(entry.path).toLowerCase() == '.zip' &&
@@ -188,7 +188,7 @@ class OldDocsGridSourceDiscovery {
 
   static Future<bool> _containsPdf(
       Directory directory, DateTime? installedAt, {required bool strict}) async {
-    if (!await directory.exists()) return false;
+    if (!await directory.exists()) { return false; }
     // Iterative, streamed traversal: no fixed entry count or folder depth.
     // Only known managed roots reach this function; never follow symlinks,
     // hidden folders, or read PDF bytes. Stop at the first qualifying PDF.

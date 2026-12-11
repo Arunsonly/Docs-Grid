@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
@@ -61,7 +62,7 @@ class GridExternalIndex {
   }
 
   Future<List<Map<String, Object?>>> _at(DatabaseExecutor executor, String path, String? nativeUri) {
-    final locations = <String>{path, if (localPath(path) != null) Uri.file(path).toString(), if (nativeUri != null) nativeUri}.toList();
+    final locations = <String>{path, if (localPath(path) != null) Uri.file(path).toString(), ?nativeUri}.toList();
     // SQLite can otherwise prefer the deleted_at index and walk every
     // active record. Force the exact storage locator index for this lookup.
     return executor.rawQuery(
@@ -233,7 +234,9 @@ class GridExternalIndex {
         final a = uri.pathSegments;
         final b = parent.pathSegments;
         if (uri.authority != parent.authority || a.length < 4 || b.length < 2 ||
-            a[0] != 'tree' || b[0] != 'tree' || a[1] != b[1]) continue;
+            a[0] != 'tree' || b[0] != 'tree' || a[1] != b[1]) {
+          continue;
+        }
         // An unfiled row can also belong to a previously selected SAF tree.
         // Do not infer absence for an opaque root locator never seen in this directory.
         if (folderId == null && !entries.containsKey(key)) {
@@ -289,7 +292,9 @@ class GridExternalIndex {
       for (final item in entries.entries) {
         if (!expected.containsKey(item.key) &&
             (missingSizes.contains(0) || item.value['sizeKnown'] != true ||
-             missingSizes.contains(item.value['size']))) candidates.add(item.key);
+             missingSizes.contains(item.value['size']))) {
+          candidates.add(item.key);
+        }
         if (candidates.length > 32) break;
       }
       // A mass/ambiguous change must not turn a metadata reconciliation
@@ -314,7 +319,9 @@ class GridExternalIndex {
         final v = verified[entry.key];
         return v == null || v['name'] != entry.value['name'] || v['size'] != entry.value['size'] ||
           v['lastModified'] != entry.value['lastModified'];
-      })) return empty;
+      })) {
+        return empty;
+      }
       final result = await applyPaths(changed, scopeFor: (key) => all.contains(key) ? directory : null,
         probe: (key) async {
           final item = verified[key];
@@ -359,6 +366,12 @@ class GridExternalResult {
 
 /// A single app-lifetime native observer; no periodic storage scan.
 class GridExternalSync {
+  GridExternalSync({@visibleForTesting Stream<dynamic>? eventsForTesting,
+    @visibleForTesting Database? databaseForTesting})
+    : _testEvents = eventsForTesting, _testDatabase = databaseForTesting;
+  final Stream<dynamic>? _testEvents;
+  final Database? _testDatabase;
+  bool get _enabled => Platform.isAndroid || _testEvents != null;
   static const _channel = MethodChannel('docsgrid/grid_external');
   static const _events = EventChannel('docsgrid/grid_external_events');
   StreamSubscription<dynamic>? _subscription;
@@ -373,8 +386,8 @@ class GridExternalSync {
   bool _working = false, _watching = false, _watchPending = false, _disposed = false;
 
   void start() {
-    if (!Platform.isAndroid || _disposed || _subscription != null) return;
-    _subscription = _events.receiveBroadcastStream().listen((dynamic event) {
+    if (!_enabled || _disposed || _subscription != null) return;
+    _subscription = (_testEvents ?? _events.receiveBroadcastStream()).listen((dynamic event) {
       if (_disposed) return;
       if (event is String) {
         _retries.remove(event);
@@ -393,7 +406,7 @@ class GridExternalSync {
   }
 
   void refreshWatches({bool reconcile = false}) {
-    if (!Platform.isAndroid || _disposed || _subscription == null) return;
+    if (!_enabled || _disposed || _subscription == null) return;
     _watchPending = true;
     _reconcileRequested = _reconcileRequested || reconcile;
     _watchDebounce?.cancel();
@@ -407,7 +420,7 @@ class GridExternalSync {
     final reconcile = _reconcileRequested;
     _reconcileRequested = false;
     try {
-      final db = await AppDatabase.instance.database;
+      final db = _testDatabase ?? await AppDatabase.instance.database;
       final rows = await db.query('folders', columns: ['id', 'storage_uri_or_relative_path'], where: 'deleted_at IS NULL');
       final directories = <String, String?>{};
       for (final row in rows) {
@@ -460,7 +473,7 @@ class GridExternalSync {
     _paths.removeAll(paths);
     try {
       await StorageMigrationGate.waitUntilReady();
-      final db = await AppDatabase.instance.database;
+      final db = _testDatabase ?? await AppDatabase.instance.database;
       final index = GridExternalIndex(db);
       final result = await index.applyPaths(paths,
         probe: (path) async => (await _channel.invokeMapMethod<String, Object?>('probe', path)) ?? const {'state': 'unknown'},

@@ -5,7 +5,6 @@ import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
-import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
@@ -55,6 +54,53 @@ void main() {
         where: "state != 'completed'"), isEmpty);
   });
 
+  for (final otherActive in [true, false]) {
+    test('permanent delete retains shared physical PDF (active: $otherActive)', () async {
+      final database = await db();
+      addTearDown(database.close);
+      final dir = await Directory.systemTemp.createTemp('docsgrid_shared_trash_');
+      addTearDown(() async { if (await dir.exists()) await dir.delete(recursive: true); });
+      final file = File('${dir.path}/shared.pdf');
+      const bytes = [1, 2, 3, 4];
+      await file.writeAsBytes(bytes);
+      final checksum = sha256.convert(bytes).toString();
+      await addTrash(database, 'remove', file.path, checksum);
+      await addTrash(database, 'retain', file.path, checksum);
+      if (otherActive) {
+        await database.update('documents', {'deleted_at': null},
+            where: 'id = ?', whereArgs: ['retain']);
+      }
+      final repo = DocumentRepository(database: AppDatabase.forTesting(() async => database));
+      await repo.permanentlyDelete((await repo.listTrash()).firstWhere((row) => row.id == 'remove'));
+      expect(await file.readAsBytes(), bytes);
+      expect(await database.query('documents', where: 'id = ?', whereArgs: ['remove']), isEmpty);
+      expect(await database.query('documents', where: 'id = ?', whereArgs: ['retain']), hasLength(1));
+      if (!otherActive) {
+        await repo.permanentlyDelete((await repo.listTrash()).single);
+        expect(await file.exists(), isFalse);
+      }
+    });
+  }
+
+  test('legacy path and file URI aliases keep a shared physical PDF safe', () async {
+    final database = await db();
+    addTearDown(database.close);
+    final dir = await Directory.systemTemp.createTemp('docsgrid_alias_trash_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/shared.pdf');
+    const bytes = [1, 2, 3, 4];
+    await file.writeAsBytes(bytes);
+    final checksum = sha256.convert(bytes).toString();
+    await addTrash(database, 'remove', file.path, checksum);
+    await addTrash(database, 'retain', file.uri.toString(), checksum);
+    await database.update('documents', {'deleted_at': null},
+        where: 'id = ?', whereArgs: ['retain']);
+    final repo = DocumentRepository(database: AppDatabase.forTesting(() async => database));
+    await repo.permanentlyDelete((await repo.listTrash()).single);
+    expect(await file.readAsBytes(), bytes);
+    expect((await repo.getById('retain'))?.storagePath, file.uri.toString());
+  });
+
   test('rename preserves bytes, identity and saved hash', () async {
     final database = await db();
     addTearDown(database.close);
@@ -80,7 +126,7 @@ void main() {
   });
 
   // Real repository, SQLite and file bytes; only the OS provider is simulated.
-  for (final scenario in ['verified', 'bad checksum', 'shared original', 'deleted destination']) {
+  for (final scenario in ['verified', 'bad checksum', 'shared original', 'deleted destination', 'storage full']) {
     test('provider move preserves data: $scenario', () async {
       final database = await db();
       addTearDown(database.close);
@@ -113,6 +159,9 @@ void main() {
           case 'copyPdf':
             expect(args['sourceUri'], original.uri.toString());
             expect(args['parentUri'], 'content://fixture/destination');
+            if (scenario == 'storage full') {
+              throw PlatformException(code: 'ENOSPC', message: 'No space left on device');
+            }
             if (scenario == 'bad checksum') {
               await target.writeAsBytes([5, 6, 7, 8]);
             } else {
@@ -133,8 +182,11 @@ void main() {
       final repo = DocumentRepository(database: AppDatabase.forTesting(() async => database));
       final record = (await repo.getById('move'))!;
       final move = repo.moveToFolder(record, 'target', destinationUri: 'content://fixture/destination');
-      if (scenario == 'bad checksum' || scenario == 'deleted destination') {
-        await expectLater(move, throwsStateError);
+      if (scenario == 'bad checksum' || scenario == 'deleted destination' ||
+          scenario == 'storage full') {
+        await expectLater(move, scenario == 'storage full'
+            ? throwsA(isA<PlatformException>())
+            : throwsStateError);
         final preserved = (await repo.getById(record.id))!;
         expect(preserved.storagePath, original.path);
         expect(preserved.folderId, isNull);

@@ -57,11 +57,21 @@ enum BackupRestoreSection {
 /// This service never uploads document contents to a remote server.
 class DocumentToolsService {
   DocumentToolsService({AppDatabase? database,
-    @visibleForTesting Future<Map<String, String>> Function()? snapshotLocations,
-  }) : _database = database ?? AppDatabase.instance,
-       _snapshotLocations = snapshotLocations;
+    @visibleForTesting this._snapshotLocations,
+    @visibleForTesting this._recoveryLocations,
+    @visibleForTesting this._archiveLocations,
+    @visibleForTesting this._iosRecoveryStorage,
+  }) : _database = database ?? AppDatabase.instance;
 
   final Future<Map<String, String>> Function()? _snapshotLocations;
+  final Future<Map<String, String>> Function()? _recoveryLocations;
+  final Future<Map<String, String>> Function()? _archiveLocations;
+  final StorageLocationService? _iosRecoveryStorage;
+
+  Future<Map<String, String>> _manualArchiveLocations() async =>
+      await (_archiveLocations?.call() ?? (Platform.isIOS
+          ? StorageLocationService.iosPrivateArchiveLocations()
+          : StorageLocationService.instance.portableDataLocationsIfAvailable()));
 
   final AppDatabase _database;
   static const _uuid = Uuid();
@@ -349,8 +359,8 @@ class DocumentToolsService {
   /// A provider failure must never invalidate or delete the local backup.
   /// Verified provider bytes do not prove completion of cloud upload.
   Future<bool> publishIosRecoveryArchive(File archive) async {
-    if (!Platform.isIOS) return false;
-    final storage = StorageLocationService.instance;
+    if (!Platform.isIOS && _iosRecoveryStorage == null) return false;
+    final storage = _iosRecoveryStorage ?? StorageLocationService.instance;
     final destination = await storage.iosRecoveryDestination();
     if (destination == null) return false;
     final manifest = await BackupChain.manifest(archive);
@@ -380,9 +390,7 @@ class DocumentToolsService {
   }
 
   Future<List<BackupChainUsage>> manualBackupUsage() async {
-    final locations = Platform.isIOS
-        ? await StorageLocationService.iosPrivateArchiveLocations()
-        : await StorageLocationService.instance.portableDataLocationsIfAvailable();
+    final locations = await _manualArchiveLocations();
     final uri = locations['fullBackupsUri'];
     if (uri == null || !uri.startsWith('file://')) return const [];
     return BackupChain.usage(Directory(Uri.parse(uri).toFilePath()));
@@ -416,7 +424,7 @@ class DocumentToolsService {
           throw StateError('Backup series contains an unexpected directory.');
         }
         final name = item['name'] as String? ?? '';
-        if (name != series + '.zip' &&
+        if (name != '$series.zip' &&
             !RegExp(r'^I[0-9]{3,}\.zip$').hasMatch(name)) {
           throw StateError('Backup series contains an unknown file.');
         }
@@ -444,9 +452,7 @@ class DocumentToolsService {
       throw ArgumentError('Choose a writable external folder.');
     }
     final storage = StorageLocationService.instance;
-    final locations = Platform.isIOS
-        ? await StorageLocationService.iosPrivateArchiveLocations()
-        : await storage.portableDataLocationsIfAvailable();
+    final locations = await _manualArchiveLocations();
     final rootUri = locations['fullBackupsUri'];
     if (rootUri == null || !rootUri.startsWith('file://')) {
       throw StateError('The local Full Backup folder is not available.');
@@ -474,8 +480,7 @@ class DocumentToolsService {
     final children = await storage.listDirectory(destinationTreeUri);
     final exportName = legacy ? id : id;
     if (children.any((entry) => entry['name'] == exportName)) {
-      throw StateError('This destination already contains ' + exportName +
-          '. Select another folder; no existing backup will be overwritten.');
+      throw StateError('This destination already contains $exportName. Select another folder; no existing backup will be overwritten.');
     }
     final destination = legacy ? destinationTreeUri :
         await storage.createDirectory(
@@ -499,9 +504,7 @@ class DocumentToolsService {
   });
 
   Future<void> shareManualBackupSeries(String seriesId) async {
-    final locations = Platform.isIOS
-        ? await StorageLocationService.iosPrivateArchiveLocations()
-        : await StorageLocationService.instance.portableDataLocationsIfAvailable();
+    final locations = await _manualArchiveLocations();
     final uri = locations['fullBackupsUri'];
     if (uri == null || !uri.startsWith('file://')) {
       throw StateError('Select a readable DocsGrid backup.');
@@ -531,9 +534,7 @@ class DocumentToolsService {
 
   Future<int> deleteManualBackupSeries(String seriesId) =>
       _withRecoveryLock(() async {
-    final locations = Platform.isIOS
-        ? await StorageLocationService.iosPrivateArchiveLocations()
-        : await StorageLocationService.instance.portableDataLocationsIfAvailable();
+    final locations = await _manualArchiveLocations();
     final uri = locations['fullBackupsUri'];
     if (uri == null || !uri.startsWith('file://')) {
       throw StateError('Backup folder is not accessible.');
@@ -1031,7 +1032,9 @@ class DocumentToolsService {
       if (p.basename(directory.path).toLowerCase() == 'full') {
         await for (final child in directory.list(followLinks: false)) {
           if (child is! Directory ||
-              !BackupChain.validSeriesName(p.basename(child.path))) continue;
+              !BackupChain.validSeriesName(p.basename(child.path))) {
+            continue;
+          }
           await for (final member in child.list(followLinks: false)) {
             if (member is File &&
                 p.extension(member.path).toLowerCase() == '.zip') {
@@ -1131,7 +1134,7 @@ class DocumentToolsService {
     String? additionalDocumentsUri,
   }) async {
     await StorageMigrationGate.waitUntilReady();
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!Platform.isAndroid && !Platform.isIOS && _recoveryLocations == null) {
       throw UnsupportedError(
         'Automatic shared-media recovery is currently Android-only.',
       );
@@ -1142,9 +1145,9 @@ class DocumentToolsService {
 
     final storage = StorageLocationService.instance;
     // iOS recovery scans only the explicitly selected source.
-    final locations = Platform.isIOS
-        ? const <String, String>{}
-        : await storage.portableDataLocationsIfAvailable();
+    final locations = await (_recoveryLocations?.call() ?? (Platform.isIOS
+        ? Future.value(const <String, String>{})
+        : storage.portableDataLocationsIfAvailable()));
     final documentsRoot = locations['documentsUri'];
     final foldersRoot = locations['libraryUri'];
     if (documentsRoot == null && foldersRoot == null &&
@@ -1252,8 +1255,8 @@ class DocumentToolsService {
       );
     }
 
-    final folderRepository = FolderRepository();
-    final documentRepository = DocumentRepository();
+    final folderRepository = FolderRepository(database: _database);
+    final documentRepository = DocumentRepository(database: _database);
 
     // Reuse paths already restored from a metadata snapshot. This makes
     // repeated recovery idempotent and prevents duplicate nested folders.
@@ -1883,7 +1886,7 @@ Future<int?> _restoreBackupLocked(
         matchedRowsBySourceId[oldId] = candidate;
       } else {
         folderIdMap[oldId] = !replaceExisting && existingFolderIds.contains(oldId)
-            ? _uuid.v5(Uuid.NAMESPACE_URL, 'DocsGrid/folder/${manifest['backupId']}/$oldId')
+            ? _uuid.v5(Namespace.url.value, 'DocsGrid/folder/${manifest['backupId']}/$oldId')
             : oldId;
       }
     }
@@ -1926,7 +1929,7 @@ Future<int?> _restoreBackupLocked(
       final digest = row['sha256'] as String?;
       final oldFolder = row['folder_id'] as String?;
       final mappedFolder = oldFolder == null ? null : folderIdMap[oldFolder];
-      final stableId = _uuid.v5(Uuid.NAMESPACE_URL,
+      final stableId = _uuid.v5(Namespace.url.value,
           'DocsGrid/document/${manifest['backupId']}/$oldId');
       final matches = [existingDocumentsById[oldId], existingDocumentsById[stableId]]
           .whereType<Map<String, Object?>>().where((candidate) =>
@@ -3005,7 +3008,9 @@ Future<int?> _restoreBackupLocked(
     var totalBytes = 0;
     for (final entry in entries) {
       if (entry['isDirectory'] != true ||
-          !(entry['name'] as String? ?? '').startsWith('snapshot_')) continue;
+          !(entry['name'] as String? ?? '').startsWith('snapshot_')) {
+        continue;
+      }
       try {
         final uri = entry['uri'] as String;
         final verified = await _readVerifiedSnapshot(uri);
@@ -3014,7 +3019,9 @@ Future<int?> _restoreBackupLocked(
         final raw = jsonDecode(verified['manifestText'] as String) as Map;
         // Missing ownership/time data in legacy snapshots means retain, not delete.
         if (raw['app'] != 'DocsGrid' || raw['createdAtUtc'] is! String ||
-            !(raw['createdAtUtc'] as String).endsWith('Z')) continue;
+            !(raw['createdAtUtc'] as String).endsWith('Z')) {
+          continue;
+        }
         final at = DateTime.parse(raw['createdAtUtc'] as String);
         final manifest = verified['manifest'] as PortableSnapshotManifest;
         final children = await storage.listDirectory(uri);
@@ -3024,11 +3031,15 @@ Future<int?> _restoreBackupLocked(
         final marker = jsonDecode(await storage.readTextFile(
             await _findChildUri(uri, 'operation.json')));
         if (marker is! Map || marker['format'] != 'DocsGridSnapshotOperation' ||
-            marker['version'] != 1 || marker['directoryName'] != entry['name']) continue;
+            marker['version'] != 1 || marker['directoryName'] != entry['name']) {
+          continue;
+        }
         final expected = {'manifest.json', ...manifest.files.map((f) => f.path),
           if (children.any((child) => child['name'] == 'operation.json')) 'operation.json'};
         if (children.length != expected.length || children.any((child) =>
-            child['isDirectory'] == true || !expected.contains(child['name']))) continue;
+            child['isDirectory'] == true || !expected.contains(child['name']))) {
+          continue;
+        }
         final bytes = manifest.files.fold<int>(0, (n, file) => n + file.sizeBytes) +
             utf8.encode(verified['manifestText'] as String).length;
         totalBytes += bytes;
@@ -3049,12 +3060,16 @@ Future<int?> _restoreBackupLocked(
       final directory = Directory.fromUri(Uri.parse(point.uri));
       try {
         if (await FileSystemEntity.type(directory.path, followLinks: false) !=
-            FileSystemEntityType.directory) continue;
+            FileSystemEntityType.directory) {
+          continue;
+        }
         final children = await directory.list(followLinks: false).toList();
         final expected = {'manifest.json', ...manifests[point.uri]!.files.map((f) => f.path),
           if (children.any((child) => p.basename(child.path) == 'operation.json')) 'operation.json'};
         if (children.length != expected.length || children.any((child) =>
-            child is! File || !expected.contains(p.basename(child.path)))) continue;
+            child is! File || !expected.contains(p.basename(child.path)))) {
+          continue;
+        }
         await _readVerifiedSnapshot(point.uri);
         // Invalidate recovery first. Never recursively remove an unknown child.
         await File(p.join(directory.path, 'manifest.json')).delete();
@@ -3071,13 +3086,17 @@ Future<int?> _restoreBackupLocked(
     if (points.length - removed >= 2) {
       for (final entry in entries) {
         if (entry['isDirectory'] != true ||
-            !(entry['name'] as String? ?? '').startsWith('snapshot_')) continue;
+            !(entry['name'] as String? ?? '').startsWith('snapshot_')) {
+          continue;
+        }
         final uri = entry['uri'] as String;
         if (!uri.startsWith('file://')) continue;
         final directory = Directory.fromUri(Uri.parse(uri));
         try {
           if (await FileSystemEntity.type(directory.path, followLinks: false) !=
-              FileSystemEntityType.directory) continue;
+              FileSystemEntityType.directory) {
+            continue;
+          }
           final children = await directory.list(followLinks: false).toList();
           final allowed = {'operation.json',
             ...PortableSnapshotManifest.supportedTableNames.map((name) => '$name.json')};
@@ -3086,7 +3105,9 @@ Future<int?> _restoreBackupLocked(
           final value = jsonDecode(await marker.readAsString());
           if (value is! Map || value['format'] != 'DocsGridSnapshotOperation' ||
               value['version'] != 1 || value['directoryName'] != entry['name'] ||
-              value['createdAtUtc'] is! String || !(value['createdAtUtc'] as String).endsWith('Z')) continue;
+              value['createdAtUtc'] is! String || !(value['createdAtUtc'] as String).endsWith('Z')) {
+            continue;
+          }
           final age = DateTime.now().toUtc().difference(DateTime.parse(value['createdAtUtc'] as String));
           if (age < const Duration(hours: 48)) continue;
           // Recheck completion immediately before deleting enumerated metadata.
@@ -3227,9 +3248,10 @@ Future<int?> _restoreBackupLocked(
   }) async {
     await StorageMigrationGate.waitUntilReady();
     final storage = StorageLocationService.instance;
-    final locations = await storage.portableDataLocations();
+    final locations = await (_snapshotLocations?.call() ??
+        storage.portableDataLocations());
     final snapshot = await _findLatestVerifiedPortableSnapshot(
-        sourceLocations: sourceLocations);
+        sourceLocations: sourceLocations ?? locations);
     if (snapshot == null) {
       throw StateError('No complete, verified portable recovery snapshot was found.');
     }
@@ -3423,6 +3445,18 @@ Future<int?> _restoreBackupLocked(
       }
     }
 
+    // Resolve the document identity map before inspecting existing locators.
+    for (final row in rowsByTable['documents']!) {
+      final oldId = row['id'] as String;
+      final digest = row['sha256'] as String?;
+      final sameFile = digest == null ? const <Map<String, Object?>>[] :
+          existingDocuments.where((v) => v['sha256'] == digest && v['deleted_at'] == null).toList();
+      final idCollision = existingDocuments.any((v) => v['id'] == oldId);
+      documentIdMap[oldId] = sameFile.isNotEmpty
+          ? sameFile.first['id'] as String
+          : (idCollision ? _uuid.v4() : oldId);
+    }
+
     // Some Android/OEM backup flows may restore the app-private SQLite DB on
     // reinstall while leaving its former PDF storage paths unavailable. Track
     // those rows before the import transaction so a stale existing ID is never
@@ -3476,16 +3510,6 @@ Future<int?> _restoreBackupLocked(
       tagIdMap[oldId] = sameName.isNotEmpty
           ? sameName.first['id'] as String
           : (idTaken ? _uuid.v4() : oldId);
-    }
-    for (final row in rowsByTable['documents']!) {
-      final oldId = row['id'] as String;
-      final digest = row['sha256'] as String?;
-      final sameFile = digest == null ? const <Map<String, Object?>>[] :
-          existingDocuments.where((v) => v['sha256'] == digest && v['deleted_at'] == null).toList();
-      final idCollision = existingDocuments.any((v) => v['id'] == oldId);
-      documentIdMap[oldId] = sameFile.isNotEmpty
-          ? sameFile.first['id'] as String
-          : (idCollision ? _uuid.v4() : oldId);
     }
     for (final row in rowsByTable['reminders']!) {
       final oldId = row['id'] as String;
@@ -3576,7 +3600,7 @@ Future<int?> _restoreBackupLocked(
             }
             metadata.remove('docsGridRecoveryStatus');
             await txn.update('documents', {
-              if (linkedUri != null) 'storage_uri': linkedUri,
+              'storage_uri': ?linkedUri,
               if (linkedUri != null) 'relative_path': null,
               'metadata_json': jsonEncode(metadata),
               'updated_at': DateTime.now().toUtc().toIso8601String(),

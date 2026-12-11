@@ -65,8 +65,9 @@ class PortableSnapshotRetention {
       );
       final weekAge = week.difference(pointWeek).inDays ~/ 7;
       if (age >= 0 && age < dailyDays && days.add(age)) keep.add(point.uri);
-      if (weekAge >= 0 && weekAge < weeklyWeeks && weeks.add(weekAge))
+      if (weekAge >= 0 && weekAge < weeklyWeeks && weeks.add(weekAge)) {
         keep.add(point.uri);
+      }
     }
     return keep;
   }

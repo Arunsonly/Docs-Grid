@@ -1,4 +1,3 @@
-import 'dart:ui' show Size;
 
 import 'package:docs_grid/main.dart';
 import 'package:docs_grid/core/security/app_lock.dart';

@@ -190,10 +190,12 @@ void main() {
       final directory = Directory('${root.path}/$name');
       await directory.create();
       await File('${directory.path}/folders.json').writeAsString('[]');
-      if (owned) await File('${directory.path}/operation.json').writeAsString(jsonEncode({
+      if (owned) {
+        await File('${directory.path}/operation.json').writeAsString(jsonEncode({
         'format': 'DocsGridSnapshotOperation', 'version': 1, 'directoryName': name,
         'createdAtUtc': DateTime.now().toUtc().subtract(Duration(hours: hours)).toIso8601String(),
       }));
+      }
       return directory;
     }
     final old = await incomplete('snapshot_interrupted_old', 72);

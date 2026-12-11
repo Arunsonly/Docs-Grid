@@ -33,7 +33,7 @@ void main() {
       home: Scaffold(body: PhoneStorageBrowserScreen(
         embedded: true, rootName: 'Internal Storage',
         entries: documents(175),
-        onOpenPdf: (_, __) async {},
+        onOpenPdf: (_, _) async {},
       )),
     ));
     await tester.tap(find.byKey(const ValueKey('phone-folder-Insurance')));
@@ -76,7 +76,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(body: PhoneStorageBrowserScreen(
         embedded: true, rootName: 'Internal Storage',
-        entries: entries, onOpenPdf: (_, __) async {},
+        entries: entries, onOpenPdf: (_, _) async {},
       )),
     ));
     await tester.tap(find.byKey(const ValueKey('phone-folder-Insurance')));

@@ -25,7 +25,16 @@ void main() {
     expect(home, contains('Show more Phone PDFs'));
     expect(home, contains('_homePhoneSearchPageSize = 40'));
     expect(home, contains('_homePhoneSearchVisibleCount += _homePhoneSearchPageSize'));
-    expect(home, contains('_search.text.trim().isNotEmpty && _homeSearchPhoneSelected) return;'));
+    // Accept either a single-statement guard or the analyzer's braced form.
+    // Require the complete condition and immediate return in both cases.
+    expect(
+      home,
+      matches(RegExp(
+        r'if\s*\(\s*!widget\.favoritesOnly\s*&&\s*!widget\.recentOnly\s*&&\s*'
+        r'_search\.text\.trim\(\)\.isNotEmpty\s*&&\s*_homeSearchPhoneSelected\s*\)\s*'
+        r'(?:return\s*;|\{\s*return\s*;\s*\})',
+      )),
+    );
   });
 
   test('Home dashboard and filename search are preserved without OCR', () {

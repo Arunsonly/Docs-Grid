@@ -12,18 +12,32 @@ class PhoneRecentHistory {
 
   static const storageKey = 'docsgrid_phone_recent_v1';
   static const observedFilesKey = 'docsgrid_phone_scanned_pdf_uris_v1';
-  static Future<void> _operationsTail = Future<void>.value();
+  static Future<void>? _operationsTail;
+  static final _openedChanges = StreamController<void>.broadcast();
+
+  /// Published only after a confirmed open is durably recorded. Home and
+  /// Phone Storage may be distinct mounted tabs.
+  static Stream<void> get openedChanges => _openedChanges.stream;
 
   // MediaStore notifications, Open, Move and Clear can arrive simultaneously.
   // Serialize preference read/modify/write to avoid undoing a recent action.
   static Future<T> _exclusive<T>(Future<T> Function() action) async {
     final previous = _operationsTail;
     final done = Completer<void>();
-    _operationsTail = done.future;
-    await previous;
+    final current = done.future;
+    _operationsTail = current;
     try {
+      if (previous != null) {
+        await previous;
+      }
       return await action();
     } finally {
+      // Release only our own tail. A later queued operation must still wait
+      // for its predecessor; an idle queue must not retain a completed Future
+      // from a previous async context (including widget-test FakeAsync zones).
+      if (identical(_operationsTail, current)) {
+        _operationsTail = null;
+      }
       done.complete();
     }
   }
@@ -87,11 +101,15 @@ class PhoneRecentHistory {
       for (final file in entry.value) {
         if (file['isDirectory'] == true ||
             file['isInaccessible'] == true ||
-            file['isInaccessibleSummary'] == true) continue;
+            file['isInaccessibleSummary'] == true) {
+          continue;
+        }
         final uri = file['uri'];
         final name = file['name'];
         if (uri is! String || uri.isEmpty ||
-            name is! String || !name.toLowerCase().endsWith('.pdf')) continue;
+            name is! String || !name.toLowerCase().endsWith('.pdf')) {
+          continue;
+        }
         // Grid, backups and DocsGrid recycle folders are not Phone PDFs.
         final location = (file['folderPath'] ?? file['path'] ?? '')
             .toString().replaceAll('\\', '/').toLowerCase();
@@ -99,7 +117,9 @@ class PhoneRecentHistory {
             location.endsWith('android/media/com.docsgrid.mobile') ||
             location.contains('android/media/com.docsgrid/') ||
             location.endsWith('android/media/com.docsgrid') ||
-            location.contains('android/media/docsgrid/')) continue;
+            location.contains('android/media/docsgrid/')) {
+          continue;
+        }
         available.add(uri);
         validFiles.add(file);
       }
@@ -138,12 +158,15 @@ class PhoneRecentHistory {
           // Preserve unknown historic entries, never classify them as PDFs.
         }
       }
+      final newFiles = discovered.where((file) =>
+          existingRecentUris.add(file['uri'] as String)).take(20).toList();
+      final identities = await PhoneReferenceIdentity.idsForUris(
+          newFiles.map((file) => file['uri'] as String));
       final added = <String>[];
-      for (final file in discovered) {
+      for (final file in newFiles) {
         final uri = file['uri'] as String;
-        if (existingRecentUris.add(uri)) {
-          added.add(jsonEncode({
-            'referenceId': await PhoneReferenceIdentity.idForUri(uri),
+        added.add(jsonEncode({
+            'referenceId': identities[uri],
             'uri': uri,
             'name': file['name'],
             'sizeBytes': (file['sizeBytes'] as num?)?.toInt() ?? 0,
@@ -151,8 +174,6 @@ class PhoneRecentHistory {
               'folderPath': file['folderPath'],
             'addedAt': now.toIso8601String(),
           }));
-        }
-        if (added.length == 20) break;
       }
       if (added.isNotEmpty) {
         final nextRecent = [...added, ...previousRecent].take(20).toList();
@@ -211,6 +232,7 @@ class PhoneRecentHistory {
         storageKey, [jsonEncode(active), ...kept].take(20).toList())) {
       throw StateError('Could not save the opened Phone PDF.');
     }
+    _openedChanges.add(null);
   });
 
   /// A rename changes the locator, not the logical user's Added/Opened time.
