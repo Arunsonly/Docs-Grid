@@ -12,7 +12,7 @@ class PhoneRecentHistory {
 
   static const storageKey = 'docsgrid_phone_recent_v1';
   static const observedFilesKey = 'docsgrid_phone_scanned_pdf_uris_v1';
-  static Future<void> _operationsTail = Future<void>.value();
+  static Future<void>? _operationsTail;
   static final _openedChanges = StreamController<void>.broadcast();
 
   /// Published only after a confirmed open is durably recorded. Home and
@@ -24,11 +24,20 @@ class PhoneRecentHistory {
   static Future<T> _exclusive<T>(Future<T> Function() action) async {
     final previous = _operationsTail;
     final done = Completer<void>();
-    _operationsTail = done.future;
-    await previous;
+    final current = done.future;
+    _operationsTail = current;
     try {
+      if (previous != null) {
+        await previous;
+      }
       return await action();
     } finally {
+      // Release only our own tail. A later queued operation must still wait
+      // for its predecessor; an idle queue must not retain a completed Future
+      // from a previous async context (including widget-test FakeAsync zones).
+      if (identical(_operationsTail, current)) {
+        _operationsTail = null;
+      }
       done.complete();
     }
   }
