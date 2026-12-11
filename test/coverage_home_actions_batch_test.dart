@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:convert';
+import 'support/audit_file_picker.dart';
 
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/core/database/document_defaults.dart';
@@ -842,6 +843,146 @@ void main() {
     expect(File('${root.path}/policy.pdf').readAsStringSync(), '%PDF-1.4 policy');
     expect(File('${root.path}/invoice.pdf').readAsStringSync(), '%PDF-1.4 invoice');
     await disposeScreen(tester);
+  });
+
+
+
+  group('Pending Home Grid document action paths', () {
+    Future<void> favoriteFixture(String id, String name) async {
+      await insertPdf(id, name);
+      await db.update('documents', {'is_favorite': 1}, where: 'id = ?', whereArgs: [id]);
+    }
+
+    Future<void> waitForRows(WidgetTester tester, Future<bool> Function() ready) async {
+      for (var i = 0; i < 100; i++) {
+        if (await ready()) {
+          return;
+        }
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(await ready(), isTrue, reason: 'Durable Home action did not reach expected database state');
+    }
+
+    testWidgets('Home Grid Relink cancellation preserves missing PDF record and metadata', (tester) async {
+      await favoriteFixture('home-relink-cancel', 'Relink candidate');
+      await db.update('documents', {'storage_uri': 'missing://home-relink-cancel'});
+      final before = await db.query('documents');
+      final picker = AuditFilePicker.install([]);
+      await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+      await waitFor(tester, find.byKey(const ValueKey('home-relink-cancel')));
+      await action(tester, 'Relink candidate', 'Relink PDF');
+      expect(picker.requests.single, ['pdf']);
+      expect(await db.query('documents'), before);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Grid Relink verifies picked PDF before changing the missing record', (tester) async {
+      await favoriteFixture('home-relink-success', 'Relink verified');
+      await db.update('documents', {'storage_uri': 'missing://home-relink-success'});
+      final source = File('${root.path}/home-picked-relink.pdf')
+          ..writeAsStringSync('%PDF-1.4 home relink');
+      final bytes = source.readAsBytesSync();
+      AuditFilePicker.install([AuditPickedFile.local(source, 'Replacement.pdf')]);
+      await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+      await waitFor(tester, find.byKey(const ValueKey('home-relink-success')));
+      await action(tester, 'Relink verified', 'Relink PDF');
+      await waitForRows(tester, () async =>
+          (await db.query('documents')).single['storage_uri'] != 'missing://home-relink-success');
+      final row = (await db.query('documents')).single;
+      expect(row['id'], 'home-relink-success');
+      expect(row['is_favorite'], 1);
+      expect(File(row['storage_uri'] as String).readAsBytesSync(), bytes);
+      expect(source.readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Grid Relink invalid selected file reports failure and keeps missing locator', (tester) async {
+      await favoriteFixture('home-relink-invalid', 'Relink invalid');
+      await db.update('documents', {'storage_uri': 'missing://home-relink-invalid'});
+      final before = await db.query('documents');
+      final source = File('${root.path}/home-picked-invalid.pdf')..writeAsStringSync('not PDF');
+      AuditFilePicker.install([AuditPickedFile.local(source, 'Invalid.pdf')]);
+      await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+      await waitFor(tester, find.byKey(const ValueKey('home-relink-invalid')));
+      await action(tester, 'Relink invalid', 'Relink PDF');
+      await waitFor(tester, find.textContaining('PDF recovery failed:'));
+      expect(await db.query('documents'), before);
+      expect(source.readAsStringSync(), 'not PDF');
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Grid bulk share failure clears selection but preserves all records', (tester) async {
+      await favoriteFixture('home-share-missing', 'Share missing');
+      final before = await db.query('documents');
+      await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+      final tile = find.byKey(const ValueKey('home-share-missing'));
+      await waitFor(tester, tile);
+      await tester.longPress(tile);
+      await tester.pumpAndSettle();
+      await waitFor(tester, find.byTooltip('Share selected'));
+      await tap(tester, find.byTooltip('Share selected'));
+      await waitFor(tester, find.textContaining('Could not share selected PDFs:'));
+      expect(await db.query('documents'), before);
+      expect(find.byTooltip('Clear selection'), findsNothing);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Grid bulk move cancellation preserves folder and selection source', (tester) async {
+      await favoriteFixture('home-bulk-cancel', 'Keep original');
+      await db.insert('folders', {'id': 'home-move-dest', 'name': 'Destination',
+        'created_at': stamp, 'updated_at': stamp});
+      final before = await db.query('documents');
+      await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+      final tile = find.byKey(const ValueKey('home-bulk-cancel'));
+      await waitFor(tester, tile);
+      await tester.longPress(tile);
+      await tester.pumpAndSettle();
+      await tap(tester, find.byTooltip('Move selected'));
+      await waitFor(tester, find.text('Move selected PDFs to'));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Move selected PDFs to'), findsNothing);
+      expect(await db.query('documents'), before);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Grid bulk move keeps same identity and PDF contents in chosen folder', (tester) async {
+      await favoriteFixture('home-bulk-move', 'Moved policy');
+      await db.insert('folders', {'id': 'home-bulk-dest', 'name': 'Home destination',
+        'created_at': stamp, 'updated_at': stamp});
+      final source = File('${root.path}/home-bulk-move.pdf')
+          ..writeAsStringSync('%PDF-1.4 home move');
+      final bytes = source.readAsBytesSync();
+      await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+      final tile = find.byKey(const ValueKey('home-bulk-move'));
+      await waitFor(tester, tile);
+      await tester.longPress(tile);
+      await tester.pumpAndSettle();
+      await tap(tester, find.byTooltip('Move selected'));
+      await waitFor(tester, find.byKey(const ValueKey('grid-destination-home-bulk-dest')));
+      await tap(tester, find.byKey(const ValueKey('grid-destination-home-bulk-dest')));
+      await tap(tester, find.byKey(const ValueKey('grid-confirm-destination')));
+      await waitForRows(tester, () async =>
+          (await db.query('documents')).single['folder_id'] == 'home-bulk-dest');
+      final row = (await db.query('documents')).single;
+      expect(row['id'], 'home-bulk-move');
+      expect(row['is_favorite'], 1);
+      expect(File(row['storage_uri'] as String).readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Grid Document Details does not alter size, favorite, or stable ID', (tester) async {
+      await favoriteFixture('home-details', 'Details candidate');
+      final before = await db.query('documents');
+      await open(tester, const Scaffold(body: DocumentsScreen(favoritesOnly: true)));
+      await waitFor(tester, find.byKey(const ValueKey('home-details')));
+      await action(tester, 'Details candidate', 'Details');
+      await waitFor(tester, find.text('Full PDF name'));
+      await tap(tester, find.text('Close'));
+      expect(await db.query('documents'), before);
+      await disposeScreen(tester);
+    });
   });
 
 }

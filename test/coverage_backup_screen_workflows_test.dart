@@ -1,4 +1,8 @@
 import 'dart:io';
+import 'dart:convert';
+
+import 'package:archive/archive.dart';
+import 'support/audit_file_picker.dart';
 
 import 'package:docs_grid/features/tools/backup_chain.dart';
 import 'package:docs_grid/features/tools/document_tools_screen.dart';
@@ -43,6 +47,48 @@ class _BackupService extends DocumentToolsService {
   final exported = <String>[];
   final scanResult = <String, int>{'added': 3, 'relinked': 1,
     'duplicates': 2, 'failed': 0, 'folders': 1};
+
+
+  int zipCalls = 0;
+  BackupRestoreMode? zipMode;
+  Set<BackupRestoreSection>? zipSelection;
+  String? zipPath;
+  List<int>? zipBytes;
+  int zipResult = 2;
+  Object? zipError;
+
+  @override
+  Future<int?> restoreBackup(
+    File zipFile, {
+    Future<bool> Function(int)? confirm,
+    Future<bool> Function(Map<String, int>)? confirmPlan,
+    BackupRestoreMode mode = BackupRestoreMode.merge,
+    Set<BackupRestoreSection>? selection,
+    void Function(String)? onProgress,
+  }) async {
+    zipCalls++;
+    zipMode = mode;
+    zipSelection = selection;
+    zipPath = zipFile.path;
+    zipBytes = zipFile.readAsBytesSync();
+    final error = zipError;
+    if (error != null) {
+      throw error;
+    }
+    onProgress?.call('Validating ZIP contents and PDF checksums…');
+    if (await confirm?.call(zipResult) != true) {
+      return null;
+    }
+    if (await confirmPlan?.call({
+      'folders': 1, 'matchedFolders': 0, 'newFolders': 1,
+      'documents': 2, 'verifiedPdfs': 0, 'newPdfs': zipResult,
+      'needsRelinking': 0, 'conflicts': 0,
+    }) != true) {
+      return null;
+    }
+    onProgress?.call('Restoring verified records');
+    return zipResult;
+  }
 
   @override
   Future<String?> verifyLatestPortableMetadataSnapshot({Map<String, String>? sourceLocations}) async {
@@ -542,5 +588,218 @@ void main() {
     expect(service.scans, 0);
     expect(service.archiveRestores, 0);
   }, skip: !Platform.isLinux);
+
+
+
+  group('Pending real ZIP chooser and restore-mode UI', () {
+    Future<void> awaitView(WidgetTester tester, Finder finder) async {
+      for (var i = 0; i < 150; i++) {
+        if (finder.evaluate().length == 1) {
+          return;
+        }
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(finder, findsOneWidget);
+    }
+
+    File backupZip(String type) {
+      final directory = Directory.systemTemp.createTempSync('docsgrid_ui_zip_');
+      addTearDown(() {
+        if (directory.existsSync()) {
+          directory.deleteSync(recursive: true);
+        }
+      });
+      final bytes = utf8.encode(jsonEncode({
+        'format': 'DocsGridBackup', 'version': 1, 'backupType': type,
+      }));
+      final archive = Archive()..addFile(ArchiveFile('manifest.json', bytes.length, bytes));
+      return File('${directory.path}/selected.zip')
+          ..writeAsBytesSync(ZipEncoder().encode(archive));
+    }
+
+    // Keep real ZIP manifest decoding. The fake service replaces only the
+    // subsequent restore engine so mode and confirmation contracts are observable.
+    Future<File> selectZip(WidgetTester tester, _BackupService service, {
+      String type = 'full',
+    }) async {
+      final file = backupZip(type);
+      AuditFilePicker.install([AuditPickedFile.local(file, 'selected.zip')]);
+      await open(tester, service);
+      await tap(tester, find.byKey(const ValueKey('tour-restore-backup')));
+      await awaitView(tester, find.text('Choose restore mode'));
+      return file;
+    }
+
+    testWidgets('ZIP picker cancellation preserves backup state and never calls restore engine', (tester) async {
+      final service = _BackupService();
+      final picker = AuditFilePicker.install([]);
+      await open(tester, service);
+      await tap(tester, find.byKey(const ValueKey('tour-restore-backup')));
+      await awaitView(tester, find.text('Restore cancelled. Nothing was changed.'));
+      expect(picker.requests.single, ['zip']);
+      expect(service.zipCalls, 0);
+      expect(service.archives, hasLength(2));
+    });
+
+    testWidgets('ZIP restore mode cancellation never applies any archive', (tester) async {
+      final service = _BackupService();
+      final file = await selectZip(tester, service);
+      final bytes = file.readAsBytesSync();
+      await tap(tester, find.text('Cancel'));
+      await awaitView(tester, find.text('Restore cancelled. Nothing was changed.'));
+      expect(service.zipCalls, 0);
+      expect(file.readAsBytesSync(), bytes);
+    });
+
+    for (final (modeLabel, mode, expectedText) in [
+      ('Merge', BackupRestoreMode.merge, 'Existing records will be kept'),
+      ('Full replacement', BackupRestoreMode.fullReplacement, 'first create a full safety backup'),
+    ]) {
+      testWidgets('ZIP $modeLabel requires explicit confirmation before applying archive', (tester) async {
+        final service = _BackupService();
+        final file = await selectZip(tester, service);
+        final bytes = file.readAsBytesSync();
+        await tap(tester, find.text(modeLabel));
+        await awaitView(tester, find.text('Restore Full Backup?'));
+        expect(find.textContaining(expectedText), findsOneWidget);
+        await tap(tester, find.text('Cancel'));
+        await awaitView(tester, find.text('Restore cancelled. Nothing was changed.'));
+        expect(service.zipCalls, 1);
+        expect(service.zipMode, mode);
+        expect(file.readAsBytesSync(), bytes);
+        expect(service.deleted, isEmpty);
+      });
+
+      testWidgets('ZIP $modeLabel sends selected mode and verified ZIP through both confirmations', (tester) async {
+        final service = _BackupService();
+        final file = await selectZip(tester, service);
+        final bytes = file.readAsBytesSync();
+        await tap(tester, find.text(modeLabel));
+        await awaitView(tester, find.text('Restore Full Backup?'));
+        await tap(tester, dialogText('Restore'));
+        await awaitView(tester, dialogText('Restore Full Backup'));
+        await tap(tester, find.text('Apply restore'));
+        await awaitView(tester, dialogText('Recovery completed'));
+        await tap(tester, find.text('Done'));
+        expect(service.zipCalls, 1);
+        expect(service.zipMode, mode);
+        expect(service.zipSelection, isNull);
+        expect(service.zipBytes, bytes);
+        expect(file.readAsBytesSync(), bytes);
+      });
+    }
+
+    testWidgets('Selective restore cancellation leaves engine untouched', (tester) async {
+      final service = _BackupService();
+      final file = await selectZip(tester, service);
+      final bytes = file.readAsBytesSync();
+      await tap(tester, find.text('Selective'));
+      await awaitView(tester, find.text('Select data to restore'));
+      await tap(tester, find.text('Cancel'));
+      await awaitView(tester, find.text('Restore cancelled. Nothing was changed.'));
+      expect(service.zipCalls, 0);
+      expect(file.readAsBytesSync(), bytes);
+    });
+
+    testWidgets('Selective restore disables empty selection and forwards only chosen group', (tester) async {
+      final service = _BackupService();
+      final file = await selectZip(tester, service);
+      await tap(tester, find.text('Selective'));
+      await awaitView(tester, find.text('Select data to restore'));
+      for (final label in ['PDFs and document records', 'Reminders', 'Activity and history', 'Settings']) {
+        await tap(tester, find.widgetWithText(CheckboxListTile, label));
+      }
+      expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Continue')).onPressed, isNull);
+      await tap(tester, find.widgetWithText(CheckboxListTile, 'Tags'));
+      await tap(tester, find.text('Continue'));
+      await awaitView(tester, find.text('Restore Full Backup?'));
+      expect(find.textContaining('Only the data groups you selected'), findsOneWidget);
+      await tap(tester, dialogText('Restore'));
+      await awaitView(tester, dialogText('Restore Full Backup'));
+      await tap(tester, find.text('Apply restore'));
+      await awaitView(tester, dialogText('Recovery completed'));
+      await tap(tester, find.text('Done'));
+      expect(service.zipMode, BackupRestoreMode.selective);
+      expect(service.zipSelection, {BackupRestoreSection.tags});
+      expect(service.zipPath, file.path);
+    });
+
+    testWidgets('Database ZIP is labeled metadata-only and zero copied PDFs is valid', (tester) async {
+      final service = _BackupService()..zipResult = 0;
+      final file = await selectZip(tester, service, type: 'database');
+      final bytes = file.readAsBytesSync();
+      await tap(tester, find.text('Merge'));
+      await awaitView(tester, find.text('Restore Database Backup?'));
+      await tap(tester, dialogText('Restore'));
+      await awaitView(tester, find.text('Restore Database Backup'));
+      expect(find.textContaining('PDF contents are not included'), findsWidgets);
+      await tap(tester, find.text('Apply restore'));
+      await awaitView(tester, dialogText('Recovery completed'));
+      expect(find.text('Database restore completed. No PDF files needed copying.'), findsOneWidget);
+      await tap(tester, find.text('Done'));
+      expect(service.zipBytes, bytes);
+      expect(file.readAsBytesSync(), bytes);
+    });
+
+    testWidgets('Corrupt picked ZIP displays recovery failure before restore engine is called', (tester) async {
+      final file = backupZip('full')..writeAsStringSync('not a ZIP');
+      final service = _BackupService();
+      AuditFilePicker.install([AuditPickedFile.local(file, 'bad.zip')]);
+      await open(tester, service, quickAction: 'restore_zip');
+      await awaitView(tester, dialogText('Recovery failed'));
+      await tap(tester, find.text('Done'));
+      expect(service.zipCalls, 0);
+      expect(file.readAsStringSync(), 'not a ZIP');
+    });
+
+    for (final recover in [false, true]) {
+      testWidgets('Readable but empty ZIP offers explicit PDF recovery choice: $recover', (tester) async {
+        final service = _BackupService()
+          ..zipError = StateError('This archive contains no user PDFs');
+        final file = await selectZip(tester, service);
+        final bytes = file.readAsBytesSync();
+        await tap(tester, find.text('Merge'));
+        await awaitView(tester, find.text('This backup has no Grid data'));
+        await tap(tester, find.text(recover ? 'Recover existing PDFs' : 'Cancel'));
+        await awaitView(tester, dialogText(recover ? 'Recovery completed' : 'Recovery failed'));
+        await tap(tester, find.text('Done'));
+        expect(service.scans, recover ? 1 : 0);
+        expect(service.zipCalls, 1);
+        expect(file.readAsBytesSync(), bytes);
+      });
+    }
+
+    testWidgets('Pathless ZIP staging is removed after cancellation without changing original stream', (tester) async {
+      final file = backupZip('full');
+      final bytes = file.readAsBytesSync();
+      final cache = file.parent;
+      final service = _BackupService();
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(paths, (call) async {
+        if (call.method == 'getTemporaryDirectory') {
+          return cache.path;
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+      AuditFilePicker.install([AuditPickedFile.stream('stream.zip', bytes)]);
+      await open(tester, service, quickAction: 'restore_zip');
+      await awaitView(tester, find.text('Choose restore mode'));
+      expect(cache.listSync().whereType<File>().where((f) => f.path.contains('/DocsGrid_restore_')),
+          hasLength(1));
+      await tap(tester, find.text('Cancel'));
+      await awaitView(tester, find.text('Restore cancelled. Nothing was changed.'));
+      for (var i = 0; i < 100 &&
+          cache.listSync().whereType<File>().any((f) => f.path.contains('/DocsGrid_restore_')); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(cache.listSync().whereType<File>().where((f) => f.path.contains('/DocsGrid_restore_')), isEmpty);
+      expect(file.readAsBytesSync(), bytes);
+      expect(service.zipCalls, 0);
+    });
+  });
 
 }

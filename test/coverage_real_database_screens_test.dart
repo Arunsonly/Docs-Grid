@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:docs_grid/main.dart';
 import 'dart:convert';
+import 'support/audit_file_picker.dart';
 
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/core/database/document_defaults.dart';
@@ -902,7 +903,10 @@ void main() {
     expect(find.descendant(of: sheet, matching: find.text('Source folder')), findsNothing);
     expect(find.descendant(of: sheet, matching: find.text('Source child')), findsNothing);
     expect(find.descendant(of: sheet, matching: find.text('Target folder')), findsOneWidget);
-    await tap(tester, find.text('Cancel'));
+    // The real picker is a modal sheet with a Select folder button, not a Cancel button.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Move selected folders to'), findsNothing);
     expect(await db.query('folders'), before);
     await disposeScreen(tester);
   });
@@ -916,7 +920,10 @@ void main() {
     await waitFor(tester, find.byKey(const ValueKey('grid-pdf-move-one')));
     await folderMenu(tester, 'grid-pdf-move-one', 'Move to folder', pdf: true);
     await waitFor(tester, find.text('Move PDF to folder'));
-    await tap(tester, find.text('Cancel'));
+    // The real picker is a modal sheet with a Select folder button, not a Cancel button.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Move PDF to folder'), findsNothing);
     expect(await db.query('documents'), before);
     expect(file.readAsStringSync(), '%PDF-1.4 source');
     await disposeScreen(tester);
@@ -963,7 +970,10 @@ void main() {
     await waitFor(tester, find.text('2 selected'));
     await tap(tester, find.byKey(const ValueKey('grid-pdf-move-selected')));
     await waitFor(tester, find.text('Move selected PDFs to'));
-    await tap(tester, find.text('Cancel'));
+    // The real picker is a modal sheet with a Select folder button, not a Cancel button.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Move selected PDFs to'), findsNothing);
     expect(await db.query('documents'), before);
     await disposeScreen(tester);
   });
@@ -1029,6 +1039,265 @@ void main() {
     expect(await db.query('documents'), before);
     expect(await db.query('reminders'), isEmpty);
     await disposeScreen(tester);
+  });
+
+
+
+  // Drive the production Add PDF / file review flow rather than inspecting source text.
+  group('Pending Grid folder import and movement UI', () {
+    Future<void> waitForDatabase(WidgetTester tester,
+        Future<bool> Function() ready) async {
+      for (var i = 0; i < 100; i++) {
+        if (await ready()) {
+          return;
+        }
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(await ready(), isTrue, reason: 'Expected database state did not become durable');
+    }
+
+    testWidgets('Grid Add PDF cancel at OS picker leaves existing library unchanged', (tester) async {
+      await insertPdf('picker-cancel-existing', 'Existing');
+      final before = await db.query('documents');
+      final picker = AuditFilePicker.install([]);
+      await open(tester, const Scaffold(body: FoldersScreen()));
+      await tap(tester, find.byTooltip('Add PDF'));
+      expect(picker.requests.single, ['pdf']);
+      expect(find.text('Add PDF to DocsGrid'), findsNothing);
+      expect(await db.query('documents'), before);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Grid Add PDF review cancel leaves selected source bytes untouched', (tester) async {
+      final file = File('${root.path}/folder-review-cancel.pdf')
+          ..writeAsStringSync('%PDF-1.4 review cancellation');
+      final original = file.readAsStringSync();
+      AuditFilePicker.install([AuditPickedFile.local(file, 'Review cancel.pdf')]);
+      await open(tester, const Scaffold(body: FoldersScreen()));
+      await tap(tester, find.byTooltip('Add PDF'));
+      await waitFor(tester, find.text('Add PDF to DocsGrid'));
+      final input = find.descendant(of: find.byType(Dialog), matching: find.byType(TextFormField));
+      expect(tester.widget<TextFormField>(input).initialValue, 'Review cancel');
+      await tap(tester, find.text('Cancel'));
+      expect(await db.query('documents'), isEmpty);
+      expect(file.readAsStringSync(), original);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Grid Add PDF review validates blank name before committing real file', (tester) async {
+      final source = File('${root.path}/folder-review-valid.pdf')
+          ..writeAsStringSync('%PDF-1.4 reviewed policy');
+      final original = source.readAsBytesSync();
+      AuditFilePicker.install([AuditPickedFile.local(source, 'Insurance policy.pdf')]);
+      await open(tester, const Scaffold(body: FoldersScreen()));
+      await tap(tester, find.byTooltip('Add PDF'));
+      await waitFor(tester, find.text('Add PDF to DocsGrid'));
+      final input = find.descendant(of: find.byType(Dialog), matching: find.byType(TextFormField));
+      expect(tester.widget<TextFormField>(input).initialValue, 'Insurance policy');
+      await tester.enterText(input, '');
+      await tap(tester, find.text('Save PDF'));
+      expect(find.text('Add PDF to DocsGrid'), findsOneWidget);
+      expect(await db.query('documents'), isEmpty);
+      await tester.enterText(find.descendant(of: find.byType(Dialog),
+          matching: find.byType(TextFormField)), 'Verified review');
+      await tap(tester, find.text('Save PDF'));
+      await waitForDatabase(tester, () async => (await db.query('documents')).length == 1);
+      final row = (await db.query('documents')).single;
+      expect(row['name'], 'Verified review');
+      expect(row['category_id'], 'insurance');
+      expect(File(row['storage_uri'] as String).readAsBytesSync(), original);
+      expect(source.readAsBytesSync(), original);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Grid Add PDF reports invalid picked bytes without creating a record', (tester) async {
+      final invalid = File('${root.path}/folder-review-invalid.pdf')
+          ..writeAsStringSync('not a PDF file');
+      AuditFilePicker.install([AuditPickedFile.local(invalid, 'Invalid.pdf')]);
+      await open(tester, const Scaffold(body: FoldersScreen()));
+      await tap(tester, find.byTooltip('Add PDF'));
+      await waitFor(tester, find.textContaining('Duplicates 0 · Failed 1'));
+      expect(find.text('Add PDF to DocsGrid'), findsNothing);
+      expect(await db.query('documents'), isEmpty);
+      expect(invalid.readAsStringSync(), 'not a PDF file');
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Grid Add PDF picker denial is visibly reported and does not write metadata', (tester) async {
+      AuditFilePicker.install([]).error = StateError('fixture picker denied');
+      await open(tester, const Scaffold(body: FoldersScreen()));
+      await tap(tester, find.byTooltip('Add PDF'));
+      await waitFor(tester, find.textContaining('PDF import failed:'));
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Grid confirms a single PDF move and keeps the same identity and bytes', (tester) async {
+      await folderFixture('move-confirm-folder', 'Move destination');
+      await insertPdf('move-confirm-pdf', 'Move confirmed');
+      final old = File('${root.path}/move-confirm-pdf.pdf')
+          ..writeAsStringSync('%PDF-1.4 moving original');
+      final bytes = old.readAsBytesSync();
+      await open(tester, const Scaffold(body: FoldersScreen()));
+      await waitFor(tester, find.byKey(const ValueKey('grid-pdf-move-confirm-pdf')));
+      await folderMenu(tester, 'grid-pdf-move-confirm-pdf', 'Move to folder', pdf: true);
+      await waitFor(tester, find.byKey(const ValueKey('grid-destination-move-confirm-folder')));
+      await tap(tester, find.byKey(const ValueKey('grid-destination-move-confirm-folder')));
+      await tap(tester, find.byKey(const ValueKey('grid-confirm-destination')));
+      await waitForDatabase(tester, () async =>
+          (await db.query('documents')).single['folder_id'] == 'move-confirm-folder');
+      final row = (await db.query('documents')).single;
+      expect(row['id'], 'move-confirm-pdf');
+      expect(row['storage_uri'], endsWith('/Move destination/Move confirmed.pdf'));
+      expect(File(row['storage_uri'] as String).readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Grid folder move confirmation changes parent only after valid destination choice', (tester) async {
+      await folderFixture('tree-move-a', 'Moving folder');
+      await folderFixture('tree-move-b', 'Receiving folder');
+      await folderFixture('tree-move-child', 'Child', parent: 'tree-move-a');
+      await open(tester, const Scaffold(body: FoldersScreen()));
+      await waitFor(tester, find.byKey(const ValueKey('folder-tree-move-a')));
+      await folderMenu(tester, 'folder-tree-move-a', 'Move');
+      await waitFor(tester, find.byKey(const ValueKey('grid-destination-tree-move-b')));
+      expect(find.byKey(const ValueKey('grid-destination-tree-move-a')), findsNothing);
+      expect(find.byKey(const ValueKey('grid-destination-tree-move-child')), findsNothing);
+      await tap(tester, find.byKey(const ValueKey('grid-destination-tree-move-b')));
+      await tap(tester, find.byKey(const ValueKey('grid-confirm-destination')));
+      await waitForDatabase(tester, () async =>
+          (await db.query('folders', where: 'id = ?', whereArgs: ['tree-move-a'])).single['parent_id'] == 'tree-move-b');
+      final rows = await db.query('folders');
+      expect(rows, hasLength(3));
+      expect(rows.singleWhere((r) => r['id'] == 'tree-move-child')['parent_id'], 'tree-move-a');
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Grid rejected empty folder creation leaves hierarchy intact', (tester) async {
+      await folderFixture('keep-folder', 'Keep folder');
+      final before = await db.query('folders');
+      await open(tester, const Scaffold(body: FoldersScreen()));
+      await tap(tester, find.byKey(const ValueKey('tour-grid-create-folder')));
+      await tester.enterText(find.byType(TextFormField), '   ');
+      await tap(tester, find.text('Save'));
+      expect(await db.query('folders'), before);
+      expect(find.text('New folder'), findsNothing);
+      await disposeScreen(tester);
+    });
+  });
+
+  group('Pending Main startup and incoming-share paths', () {
+    testWidgets('Main startup ignores malformed or missing incoming share entries', (tester) async {
+      SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
+      const storage = MethodChannel('docsgrid/storage');
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        calls.add(call);
+        if (call.method == 'consumeSharedPdfs') {
+          return [null, 'invalid', {'name': 'no path'},
+            {'path': '${root.path}/absent-share.pdf', 'name': 'Missing.pdf'}];
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+      await open(tester, DocsGridHome(darkMode: false, onDarkModeChanged: (_) {}));
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(calls.where((c) => c.method == 'consumeSharedPdfs'), isNotEmpty);
+      expect(calls.where((c) => c.method == 'finishSharedPdf'), isEmpty);
+      expect(find.text('Save to DocsGrid'), findsNothing);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Main incoming PDF cancellation acknowledges cancelled outcome and preserves bytes', (tester) async {
+      SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
+      final source = File('${root.path}/incoming-cancel.pdf')
+          ..writeAsStringSync('%PDF-1.4 incoming cancel');
+      final original = source.readAsBytesSync();
+      const storage = MethodChannel('docsgrid/storage');
+      final calls = <MethodCall>[];
+      var supplied = false;
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        calls.add(call);
+        if (call.method == 'consumeSharedPdfs') {
+          if (supplied) {
+            return <Object?>[];
+          }
+          supplied = true;
+          return [{'path': source.path, 'name': 'Incoming policy.pdf'}];
+        }
+        if (call.method == 'finishSharedPdf') {
+          return true;
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+      await open(tester, DocsGridHome(darkMode: false, onDarkModeChanged: (_) {}));
+      await waitFor(tester, find.text('Save to DocsGrid'));
+      await tap(tester, find.text('Cancel'));
+      for (var i = 0; i < 50 && !calls.any((c) => c.method == 'finishSharedPdf'); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(calls.singleWhere((c) => c.method == 'finishSharedPdf').arguments,
+          {'path': source.path, 'outcome': 'cancelled'});
+      expect(await db.query('documents'), isEmpty);
+      expect(source.readAsBytesSync(), original);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Main incoming share provider error is shown without importing a phantom PDF', (tester) async {
+      SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
+      const storage = MethodChannel('docsgrid/storage');
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        if (call.method == 'consumeSharedPdfs') {
+          throw PlatformException(code: 'DENIED');
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+      await open(tester, DocsGridHome(darkMode: false, onDarkModeChanged: (_) {}));
+      await waitFor(tester, find.textContaining('Could not import shared PDF:'));
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    for (final (key, label) in [
+      ('tour-settings-category', 'Category & Tag'),
+      ('tour-settings-smart', 'Smart Collections'),
+      ('tour-settings-reminder', 'Reminder'),
+      ('tour-settings-activity', 'Activity'),
+    ]) {
+      testWidgets('Main settings route $label returns without mutating saved PDF', (tester) async {
+        SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
+        const storage = MethodChannel('docsgrid/storage');
+        messenger.setMockMethodCallHandler(storage, (call) async {
+          if (call.method == 'consumeSharedPdfs') {
+            return <Object?>[];
+          }
+          throw MissingPluginException(call.method);
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+        await insertPdf('settings-route', 'Retained policy');
+        final before = await db.query('documents');
+        await open(tester, DocsGridHome(darkMode: false, onDarkModeChanged: (_) {}));
+        await waitFor(tester, find.byKey(const ValueKey('tour-settings')));
+        await tap(tester, find.byKey(const ValueKey('tour-settings')));
+        await waitFor(tester, find.byKey(ValueKey(key)));
+        await tap(tester, find.byKey(ValueKey(key)));
+        expect(find.byKey(ValueKey(key)), findsNothing);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        await waitFor(tester, find.byKey(ValueKey(key)));
+        expect(await db.query('documents'), before);
+        await disposeScreen(tester);
+      });
+    }
   });
 
 }

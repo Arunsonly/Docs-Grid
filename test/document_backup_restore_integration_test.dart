@@ -1758,4 +1758,190 @@ void main() {
     expect(await repository.list(), isEmpty);
   });
 
+
+
+  group('Pending restore groups with real archives and live SQLite state', () {
+    const at = '2026-01-01T00:00:00Z';
+
+    Future<File> metadataArchive() => _makeBackup(temp, withFolder: true,
+      withReminder: true, withCollection: true, configureRows: (rows) {
+        rows['categories']!.add({
+          'id': 'audit-category', 'name': 'Audit custom category',
+          'is_builtin': 0, 'created_at': at,
+        });
+        rows['tags']!.add({
+          'id': 'audit-tag', 'name': 'Audit custom tag', 'created_at': at,
+        });
+        rows['documents']!.single['category_id'] = 'audit-category';
+        rows['document_tags']!.add({'document_id': 'document-1', 'tag_id': 'audit-tag'});
+        rows['history']!.addAll([
+          {'id': 'audit-history-linked', 'document_id': 'document-1',
+            'action': 'imported', 'details_json': '{}', 'created_at': at},
+          {'id': 'audit-history-independent', 'document_id': null,
+            'action': 'backup_created', 'details_json': '{}', 'created_at': at},
+        ]);
+        rows['settings']!.add({
+          'key': 'audit_custom_setting', 'value_json': '"archive value"', 'updated_at': at,
+        });
+        rows['document_text_index']!.add({
+          'document_id': 'document-1', 'extracted_text': 'Verified policy index',
+          'indexed_at': at, 'page_count': 1,
+        });
+      });
+
+    for (final (section, table, column, id) in [
+      (BackupRestoreSection.folders, 'folders', 'id', 'folder-1'),
+      (BackupRestoreSection.categories, 'categories', 'id', 'audit-category'),
+      (BackupRestoreSection.tags, 'tags', 'id', 'audit-tag'),
+      (BackupRestoreSection.settings, 'settings', 'key', 'audit_custom_setting'),
+    ]) {
+      test('Selective $section restores only requested metadata and does not create PDF payloads', () async {
+        final archive = await metadataArchive();
+        final bytes = await archive.readAsBytes();
+        final result = await service.restoreBackup(archive,
+            confirm: (_) async => true, mode: BackupRestoreMode.selective,
+            selection: {section});
+        expect(result, 0);
+        expect(await db.query(table, where: '$column = ?', whereArgs: [id]), hasLength(1));
+        expect(await db.query('documents'), isEmpty);
+        expect(await db.query('document_tags'), isEmpty);
+        expect(await db.query('reminders'), isEmpty);
+        expect(await db.query('document_text_index'), isEmpty);
+        if (table != 'folders') {
+          expect(await db.query('folders'), isEmpty);
+        }
+        if (table != 'categories') {
+          expect(await db.query('categories', where: 'id = ?', whereArgs: ['audit-category']), isEmpty);
+        }
+        if (table != 'tags') {
+          expect(await db.query('tags', where: 'id = ?', whereArgs: ['audit-tag']), isEmpty);
+        }
+        if (table != 'settings') {
+          expect(await db.query('settings', where: 'key = ?', whereArgs: ['audit_custom_setting']), isEmpty);
+        }
+        expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+        expect(await archive.readAsBytes(), bytes);
+      });
+    }
+
+    test('Selective history retains independent events but excludes orphan document references', () async {
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.history}), 0);
+      expect(await db.query('history', where: 'id = ?', whereArgs: ['audit-history-independent']),
+          hasLength(1));
+      expect(await db.query('history', where: 'id = ?', whereArgs: ['audit-history-linked']),
+          isEmpty);
+      expect(await db.query('documents'), isEmpty);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('Selective history retains document link when matching live document is present', () async {
+      final source = await _makeExistingPdf(temp);
+      final bytes = await source.readAsBytes();
+      await _insertExistingDocument(db, pdfFile: source);
+      final before = await db.query('documents');
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.history}), 0);
+      final history = (await db.query('history', where: 'id = ?',
+          whereArgs: ['audit-history-linked'])).single;
+      expect(history['document_id'], 'document-1');
+      expect(await db.query('documents'), before);
+      expect(await source.readAsBytes(), bytes);
+    });
+
+    test('Selective reminders excludes linked entries if corresponding live documents are absent', () async {
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.reminders}), 0);
+      expect(await db.query('reminders'), isEmpty);
+      expect(await db.query('documents'), isEmpty);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('Selective OCR restore brings required document, verified bytes, folder and label relationships', () async {
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.ocrIndexes}), 1);
+      final row = (await db.query('documents')).single;
+      expect(row['id'], 'document-1');
+      expect(row['folder_id'], 'folder-1');
+      expect(row['category_id'], 'audit-category');
+      expect(await File(row['storage_uri'] as String).readAsBytes(), _pdfBytes);
+      expect((await db.query('document_tags')).single['tag_id'], 'audit-tag');
+      final index = (await db.query('document_text_index')).single;
+      expect(index['document_id'], 'document-1');
+      expect(index['extracted_text'], 'Verified policy index');
+      expect(await db.query('reminders'), isEmpty);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('Selective documents restores document labels but excludes unselected OCR and reminder metadata', () async {
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.documents}), 1);
+      final row = (await db.query('documents')).single;
+      expect(row['category_id'], 'audit-category');
+      expect(row['folder_id'], 'folder-1');
+      expect(await File(row['storage_uri'] as String).readAsBytes(), _pdfBytes);
+      expect((await db.query('document_tags')).single['tag_id'], 'audit-tag');
+      expect(await db.query('document_text_index'), isEmpty);
+      expect(await db.query('reminders'), isEmpty);
+      expect(await db.query('smart_collections'), isEmpty);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('Selective settings never overwrite configured live preference', () async {
+      await db.insert('settings', {
+        'key': 'audit_custom_setting', 'value_json': '"live value"', 'updated_at': at,
+      });
+      final archive = await metadataArchive();
+      expect(await service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.settings}), 0);
+      final setting = (await db.query('settings', where: 'key = ?',
+          whereArgs: ['audit_custom_setting'])).single;
+      expect(setting['value_json'], '"live value"');
+      expect(await db.query('documents'), isEmpty);
+    });
+
+    test('History ID conflict fails atomically and leaves independent live event unchanged', () async {
+      await db.insert('history', {
+        'id': 'audit-history-independent', 'document_id': null,
+        'action': 'different_live_action', 'details_json': '{}', 'created_at': at,
+      });
+      final before = await db.query('history');
+      final archive = await metadataArchive();
+      final bytes = await archive.readAsBytes();
+      await expectLater(service.restoreBackup(archive, confirm: (_) async => true,
+          mode: BackupRestoreMode.selective, selection: {BackupRestoreSection.history}),
+          throwsStateError);
+      expect(await db.query('history'), before);
+      expect(await db.query('documents'), isEmpty);
+      expect(await archive.readAsBytes(), bytes);
+    });
+
+    test('Declined restore preview with multiple metadata groups retains current database', () async {
+      final source = await _makeExistingPdf(temp);
+      await _insertExistingDocument(db, pdfFile: source);
+      final before = await db.query('documents');
+      final bytes = await source.readAsBytes();
+      final archive = await metadataArchive();
+      var previews = 0;
+      final result = await service.restoreBackup(archive,
+          confirm: (_) async => true,
+          confirmPlan: (plan) async {
+            previews++;
+            expect(plan['documents'], 1);
+            return false;
+          });
+      expect(result, isNull);
+      expect(previews, 1);
+      expect(await db.query('documents'), before);
+      expect(await source.readAsBytes(), bytes);
+      expect(await db.query('reminders'), isEmpty);
+      expect(await db.query('document_text_index'), isEmpty);
+    });
+  });
+
 }

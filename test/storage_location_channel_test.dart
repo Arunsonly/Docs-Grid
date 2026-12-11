@@ -1060,4 +1060,62 @@ void main() {
     });
   });
 
+
+
+  group('Pending storage discovery and restricted-path boundaries', () {
+    test('First-launch storage inspection cannot succeed on desktop without native permission', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        throw MissingPluginException(call.method);
+      });
+      await expectLater(StorageLocationService.instance.discoverFirstLaunchStorage(retryFailed: true),
+          throwsStateError);
+      expect(calls, isEmpty);
+    }, skip: !Platform.isLinux);
+
+    test('Desktop old-storage discovery never scans unrestricted directories', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        throw MissingPluginException(call.method);
+      });
+      expect(await StorageLocationService.instance.discoverOldDocsGridStorage(), isNull);
+      expect(calls, isEmpty);
+    }, skip: !Platform.isLinux);
+
+    test('Desktop portable data setup refuses to invent native writable destinations', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        throw MissingPluginException(call.method);
+      });
+      await expectLater(StorageLocationService.instance.portableDataLocations(), throwsUnsupportedError);
+      expect(calls, isEmpty);
+    }, skip: !Platform.isLinux);
+
+    test('Root virtual folder preserves incomplete capacity when file size is unknown', () async {
+      const root = 'content://fixture/root';
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'listDirectory');
+        expect(call.arguments, {'uri': root});
+        return [
+          {'name': 'unknown.pdf', 'uri': '$root/unknown', 'isDirectory': false,
+            'sizeBytes': -1, 'sizeKnown': false},
+          {'name': 'known.pdf', 'uri': '$root/known', 'isDirectory': false,
+            'sizeBytes': 512, 'sizeKnown': true},
+        ];
+      });
+      final rows = await StorageLocationService.instance.listStorageTreeRecursively(root, rootLabel: 'Internal');
+      final summary = rows.singleWhere((r) => r['isDirectory'] == true);
+      expect(summary['pdfCount'], 2);
+      expect(summary['sizeBytes'], 512);
+      expect(summary['unknownSizeCount'], 1);
+      expect(summary['isSizeIncomplete'], isTrue);
+      final unknown = rows.singleWhere((r) => r['name'] == 'unknown.pdf');
+      expect(unknown['sizeBytes'], 0);
+      expect(unknown['sizeKnown'], isFalse);
+    });
+  });
+
 }

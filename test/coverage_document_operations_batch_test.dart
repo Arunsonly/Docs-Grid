@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:convert';
 
+import 'support/audit_file_picker.dart';
+
 import 'package:crypto/crypto.dart';
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
@@ -485,6 +487,400 @@ void main() {
       expect(calls.where((c) => c.method == 'deletePdf').single.arguments,
           {'uri': 'content://fixture/denied'});
       expect(await file.exists(), isTrue);
+    });
+  });
+
+
+
+  group('Pending picker-driven repository paths', () {
+    DocumentRepository repository() => DocumentRepository(database: database);
+    Future<File> source(String id, {String? contents}) async {
+      final file = File('${root.path}/picked_$id.pdf');
+      await file.writeAsString(contents ?? '%PDF-1.4\npicked $id\n%%EOF');
+      return file;
+    }
+
+    Iterable<File> importedFiles() {
+      final directory = Directory('${root.path}/DocsGrid/PDFs');
+      return directory.existsSync()
+          ? directory.listSync(recursive: true).whereType<File>()
+          : <File>[];
+    }
+
+    test('File picker cancellation has no library or history side effect', () async {
+      final picker = AuditFilePicker.install([]);
+      final result = await repository().importPdfs();
+      expect(result.added, 0);
+      expect(result.failed, 0);
+      expect(result.duplicates, 0);
+      expect(picker.requests.single, ['pdf']);
+      expect(await db.query('documents'), isEmpty);
+      expect(await db.query('history'), isEmpty);
+      expect(importedFiles(), isEmpty);
+    });
+
+    test('Picker error propagates before any PDF or record is written', () async {
+      AuditFilePicker.install([]).error = StateError('picker denied');
+      await expectLater(repository().importPdfs(), throwsStateError);
+      expect(await db.query('documents'), isEmpty);
+      expect(importedFiles(), isEmpty);
+    });
+
+    for (final (name, category) in [
+      ('Aadhaar card.pdf', 'identity'),
+      ('Insurance policy.pdf', 'insurance'),
+      ('Bank statement.pdf', 'finance'),
+      ('Doctor prescription.pdf', 'medical'),
+      ('Property registry.pdf', 'property'),
+      ('Vehicle chassis.pdf', 'vehicle'),
+      ('School marksheet.pdf', 'education'),
+      ('Unsorted.pdf', null),
+    ]) {
+      test('Import identifies suggested category and verifies private bytes: $name', () async {
+        final original = await source('category');
+        final bytes = await original.readAsBytes();
+        final picker = AuditFilePicker.install([AuditPickedFile.local(original, name)]);
+        String? proposed;
+        final result = await repository().importPdfs(
+          review: (suggested, id, categories) async {
+            proposed = id;
+            expect(categories.map((c) => c.id), contains('insurance'));
+            return ImportDecision(name: suggested, categoryId: id);
+          },
+        );
+        expect(proposed, category);
+        expect(result.added, 1);
+        expect(result.failed, 0);
+        expect(picker.requests.single, ['pdf']);
+        final row = (await db.query('documents')).single;
+        expect(row['category_id'], category);
+        expect(row['original_name'], name);
+        expect(row['source'], 'file_picker');
+        expect(row['sha256'], sha256.convert(bytes).toString());
+        expect(row['size_bytes'], bytes.length);
+        expect(await File(row['storage_uri'] as String).readAsBytes(), bytes);
+        expect(await original.readAsBytes(), bytes);
+        expect(await db.query('history', where: "action = 'imported'"), hasLength(1));
+      });
+    }
+
+    test('Import rejects non-PDF signature without creating metadata or removing source', () async {
+      final original = await source('invalid', contents: 'not a valid document');
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Fake.pdf')]);
+      final result = await repository().importPdfs();
+      expect(result.failed, 1);
+      expect(result.added, 0);
+      expect(result.errors.single, contains('missing the %PDF- signature'));
+      expect(await db.query('documents'), isEmpty);
+      expect(await original.readAsString(), 'not a valid document');
+      expect(importedFiles(), isEmpty);
+    });
+
+    test('Import verifies pathless stream, preserves exact bytes and removes temporary staging', () async {
+      final bytes = '%PDF-1.4\nstreamed provider\n%%EOF'.codeUnits;
+      AuditFilePicker.install([AuditPickedFile.stream('Provider.pdf', bytes)]);
+      final result = await repository().importPdfs();
+      expect(result.added, 1);
+      final row = (await db.query('documents')).single;
+      expect(await File(row['storage_uri'] as String).readAsBytes(), bytes);
+      expect(row['sha256'], sha256.convert(bytes).toString());
+      expect(root.listSync().whereType<File>().where((f) => f.path.contains('/import_')), isEmpty);
+    });
+
+    test('Empty provider stream is reported as failed and its staging file is removed', () async {
+      AuditFilePicker.install([AuditPickedFile.stream('Empty.pdf', [])]);
+      final result = await repository().importPdfs();
+      expect(result.failed, 1);
+      expect(result.added, 0);
+      expect(result.errors.single, contains('could not be read'));
+      expect(await db.query('documents'), isEmpty);
+      expect(root.listSync().whereType<File>().where((f) => f.path.contains('/import_')), isEmpty);
+    });
+
+    test('Import review rejection is a skip, not a failure or a duplicate', () async {
+      final original = await source('declined');
+      final before = await original.readAsBytes();
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Policy.pdf')]);
+      final result = await repository().importPdfs(review: (_, _, _) async => null);
+      expect(result.skipped, 1);
+      expect(result.failed, 0);
+      expect(result.added, 0);
+      expect(await db.query('documents'), isEmpty);
+      expect(await original.readAsBytes(), before);
+    });
+
+    test('Import preserves original name but sanitizes reviewed display name', () async {
+      final original = await source('safe-name');
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Original.pdf')]);
+      final result = await repository().importPdfs(
+          review: (_, _, _) async => const ImportDecision(name: 'Renewal:2027?'));
+      expect(result.added, 1);
+      final row = (await db.query('documents')).single;
+      expect(row['original_name'], 'Original.pdf');
+      expect(row['name'], 'Renewal_2027_');
+      expect(row['storage_uri'], endsWith('/Renewal_2027_.pdf'));
+      expect(await File(row['storage_uri'] as String).readAsBytes(), await original.readAsBytes());
+    });
+
+    for (final (chosen, expected) in [
+      ('', 'Document'),
+      (List.filled(160, 'a').join(), List.filled(120, 'a').join()),
+      ('Policy.PDF', 'Policy'),
+    ]) {
+      test('Import normalizes empty, long or case-variant reviewed filename: $expected', () async {
+        final original = await source('bounded-name');
+        AuditFilePicker.install([AuditPickedFile.local(original, 'Original.pdf')]);
+        final result = await repository().importPdfs(
+            review: (_, _, _) async => ImportDecision(name: chosen));
+        expect(result.added, 1);
+        final row = (await db.query('documents')).single;
+        expect(row['name'], expected);
+        expect(await File(row['storage_uri'] as String).readAsBytes(), await original.readAsBytes());
+      });
+    }
+
+    test('Unknown reviewed category cannot become an invalid foreign key', () async {
+      final original = await source('unknown-category');
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Policy.pdf')]);
+      final result = await repository().importPdfs(
+        review: (_, _, _) async => const ImportDecision(name: 'Reviewed', categoryId: 'absent'),
+      );
+      expect(result.added, 1);
+      expect((await db.query('documents')).single['category_id'], isNull);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+    });
+
+    test('Duplicate PDF is rejected before review or creation of a second file', () async {
+      final original = await source('duplicate');
+      final bytes = await original.readAsBytes();
+      final picker = AuditFilePicker.install([AuditPickedFile.local(original, 'Policy.pdf')]);
+      final repo = repository();
+      expect((await repo.importPdfs()).added, 1);
+      final first = await db.query('documents');
+      final second = await repo.importPdfs(review: (_, _, _) async {
+        fail('Duplicate bytes must not reach the review dialog');
+      });
+      expect(second.duplicates, 1);
+      expect(second.added, 0);
+      expect(await db.query('documents'), first);
+      expect(importedFiles(), hasLength(1));
+      expect(picker.requests, hasLength(2));
+      expect(await original.readAsBytes(), bytes);
+    });
+
+    test('Equal names with different bytes create separate files rather than overwriting', () async {
+      final a = await source('first');
+      final b = await source('second');
+      AuditFilePicker.install([
+        AuditPickedFile.local(a, 'Same.pdf'),
+        AuditPickedFile.local(b, 'Same.pdf'),
+      ]);
+      final result = await repository().importPdfs(review: (_, _, _) async {
+        fail('Multi-file import does not invoke single-file review');
+      });
+      expect(result.added, 2);
+      final rows = await db.query('documents', orderBy: 'name');
+      expect(rows.map((r) => r['name']), unorderedEquals(['Same', 'Same (1)']));
+      expect(rows.map((r) => r['storage_uri']).toSet(), hasLength(2));
+      expect(rows.map((r) => r['sha256']), unorderedEquals([
+        sha256.convert(await a.readAsBytes()).toString(),
+        sha256.convert(await b.readAsBytes()).toString(),
+      ]));
+      expect(importedFiles(), hasLength(2));
+    });
+
+    test('Mixed batch reports two successes, a duplicate and an invalid PDF independently', () async {
+      final a = await source('mixed-a');
+      final b = await source('mixed-b');
+      final invalid = await source('mixed-invalid', contents: 'invalid');
+      AuditFilePicker.install([
+        AuditPickedFile.local(a, 'A.pdf'),
+        AuditPickedFile.local(invalid, 'Bad.pdf'),
+        AuditPickedFile.local(a, 'Duplicate.pdf'),
+        AuditPickedFile.local(b, 'B.pdf'),
+      ]);
+      final result = await repository().importPdfs();
+      expect(result.added, 2);
+      expect(result.duplicates, 1);
+      expect(result.failed, 1);
+      expect(result.skipped, 0);
+      expect(await db.query('documents'), hasLength(2));
+      expect(importedFiles(), hasLength(2));
+      expect(await invalid.readAsString(), 'invalid');
+    });
+
+    test('Insert failure rolls back imported metadata and deletes only the new private copy', () async {
+      final original = await source('failed-insert');
+      final bytes = await original.readAsBytes();
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Rejected.pdf')]);
+      await db.execute("CREATE TRIGGER audit_reject_import BEFORE INSERT ON documents "
+          "BEGIN SELECT RAISE(ABORT, 'fixture insert failure'); END");
+      final result = await repository().importPdfs();
+      expect(result.failed, 1);
+      expect(result.added, 0);
+      expect(await db.query('documents'), isEmpty);
+      expect(await db.query('history', where: "action = 'imported'"), isEmpty);
+      expect(importedFiles(), isEmpty);
+      expect(await original.readAsBytes(), bytes);
+    });
+
+    test('Review-time duplicate collision preserves pre-existing record and cleans new copy', () async {
+      final original = await source('race-duplicate');
+      final bytes = await original.readAsBytes();
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Policy.pdf')]);
+      final result = await repository().importPdfs(review: (name, _, _) async {
+        await db.insert('documents', {
+          'id': 'other-import', 'name': 'Other',
+          'storage_uri': original.path, 'size_bytes': bytes.length,
+          'sha256': sha256.convert(bytes).toString(),
+          'created_at': stamp, 'updated_at': stamp,
+        });
+        return ImportDecision(name: name);
+      });
+      expect(result.duplicates, 1);
+      expect(result.added, 0);
+      expect((await db.query('documents')).single['id'], 'other-import');
+      expect(importedFiles(), isEmpty);
+      expect(await original.readAsBytes(), bytes);
+    });
+
+    test('Relink picker cancellation retains missing reference', () async {
+      await insertPdf('relink-cancel', 'Policy');
+      await db.update('documents', {'storage_uri': 'missing://relink-cancel'});
+      final repo = repository();
+      final before = await db.query('documents');
+      AuditFilePicker.install([]);
+      await repo.relinkDocument((await repo.getById('relink-cancel'))!);
+      expect(await db.query('documents'), before);
+      expect(importedFiles(), isEmpty);
+    });
+
+    for (final streamed in [false, true]) {
+      test('Relink verified matching PDF preserves ID, category and original source: stream=$streamed', () async {
+        final original = await source('relink-match');
+        final bytes = await original.readAsBytes();
+        await insertPdf('relink-match', 'Policy');
+        await db.update('documents', {
+          'storage_uri': 'missing://relink-match', 'category_id': 'insurance',
+          'sha256': sha256.convert(bytes).toString(), 'is_favorite': 1,
+        });
+        AuditFilePicker.install([streamed
+            ? AuditPickedFile.stream('Replacement.pdf', bytes)
+            : AuditPickedFile.local(original, 'Replacement.pdf')]);
+        final repo = repository();
+        await repo.relinkDocument((await repo.getById('relink-match'))!);
+        final row = (await db.query('documents')).single;
+        expect(row['id'], 'relink-match');
+        expect(row['category_id'], 'insurance');
+        expect(row['is_favorite'], 1);
+        expect(row['sha256'], sha256.convert(bytes).toString());
+        expect(row['size_bytes'], bytes.length);
+        expect(await File(row['storage_uri'] as String).readAsBytes(), bytes);
+        expect(await original.readAsBytes(), bytes);
+        expect(await db.query('history', where: "action = 'relinked'"), hasLength(1));
+        expect(root.listSync().whereType<File>().where((f) => f.path.contains('/relink_')), isEmpty);
+      });
+    }
+
+    test('Relink without recorded hash establishes hash from verified replacement', () async {
+      final original = await source('relink-no-hash');
+      await insertPdf('no-hash', 'Policy');
+      await db.update('documents', {'storage_uri': 'missing://no-hash', 'sha256': null});
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Policy.pdf')]);
+      final repo = repository();
+      await repo.relinkDocument((await repo.getById('no-hash'))!);
+      final row = (await db.query('documents')).single;
+      expect(row['sha256'], sha256.convert(await original.readAsBytes()).toString());
+      expect(row['id'], 'no-hash');
+    });
+
+    test('Relink refuses valid PDF with wrong SHA-256', () async {
+      final original = await source('wrong-hash');
+      await insertPdf('wrong-hash', 'Policy');
+      await db.update('documents', {
+        'storage_uri': 'missing://wrong-hash',
+        'sha256': List.filled(64, 'a').join(),
+      });
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Wrong.pdf')]);
+      final repo = repository();
+      final before = await db.query('documents');
+      await expectLater(repo.relinkDocument((await repo.getById('wrong-hash'))!),
+          throwsA(isA<StateError>().having((e) => e.toString(), 'message', contains('SHA-256 mismatch'))));
+      expect(await db.query('documents'), before);
+      expect(importedFiles(), isEmpty);
+      expect(await original.exists(), isTrue);
+    });
+
+    test('Relink refuses malformed provider stream and removes staging without changing row', () async {
+      await insertPdf('bad-relink', 'Policy');
+      await db.update('documents', {'storage_uri': 'missing://bad-relink'});
+      AuditFilePicker.install([AuditPickedFile.stream('Bad.pdf', [1, 2, 3])]);
+      final repo = repository();
+      final before = await db.query('documents');
+      await expectLater(repo.relinkDocument((await repo.getById('bad-relink'))!), throwsStateError);
+      expect(await db.query('documents'), before);
+      expect(importedFiles(), isEmpty);
+      expect(root.listSync().whereType<File>().where((f) => f.path.contains('/relink_')), isEmpty);
+    });
+
+    test('Relink selected path disappearing before read retains existing metadata', () async {
+      final original = await source('lost-relink');
+      await original.delete();
+      await insertPdf('lost-relink', 'Policy');
+      await db.update('documents', {'storage_uri': 'missing://lost-relink'});
+      final before = await db.query('documents');
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Lost.pdf')]);
+      final repo = repository();
+      await expectLater(repo.relinkDocument((await repo.getById('lost-relink'))!), throwsStateError);
+      expect(await db.query('documents'), before);
+      expect(importedFiles(), isEmpty);
+    });
+
+    test('Relink stale deleted database row rejects verified selection before publishing', () async {
+      final original = await source('removed-row');
+      await insertPdf('removed-row', 'Policy');
+      final repo = repository();
+      final stale = (await repo.getById('removed-row'))!;
+      await db.delete('documents');
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Policy.pdf')]);
+      await expectLater(repo.relinkDocument(stale), throwsStateError);
+      expect(await db.query('documents'), isEmpty);
+      expect(importedFiles(), isEmpty);
+      expect(await original.exists(), isTrue);
+    });
+
+    test('Relink database transaction failure cleans replacement but leaves missing record and source', () async {
+      final original = await source('relink-rollback');
+      final bytes = await original.readAsBytes();
+      await insertPdf('relink-rollback', 'Policy');
+      await db.update('documents', {'storage_uri': 'missing://relink-rollback'});
+      final before = await db.query('documents');
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Policy.pdf')]);
+      await db.execute("CREATE TRIGGER audit_reject_relink BEFORE UPDATE OF storage_uri ON documents "
+          "BEGIN SELECT RAISE(ABORT, 'fixture relink failure'); END");
+      final repo = repository();
+      await expectLater(repo.relinkDocument((await repo.getById('relink-rollback'))!),
+          throwsA(isA<DatabaseException>()));
+      expect(await db.query('documents'), before);
+      expect(importedFiles(), isEmpty);
+      expect(await original.readAsBytes(), bytes);
+    });
+
+    test('Relink into nested private folder keeps logical folder and verified bytes', () async {
+      final original = await source('nested-relink');
+      await folder('Parent');
+      await folder('Child', parent: 'Parent');
+      await insertPdf('nested-relink', 'Policy');
+      await db.update('documents', {
+        'storage_uri': 'missing://nested-relink', 'folder_id': 'Child',
+      });
+      AuditFilePicker.install([AuditPickedFile.local(original, 'Replacement.pdf')]);
+      final repo = repository();
+      await repo.relinkDocument((await repo.getById('nested-relink'))!);
+      final row = (await db.query('documents')).single;
+      expect(row['folder_id'], 'Child');
+      expect(row['storage_uri'], endsWith('/Parent/Child/Policy.pdf'));
+      expect(await File(row['storage_uri'] as String).readAsBytes(), await original.readAsBytes());
     });
   });
 
