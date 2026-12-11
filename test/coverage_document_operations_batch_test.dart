@@ -1138,4 +1138,154 @@ void main() {
     });
   });
 
+
+  group('Coverage closeout: migration and copy failure isolation', () {
+    const dest = 'content://fixture/migration';
+    for (final scenario in ['new', 'identical', 'different', 'checksum', 'database', 'denied']) {
+      test('Migration $scenario preserves all original bytes and rolls back only newly copied destination', () async {
+        final source = await insertPdf('migration', 'Policy');
+        final bytes = await source.readAsBytes();
+        final digest = sha256.convert(bytes).toString();
+        final other = File('${root.path}/provider-copy.pdf');
+        final calls = <String>[];
+        final progress = <int>[];
+        final uri = '$dest/Policy.pdf';
+        if (scenario == 'identical') await other.writeAsBytes(bytes);
+        if (scenario == 'different') await other.writeAsString('%PDF-1.4 different');
+        if (scenario == 'database') {
+          await db.execute("CREATE TRIGGER reject_migration BEFORE UPDATE OF storage_uri ON documents "
+              "BEGIN SELECT RAISE(ABORT, 'fixture database failure'); END");
+        }
+        messenger.setMockMethodCallHandler(storage, (call) async {
+          calls.add(call.method);
+          final a = call.arguments as Map;
+          switch (call.method) {
+            case 'findChildUri':
+              expect(a['parentUri'], dest);
+              expect(a['name'], 'Policy.pdf');
+              if (scenario == 'denied') throw PlatformException(code: 'DENIED');
+              if (await other.exists()) return uri;
+              throw PlatformException(code: 'NOT_FOUND');
+            case 'copyPdf':
+              expect(a['sourceUri'], source.uri.toString());
+              expect(a['parentUri'], dest);
+              await other.writeAsBytes(scenario == 'checksum' ? [1, 2, 3] : bytes);
+              return uri;
+            case 'sha256Pdf':
+              expect(a['uri'], uri);
+              return sha256.convert(await other.readAsBytes()).toString();
+            case 'deletePdf':
+              expect(a['uri'], uri);
+              await other.delete();
+              return true;
+          }
+          throw MissingPluginException(call.method);
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+        final repo = DocumentRepository(database: database);
+        final before = await db.query('documents');
+        final future = repo.migrateExistingLibraryToSelectedStorage(
+          destinationRootUriOverride: dest,
+          onProgress: (done, total, current) {
+            progress.add(done);
+            expect(total, 1);
+          },
+        );
+        if (scenario == 'new' || scenario == 'identical') {
+          expect(await future, 1);
+          expect(progress, [0, 1]);
+          expect((await db.query('documents')).single['storage_uri'], uri);
+          expect(await other.readAsBytes(), bytes);
+          expect(sha256.convert(await other.readAsBytes()).toString(), digest);
+        } else {
+          await expectLater(future, throwsA(anything));
+          expect(await db.query('documents'), before);
+          expect(progress, [0]);
+        }
+        expect(await source.readAsBytes(), bytes);
+        expect(calls.where((c) => c == 'deletePdf').length,
+          scenario == 'checksum' || scenario == 'database' ? 1 : 0);
+        if (scenario == 'different') {
+          expect(await other.readAsString(), '%PDF-1.4 different');
+        }
+        if (scenario == 'checksum' || scenario == 'database') {
+          expect(await other.exists(), isFalse);
+        }
+        expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+      });
+    }
+
+    test('Migration requires explicit destination on host and never mutates library on refusal', () async {
+      final file = await insertPdf('no-root', 'Policy');
+      final before = await db.query('documents');
+      if (!Platform.isAndroid && !Platform.isIOS) {
+        await expectLater(DocumentRepository(database: database)
+            .migrateExistingLibraryToSelectedStorage(), throwsStateError);
+      }
+      expect(await db.query('documents'), before);
+      expect(await file.exists(), isTrue);
+    });
+
+    for (final deleted in [false, true]) {
+      test('Copy rejects a stale source and deletes only attempted private duplicate: deleted=$deleted', () async {
+        final file = await insertPdf('copy-stale', 'Policy');
+        final bytes = await file.readAsBytes();
+        final repo = DocumentRepository(database: database);
+        final record = (await repo.getById('copy-stale'))!;
+        if (deleted) {
+          await db.update('documents', {'deleted_at': stamp});
+        } else {
+          final other = File('${root.path}/new-source.pdf')..writeAsStringSync('%PDF-1.4 new source');
+          await db.update('documents', {'storage_uri': other.path});
+        }
+        final before = await db.query('documents');
+        await expectLater(repo.copyDocument(record), throwsStateError);
+        expect(await db.query('documents'), before);
+        expect(await file.readAsBytes(), bytes);
+        final candidates = root.listSync(recursive: true).whereType<File>()
+            .where((f) => f.path.endsWith('Policy copy.pdf'));
+        expect(candidates, isEmpty);
+      });
+    }
+
+    test('Copy transaction failure does not leave an untracked duplicate or overwrite original', () async {
+      final file = await insertPdf('copy-error', 'Policy');
+      final bytes = await file.readAsBytes();
+      final repo = DocumentRepository(database: database);
+      final record = (await repo.getById('copy-error'))!;
+      await db.execute("CREATE TRIGGER reject_copy BEFORE INSERT ON documents "
+          "WHEN NEW.source = 'copy' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+      final before = await db.query('documents');
+      await expectLater(repo.copyDocument(record), throwsA(anything));
+      expect(await db.query('documents'), before);
+      expect(await file.readAsBytes(), bytes);
+      expect(root.listSync(recursive: true).whereType<File>()
+          .where((f) => f.path.endsWith('Policy copy.pdf')), isEmpty);
+    });
+
+    for (final scenario in ['checksum', 'missing-ref', 'parent', 'group']) {
+      test('Grid restore preflight refuses $scenario and leaves original and archive intact', () async {
+        final file = await insertPdf('restore-safety', 'Policy', deleted: true);
+        final bytes = await file.readAsBytes();
+        if (scenario == 'checksum') {
+          await db.update('documents', {'sha256': List.filled(64, 'a').join()});
+        } else if (scenario == 'missing-ref') {
+          await db.update('documents', {'storage_uri': 'missing://restore-safety'});
+        } else if (scenario == 'parent') {
+          await folder('Parent');
+          await db.update('folders', {'deleted_at': stamp});
+          await db.update('documents', {'folder_id': 'Parent'});
+        } else {
+          await db.update('documents', {'trash_operation_id': 'fixture-group'});
+        }
+        final repo = DocumentRepository(database: database);
+        final record = (await repo.listTrash()).single;
+        final before = await db.query('documents');
+        await expectLater(repo.restoreFromTrash(record), throwsStateError);
+        expect(await db.query('documents'), before);
+        expect(await file.readAsBytes(), bytes);
+      });
+    }
+  });
+
 }
