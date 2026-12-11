@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:docs_grid/features/categories/presentation/categories_screen.dart';
 import 'package:docs_grid/core/security/app_lock.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:docs_grid/features/reminders/data/reminder_notifications.dart';
@@ -2647,6 +2648,164 @@ void main() {
       expect(find.text('Star profile policy.pdf'), findsOneWidget);
       expect((await db.query('documents')).single['id'], 'star-profile');
       expect(file.readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+  });
+
+
+  group('Coverage closeout: labels and collections through real SQLite screens', () {
+    Future<void> flush(WidgetTester tester) async {
+      for (var i = 0; i < 8; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+    Future<void> press(WidgetTester tester, Finder finder) async {
+      await waitFor(tester, finder);
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await flush(tester);
+    }
+
+    testWidgets('Category UI saves rename, rejects invalid names, and deletes only the label', (tester) async {
+      await insertPdf('category-closeout', 'Category source');
+      final pdf = File('${root.path}/category-closeout.pdf')..writeAsStringSync('%PDF-1.4 category source');
+      final bytes = pdf.readAsBytesSync();
+      await open(tester, const Scaffold(body: CategoriesScreen(categoriesOnly: true)));
+      await press(tester, find.text('Add'));
+      await press(tester, find.text('Save'));
+      await waitFor(tester, find.textContaining('Name cannot be empty.'));
+      await press(tester, find.text('Add'));
+      await tester.enterText(find.byType(TextField), 'AAA coverage category');
+      await press(tester, find.text('Save'));
+      await waitFor(tester, find.text('AAA coverage category'));
+      final category = (await db.query('categories', where: 'name = ?', whereArgs: ['AAA coverage category'])).single;
+      await db.update('documents', {'category_id': category['id']}, where: 'id = ?', whereArgs: ['category-closeout']);
+      Future<void> menu(String name, String action) async {
+        final row = find.ancestor(of: find.text(name), matching: find.byType(ListTile));
+        await press(tester, find.descendant(of: row, matching: find.byType(PopupMenuButton<String>)));
+        await press(tester, find.text(action));
+      }
+      await menu('AAA coverage category', 'Rename');
+      await tester.enterText(find.byType(TextField), 'AAA renamed coverage category');
+      await press(tester, find.text('Save'));
+      await waitFor(tester, find.text('AAA renamed coverage category'));
+      expect((await db.query('categories', where: 'id = ?', whereArgs: [category['id']])).single['name'],
+          'AAA renamed coverage category');
+      await menu('AAA renamed coverage category', 'Delete');
+      await press(tester, find.text('Cancel'));
+      expect(await db.query('categories', where: 'id = ?', whereArgs: [category['id']]), hasLength(1));
+      await menu('AAA renamed coverage category', 'Delete');
+      await press(tester, find.widgetWithText(FilledButton, 'Delete'));
+      expect(await db.query('categories', where: 'id = ?', whereArgs: [category['id']]), isEmpty);
+      expect((await db.query('documents')).single['category_id'], isNull);
+      expect(pdf.readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Tag UI rename and deletion preserve original PDF and remove only exact assignment', (tester) async {
+      await insertPdf('tag-closeout', 'Tag source');
+      final pdf = File('${root.path}/tag-closeout.pdf')..writeAsStringSync('%PDF-1.4 tag source');
+      final bytes = pdf.readAsBytesSync();
+      await open(tester, const Scaffold(body: CategoriesScreen(tagsOnly: true)));
+      await press(tester, find.text('Add'));
+      await tester.enterText(find.byType(TextField), 'Coverage test label');
+      await press(tester, find.text('Save'));
+      final row = (await db.query('tags', where: 'name = ?', whereArgs: ['Coverage test label'])).single;
+      await db.insert('document_tags', {'document_id': 'tag-closeout', 'tag_id': row['id']});
+      final chip = find.widgetWithText(InputChip, 'Coverage test label');
+      await press(tester, chip);
+      await tester.enterText(find.byType(TextField), 'Updated coverage label');
+      await press(tester, find.text('Save'));
+      final updated = find.widgetWithText(InputChip, 'Updated coverage label');
+      await waitFor(tester, updated);
+      final widget = tester.widget<InputChip>(updated);
+      expect(widget.onDeleted, isNotNull);
+      widget.onDeleted!();
+      await flush(tester);
+      await press(tester, find.text('Cancel'));
+      expect(await db.query('document_tags'), hasLength(1));
+      tester.widget<InputChip>(updated).onDeleted!();
+      await flush(tester);
+      await press(tester, find.widgetWithText(FilledButton, 'Delete'));
+      expect(await db.query('tags', where: 'id = ?', whereArgs: [row['id']]), isEmpty);
+      expect(await db.query('document_tags'), isEmpty);
+      expect((await db.query('documents')).single['id'], 'tag-closeout');
+      expect(pdf.readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    for (final (action, label) in [
+      ('permanently_deleted', 'PDF permanently deleted'),
+      ('folder_trash_pdf_permanently_deleted', 'PDF permanently deleted'),
+      ('folder_tree_permanently_deleted', 'Folder permanently deleted'),
+      ('category_deleted', 'Category deleted'),
+      ('tag_deleted', 'Tag deleted'),
+      ('restored', 'Restored from Recycle Bin'),
+      ('restored_to_phone', 'Restored to Phone'),
+      ('folder_tree_restored', 'Folder restored'),
+      ('storage_migrated', 'PDF storage location changed'),
+      ('relinked', 'PDF reconnected'),
+      ('relinked_after_reinstall', 'PDF reconnected after reinstall'),
+      ('recovered_after_reinstall', 'PDF recovered after reinstall'),
+      ('reminder_updated', 'Reminder updated'),
+      ('reminder_snoozed', 'Reminder snoozed'),
+      ('reminder_enabled', 'Reminder enabled'),
+      ('reminder_disabled', 'Reminder disabled'),
+      ('reminder_deleted', 'Reminder deleted'),
+      ('reminder_completed', 'Reminder completed'),
+      ('full_backup_created', 'Full backup created'),
+      ('database_backup_created', 'Database backup created'),
+      ('metadata_snapshot_restored', 'Saved library information restored'),
+      ('backup_deleted', 'Backup deleted'),
+    ]) {
+      testWidgets('Activity UI maps $action to exact label and preserves record', (tester) async {
+        await db.insert('history', {'id': 'activity-closeout', 'action': action,
+          'details_json': jsonEncode({'name': 'Saved item'}), 'created_at': stamp});
+        await open(tester, const HistoryScreen());
+        expect(find.text(label), findsOneWidget);
+        expect(find.textContaining('Saved item'), findsOneWidget);
+        expect((await db.query('history')).single['action'], action);
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Smart collection duplicate name refuses write; editing manual filter preserves identity and deleting preserves PDFs', (tester) async {
+      await insertPdf('manual-doc', 'Manual policy');
+      await insertPdf('other-doc', 'Other invoice');
+      final original = await db.query('documents');
+      await db.insert('smart_collections', {'id': 'manual-collection', 'name': 'AAA manual collection',
+        'query_text': '', 'selection_mode': 'manual_v2',
+        'included_ids_json': jsonEncode(['manual-doc']), 'excluded_ids_json': '[]',
+        'created_at': stamp, 'updated_at': stamp});
+      await open(tester, const SmartCollectionsScreen());
+      await press(tester, find.text('New collection'));
+      await tester.enterText(find.byType(TextField).at(0), 'AAA manual collection');
+      await tester.enterText(find.byType(TextField).at(1), 'Policy');
+      await press(tester, find.text('Save collection'));
+      await waitFor(tester, find.text('A Smart Collection with this name already exists.'));
+      expect(await db.query('smart_collections'), hasLength(1));
+      Future<void> menu(String name, String action) async {
+        final row = find.ancestor(of: find.text(name), matching: find.byType(ListTile));
+        await tester.scrollUntilVisible(row, 300);
+        await press(tester, find.descendant(of: row, matching: find.byType(PopupMenuButton<String>)));
+        await press(tester, find.text(action));
+      }
+      await menu('AAA manual collection', 'Edit');
+      await tester.enterText(find.byType(TextField).at(0), 'AAA updated manual collection');
+      await press(tester, find.text('Save collection'));
+      final updated = (await db.query('smart_collections')).single;
+      expect(updated['id'], 'manual-collection');
+      expect(updated['name'], 'AAA updated manual collection');
+      expect(updated['selection_mode'], 'manual_v2');
+      expect(jsonDecode(updated['included_ids_json'] as String), ['manual-doc']);
+      await menu('AAA updated manual collection', 'Delete');
+      await press(tester, find.text('Cancel'));
+      expect(await db.query('smart_collections'), hasLength(1));
+      await menu('AAA updated manual collection', 'Delete');
+      await press(tester, find.widgetWithText(FilledButton, 'Delete'));
+      expect(await db.query('smart_collections'), isEmpty);
+      expect(await db.query('documents'), original);
       await disposeScreen(tester);
     });
   });
