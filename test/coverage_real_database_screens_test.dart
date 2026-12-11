@@ -1979,6 +1979,26 @@ void main() {
       await disposeScreen(tester);
     });
 
+    // Busy indicators deliberately animate while repository I/O is in flight.
+    // Advance real I/O and widget frames together rather than settling an
+    // indeterminate progress animation; require the actual database outcome.
+    Future<void> bulkTap(WidgetTester tester, Finder finder) async {
+      await waitFor(tester, finder);
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pump();
+    }
+
+    Future<void> waitForBulkResult(WidgetTester tester, Future<bool> Function() ready) async {
+      for (var attempt = 0; attempt < 100; attempt++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 50));
+        if (await ready() && find.byType(CircularProgressIndicator).evaluate().isEmpty) return;
+      }
+      expect(await ready(), isTrue, reason: 'Bulk operation did not persist the expected database change');
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    }
+
     testWidgets('Home collection bulk copy creates independent verified file through actual callback', (tester) async {
       await seed('home-org', 'Home policy');
       final bytes = File('${root.path}/home-org.pdf').readAsBytesSync();
@@ -1987,11 +2007,8 @@ void main() {
       await tester.longPress(find.text('Home policy.pdf'));
       await tester.pumpAndSettle();
       await tap(tester, find.byType(PopupMenuButton<String>));
-      await tap(tester, find.text('Copy selected'));
-      for (var i = 0; i < 20; i++) {
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await bulkTap(tester, find.text('Copy selected'));
+      await waitForBulkResult(tester, () async => (await db.query('documents')).length == 2);
       final rows = await db.query('documents');
       expect(rows, hasLength(2));
       final copied = rows.singleWhere((r) => r['id'] != 'home-org');
@@ -2009,12 +2026,12 @@ void main() {
       await tester.longPress(find.text('Home policy.pdf'));
       await tester.pumpAndSettle();
       await tap(tester, find.byType(PopupMenuButton<String>));
-      await tap(tester, find.text('Move to Recycle Bin'));
-      await tap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move to recycle bin')));
-      for (var i = 0; i < 20; i++) {
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await bulkTap(tester, find.text('Move to Recycle Bin'));
+      await bulkTap(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Move to recycle bin')));
+      await waitForBulkResult(tester, () async {
+        final rows = await db.query('documents');
+        return rows.length == 1 && rows.single['deleted_at'] != null;
+      });
       final row = (await db.query('documents')).single;
       expect(row['id'], 'home-org');
       expect(row['deleted_at'], isNotNull);
@@ -2149,6 +2166,10 @@ void main() {
       final file = File('${root.path}/tour-policy.pdf')..writeAsStringSync('%PDF-1.4 existing document');
       final bytes = file.readAsBytesSync();
       final before = await db.query('documents');
+      // DocsGridHome is mounted directly here, bypassing the real AppLockGate
+      // that normally initializes the controller before Home becomes visible.
+      await lock.load();
+      expect(lock.locked, isFalse);
       await mount(tester, auto: false);
       await until(tester, () => find.byTooltip('Settings').evaluate().length == 1);
       await tap(tester, find.byTooltip('Settings'));
@@ -2311,9 +2332,12 @@ void main() {
     testWidgets('Grid document reminder creates real linked record without altering PDF bytes', (tester) async {
       await seed('renewal');
       final bytes = File('${root.path}/renewal.pdf').readAsBytesSync();
-      await startGrid(tester);
-      await click(tester, find.byTooltip('Actions for Audit policy renewal'));
-      await click(tester, find.text('Add to reminder'));
+      // The actual Grid folder screen exposes this command. Home's search
+      // result menu does not; preserve the real reminder creation assertion.
+      await open(tester, const Scaffold(body: FoldersScreen()));
+      await waitFor(tester, find.byKey(const ValueKey('grid-pdf-renewal')));
+      await folderMenu(tester, 'grid-pdf-renewal', 'Add to reminder', pdf: true);
+      await waitFor(tester, find.text('Add to reminder'));
       final title = find.widgetWithText(TextField, 'Reminder title');
       final note = find.widgetWithText(TextField, 'Note (optional)');
       await tester.enterText(title, 'Renew policy tomorrow');
