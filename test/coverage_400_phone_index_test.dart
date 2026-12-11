@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'package:docs_grid/core/storage/grid_storage_boundary.dart';
+import 'package:docs_grid/features/documents/data/phone_whatsapp_pdf_discovery.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:docs_grid/features/documents/data/phone_pdf_delta.dart';
 import 'package:docs_grid/features/documents/data/phone_pdf_storage_summary.dart';
@@ -426,4 +429,89 @@ void main() {
     expect(queue.hasPending, isFalse);
     expect(queue.take().hasChanges, isFalse);
   });
+
+  group('WhatsApp documents missing from MediaStore', () {
+    late Directory root;
+    setUp(() async { root = await Directory.systemTemp.createTemp('docsgrid_whatsapp_'); });
+    tearDown(() async { await root.delete(recursive:true); });
+
+    File write(String path, String bytes) {
+      final file=File('${root.path}/$path');
+      file.parent.createSync(recursive:true);
+      file.writeAsStringSync(bytes);
+      return file;
+    }
+    Future<List<Map<String,Object?>>> scan({
+      List<Map<String,Object?>> indexed=const [],
+      GridStorageBoundary? boundary,
+      List<Map<String,String>>? roots,
+      Map<String,Object?> volumes=const {},
+    }) => PhoneWhatsAppPdfDiscovery.supplement(
+      roots:roots??[{'uri':root.uri.toString(),'name':'Internal storage'}],
+      volumes:volumes,indexed:indexed,boundary:boundary??GridStorageBoundary());
+
+    for(final folder in PhoneWhatsAppPdfDiscovery.documentFolders) {
+      test('Find unindexed PDF in $folder, including Sent and nested uppercase files', () async {
+        final original=write('$folder/Policy.pdf','%PDF-1.4 policy');
+        final sent=write('$folder/Sent/Invoice.PDF','%PDF-1.4 invoice');
+        write('$folder/.nomedia','');
+        write('$folder/not-a-document.jpg','photo');
+        write('$folder/.Trash/Removed.pdf','%PDF-1.4 trash');
+        final result=await scan();
+        expect(result.map((r)=>r['uri']),unorderedEquals([original.uri.toString(),sent.uri.toString()]));
+        expect(result.singleWhere((r)=>r['name']=='Policy.pdf')['folderPath'],'Internal/$folder');
+        expect(result.singleWhere((r)=>r['name']=='Invoice.PDF')['folderPath'],'Internal/$folder/Sent');
+        expect(result.every((r)=>r['sizeKnown']==true && r['volumeName']=='external_primary'),isTrue);
+        expect(result.singleWhere((r)=>r['name']=='Policy.pdf')['sizeBytes'],original.lengthSync());
+        expect(original.readAsStringSync(),'%PDF-1.4 policy');
+        expect(sent.readAsStringSync(),'%PDF-1.4 invoice');
+      });
+    }
+
+    test('MediaStore locator wins only for the same folder and filename, not another PDF with the same name', () async {
+      final folder=PhoneWhatsAppPdfDiscovery.documentFolders.first;
+      final indexedFile=write('$folder/Policy.pdf','%PDF-1.4 indexed');
+      final another=write('$folder/Sent/Policy.pdf','%PDF-1.4 independent');
+      final indexed=pdf('content://media/external_primary/file/10','Policy.pdf',folder:'Internal/$folder');
+      expect((await scan(indexed:[indexed])).single['uri'],another.uri.toString());
+      expect(indexedFile.readAsStringSync(),'%PDF-1.4 indexed');
+      expect((await scan()).map((r)=>r['uri']),unorderedEquals([indexedFile.uri.toString(),another.uri.toString()]));
+    });
+
+    test('Never expose managed Grid subfolder, non-granted SAF path or symbolic links', () async {
+      final folder=PhoneWhatsAppPdfDiscovery.documentFolders.first;
+      final managed=write('$folder/Managed/Private.pdf','%PDF-1.4 managed');
+      final visible=write('$folder/Visible.pdf','%PDF-1.4 visible');
+      final outside=write('Unrelated/Outside.pdf','%PDF-1.4 outside');
+      Link('${visible.parent.path}/Alias.pdf').createSync(outside.path);
+      Link('${visible.parent.path}/AliasDirectory').createSync(outside.parent.path);
+      final result=await scan(boundary:GridStorageBoundary(activeRootUri:managed.parent.uri.toString()),
+        roots:[{'uri':root.uri.toString(),'name':'Internal'}, {'uri':'content://fixture/whatsapp','name':'SAF'}]);
+      expect(result.single['uri'],visible.uri.toString());
+      expect(managed.existsSync(),isTrue);
+      expect(outside.existsSync(),isTrue);
+    });
+
+    test('New download appears without an index generation change; removed download disappears', () async {
+      final folder=PhoneWhatsAppPdfDiscovery.documentFolders[2];
+      expect(await scan(),isEmpty);
+      final original=write('$folder/New.pdf','%PDF-1.4 new');
+      final result=await scan();
+      expect(result.single['uri'],original.uri.toString());
+      original.deleteSync();
+      expect(await scan(),isEmpty);
+    });
+
+    test('Independent removable volume retains its own label and does not collapse equal names', () async {
+      final folder=PhoneWhatsAppPdfDiscovery.documentFolders.first;
+      final internal=write('$folder/Policy.pdf','%PDF-1.4 internal');
+      final sd=write('SD/$folder/Policy.pdf','%PDF-1.4 sd');
+      final result=await scan(roots:[{'uri':root.uri.toString(),'name':'Internal'},
+        {'uri':Directory('${root.path}/SD').uri.toString(),'name':'External storage 1'}],
+        volumes:{'sd':{'label':'External storage 3'}});
+      expect(result.map((r)=>r['uri']),unorderedEquals([internal.uri.toString(),sd.uri.toString()]));
+      expect(result.singleWhere((r)=>r['uri']==sd.uri.toString())['folderPath'],'External storage 3/$folder');
+    });
+  });
+
 }
