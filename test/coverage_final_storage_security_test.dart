@@ -294,4 +294,66 @@ void main() {
     expect(find.textContaining('Folder is not accessible'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final scenario in ['cancel','invalid','denied','created']) {
+    testWidgets('Phone folder creation $scenario retains correct destination and validates name', (tester) async {
+      const rootUri='content://fixture/root';
+      const childUri='content://fixture/root/New folder';
+      final created=<String>[];
+      PhoneFolderDestination? result;
+      await tester.pumpWidget(MaterialApp(home:Scaffold(body:Builder(builder:(context)=>
+        TextButton(onPressed:() async {
+          result=await Navigator.of(context).push<PhoneFolderDestination>(
+            MaterialPageRoute(builder:(_)=>Scaffold(body:PhoneMoveFolderPicker(
+              roots:const [{'uri':rootUri,'name':'Internal'}],
+              sourceFolderPath:'Internal',
+              allowGridDestination:true,
+              listDirectory:(uri) async => [],
+              createDirectory:(parent,name) async {
+                expect(parent,rootUri);
+                created.add(name);
+                if(scenario=='denied') throw StateError('provider denied');
+                return childUri;
+              },
+            ))));
+        },child:const Text('Choose destination'))))));
+      Future<void> press(String label) async {
+        final finder=find.text(label);
+        await tester.ensureVisible(finder);
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+      await press('Choose destination');
+      await press('Internal');
+      expect(find.text('Choose a different folder from the current location.'),findsOneWidget);
+      expect(tester.widget<FilledButton>(find.byKey(const ValueKey('phone-move-confirm'))).onPressed,isNull);
+      await press('New folder');
+      await tester.enterText(find.byKey(const ValueKey('phone-move-new-folder-name')),
+        scenario=='invalid'?'../unsafe':'New folder');
+      if(scenario=='cancel') {
+        await press('Cancel');
+      } else {
+        await press('Create');
+      }
+      if(scenario=='created') {
+        expect(created,['New folder']);
+        await press('Move here');
+        expect(result?.uri,childUri);
+        expect(result?.path,'Internal/New folder');
+      } else {
+        expect(result,isNull);
+        if(scenario=='invalid') expect(find.text('Enter a valid folder name.'),findsOneWidget);
+        if(scenario=='denied') expect(find.textContaining('Could not create folder:'),findsOneWidget);
+        expect(created,scenario=='denied'?['New folder']:isEmpty);
+        await tester.tap(find.byTooltip('Parent folder'));
+        await tester.pumpAndSettle();
+        await press('Grid Storage');
+        expect(result?.isGrid,isTrue);
+        expect(result?.uri,isEmpty);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(),isNull);
+    });
+  }
+
 }
