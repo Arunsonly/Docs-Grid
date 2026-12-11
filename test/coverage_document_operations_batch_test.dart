@@ -1279,8 +1279,11 @@ void main() {
           await db.update('documents', {'trash_operation_id': 'fixture-group'});
         }
         final repo = DocumentRepository(database: database);
-        final record = (await repo.listTrash()).single;
         final before = await db.query('documents');
+        if (scenario == 'group') {
+          expect(await repo.listTrash(), isEmpty);
+        }
+        final record = DocumentRecord.fromMap(before.single);
         await expectLater(repo.restoreFromTrash(record), throwsStateError);
         expect(await db.query('documents'), before);
         expect(await file.readAsBytes(), bytes);
