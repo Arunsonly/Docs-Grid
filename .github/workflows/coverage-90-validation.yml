@@ -47,6 +47,7 @@ jobs:
           - coverage_backup_screen_workflows_test.dart
           - coverage_document_operations_batch_test.dart
           - coverage_400_chain_graph_test.dart
+          - coverage_final_storage_security_test.dart
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
