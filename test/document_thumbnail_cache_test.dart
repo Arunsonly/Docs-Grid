@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -207,4 +208,125 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+
+  group('Verified cache adoption and bounded storage', () {
+    final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQioAAAAASUVORK5CYII=');
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    const storage = MethodChannel('docsgrid/storage');
+    late Directory root;
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    setUp(() {
+      root = Directory.systemTemp.createTempSync('docsgrid_verified_cache_');
+      messenger.setMockMethodCallHandler(paths, (call) async {
+        if (call.method == 'getApplicationSupportDirectory' || call.method == 'getTemporaryDirectory') {
+          return root.path;
+        }
+        throw MissingPluginException(call.method);
+      });
+    });
+    tearDown(() {
+      messenger.setMockMethodCallHandler(paths, null);
+      messenger.setMockMethodCallHandler(storage, null);
+      if (root.existsSync()) root.deleteSync(recursive: true);
+    });
+    Future<void> until(WidgetTester tester, bool Function() condition) async {
+      for (var i = 0; i < 150 && !condition(); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(condition(), isTrue);
+    }
+
+    testWidgets('Legacy digest preview is adopted after byte verification and old cache entries are evicted without deleting PDFs', (tester) async {
+      final source = File('${root.path}/policy.pdf')..writeAsStringSync('%PDF-1.4 verified original');
+      final size = source.lengthSync();
+      final digest = sha256.convert(source.readAsBytesSync()).toString();
+      final fingerprint = 'file:$size:${source.lastModifiedSync().microsecondsSinceEpoch}';
+      final cache = Directory('${root.path}/docsgrid/Cache/Thumbnails')..createSync(recursive: true);
+      final legacy = Directory('${root.path}/docsgrid/thumbnails')..createSync(recursive: true);
+      final old = File('${legacy.path}/cache_adoption_${size}_$digest.png')..writeAsBytesSync(png);
+      final target = File('${cache.path}/${thumbnailCacheFileName(documentId:'cache-adoption', storagePath:source.path,sizeBytes:size,fingerprint:fingerprint)}');
+      // Previous filename normalization preserves hyphens.
+      final legacyFile = old.renameSync('${legacy.path}/cache-adoption_${size}_$digest.png');
+      final corrupt = target..writeAsBytesSync(List.filled(80, 0));
+      final expired = File('${cache.path}/older.png');
+      final large = File('${cache.path}/newer.png');
+      for (final file in [expired, large]) {
+        final handle = file.openSync(mode: FileMode.write);
+        handle.truncateSync(300 * 1024 * 1024);
+        handle.closeSync();
+      }
+      expired.setLastModifiedSync(DateTime(2020));
+      large.setLastModifiedSync(DateTime(2021));
+      final unrelated = File('${cache.path}/original.pdf')..writeAsStringSync('leave intact');
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: DocumentThumbnail(
+        documentId:'cache-adoption', storagePath:source.path,sizeBytes:size,
+      ))));
+      await until(tester, () => find.byType(Image).evaluate().length == 1);
+      await until(tester, () => !expired.existsSync());
+      expect((tester.widget<Image>(find.byType(Image)).image as FileImage).file.path, corrupt.path);
+      expect(target.readAsBytesSync(), png);
+      expect(legacyFile.readAsBytesSync(), png);
+      expect(large.existsSync(), isTrue);
+      expect(unrelated.readAsStringSync(), 'leave intact');
+      expect(source.readAsStringSync(), '%PDF-1.4 verified original');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('Provider cache miss coalesces identical requests and deletes only its private staging file', (tester) async {
+      final source = File('${root.path}/provider.pdf')..writeAsStringSync('%PDF-1.4 provider');
+      final size = source.lengthSync();
+      final digest = sha256.convert(source.readAsBytesSync()).toString();
+      const uri = 'content://fixture/provider';
+      const id = 'provider-coalesced';
+      final legacy = Directory('${root.path}/docsgrid/thumbnails')..createSync(recursive:true);
+      final old = File('${legacy.path}/${id}_${size}_$digest.png')..writeAsBytesSync(png);
+      final staged = <String>[];
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        if (call.method != 'copyPdfToPath') throw MissingPluginException(call.method);
+        final a = call.arguments as Map;
+        expect(a['sourceUri'], uri);
+        final target = a['destinationPath'] as String;
+        staged.add(target);
+        source.copySync(target);
+        return true;
+      });
+      Widget item() => DocumentThumbnail(documentId:id,storagePath:uri,sizeBytes:size,sourceLastModifiedMillis:12345);
+      await tester.pumpWidget(MaterialApp(home:Scaffold(body:Row(children:[item(),item()]))));
+      await until(tester, () => find.byType(Image).evaluate().length == 2);
+      expect(staged, hasLength(1));
+      expect(File(staged.single).existsSync(), isFalse);
+      final key = thumbnailCacheFileName(documentId:id,storagePath:uri,sizeBytes:size,fingerprint:'provider:$size:12345');
+      for (final image in tester.widgetList<Image>(find.byType(Image))) {
+        expect((image.image as FileImage).file.path, '${root.path}/docsgrid/Cache/Thumbnails/$key');
+      }
+      expect(old.readAsBytesSync(), png);
+      expect(source.readAsStringSync(), '%PDF-1.4 provider');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('Provider denial after partial staging removes only that partial file', (tester) async {
+      final original = File('${root.path}/original.pdf')..writeAsStringSync('%PDF-1.4 original');
+      String? pending;
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        if (call.method != 'copyPdfToPath') throw MissingPluginException(call.method);
+        pending = (call.arguments as Map)['destinationPath'] as String;
+        File(pending!).writeAsStringSync('partial copy');
+        return false;
+      });
+      await tester.pumpWidget(const MaterialApp(home:Scaffold(body:DocumentThumbnail(
+        documentId:'partial-denied',storagePath:'content://fixture/denied',sizeBytes:100,
+      ))));
+      await until(tester, () => find.byTooltip('PDF preview unavailable').evaluate().isNotEmpty);
+      expect(pending,isNotNull);
+      expect(File(pending!).existsSync(),isFalse);
+      expect(original.readAsStringSync(),'%PDF-1.4 original');
+      expect(find.byType(Image),findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
+  });
+
 }
