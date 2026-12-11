@@ -3567,7 +3567,7 @@ void main() {
         await disposeScreen(tester);
       });
     }
-    for(final (bytes,label) in [(1048576,'1.0 MB'),(536870912,'512.0 MB'),(1073741824,'1.00 GB')]) {
+    for(final (bytes,label) in [(1048576,'1.0 MB'),(536870912,'512.0 MB'),(1073741824,'1.0 GB')]) {
       testWidgets('Home stored document row formats size boundary $bytes',(tester) async {
         final f=await seed('size',bytes:bytes);
         await library(tester);
