@@ -305,8 +305,8 @@ void main() {
         TextButton(onPressed:() async {
           result=await Navigator.of(context).push<PhoneFolderDestination>(
             MaterialPageRoute(builder:(_)=>Scaffold(body:PhoneMoveFolderPicker(
-              roots:const [{'uri':rootUri,'name':'Internal'}],
-              sourceFolderPath:'Internal',
+              roots:const [{'uri':rootUri,'name':'Download'}],
+              sourceFolderPath:'Download',
               allowGridDestination:true,
               listDirectory:(uri) async => [],
               createDirectory:(parent,name) async {
@@ -324,7 +324,7 @@ void main() {
         await tester.pumpAndSettle();
       }
       await press('Choose destination');
-      await press('Internal');
+      await press('Download');
       expect(find.text('Choose a different folder from the current location.'),findsOneWidget);
       expect(tester.widget<FilledButton>(find.byKey(const ValueKey('phone-move-confirm'))).onPressed,isNull);
       await press('New folder');
@@ -339,7 +339,7 @@ void main() {
         expect(created,['New folder']);
         await press('Move here');
         expect(result?.uri,childUri);
-        expect(result?.path,'Internal/New folder');
+        expect(result?.path,'Download/New folder');
       } else {
         expect(result,isNull);
         if(scenario=='invalid') expect(find.text('Enter a valid folder name.'),findsOneWidget);
