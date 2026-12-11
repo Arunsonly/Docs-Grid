@@ -417,7 +417,9 @@ void main() {
       expect(opened,[live.uri.toString()]);
       FolderPreview? saved;
       for(var i=0;i<50 && saved==null;i++) {
-        saved=await tester.runAsync(() => FolderPreviewCache.read(FolderPreviewCache.phoneKey('grant-two','Download')));
+        await tester.runAsync(() async {
+          saved=await FolderPreviewCache.read(FolderPreviewCache.phoneKey('grant-two','Download'));
+        });
         await tick(tester,count:1);
       }
       expect(saved?.items.single.name,'Current.pdf');
