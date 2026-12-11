@@ -1808,6 +1808,48 @@ void main() {
       await tick(tester);
     }
 
+
+    testWidgets('Fresh Android install displays unindexed WhatsApp PDF in Phone without importing it', (tester) async {
+      final shared=Directory('${root.path}/whatsapp-phone-volume')..createSync();
+      final file=File('${shared.path}/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Received policy.pdf');
+      file.parent.createSync(recursive:true);
+      file.writeAsStringSync('%PDF-1.4 received policy');
+      roots=[{'uri':shared.uri.toString(),'name':'Internal'}];
+      rows=[];
+      await start(tester);
+      expect(pdfUris(tester),[file.uri.toString()]);
+      expect(browser(tester).entries.single['name'],'Received policy.pdf');
+      expect(browser(tester).entries.single['sizeBytes'],file.lengthSync());
+      expect(count('listDirectory'),0);
+      expect(file.readAsStringSync(),'%PDF-1.4 received policy');
+      expect(await db.query('documents'),isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home discovers WhatsApp Business download on resume even with unchanged MediaStore generation', (tester) async {
+      final shared=Directory('${root.path}/whatsapp-home-volume')..createSync();
+      roots=[{'uri':shared.uri.toString(),'name':'Internal'}];
+      await startHomePhone(tester);
+      final initial=count('queryPhonePdfIndex');
+      final file=File('${shared.path}/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Documents/Business policy.pdf');
+      file.parent.createSync(recursive:true);
+      file.writeAsStringSync('%PDF-1.4 business');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await ready(tester,()=>count('queryPhonePdfIndex')>initial);
+      await tick(tester,cycles:35);
+      await bulkTap(tester,find.text('Phone PDFs'));
+      await ready(tester,()=>find.byType(PhoneStorageBrowserScreen).evaluate().length==1);
+      expect(pdfUris(tester),unorderedEquals([one,file.uri.toString()]));
+      expect(file.readAsStringSync(),'%PDF-1.4 business');
+      expect(await db.query('documents'),isEmpty);
+      await disposeScreen(tester);
+    });
+
     testWidgets('Home Phone metric opens real indexed browser without starting another full scan', (tester) async {
       prepareOriginal();
       rows.add(pdf(two, 'Policy two.pdf'));
