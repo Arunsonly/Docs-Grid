@@ -1752,14 +1752,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         candidates.putIfAbsent(uri, () => row);
       }
       final files = candidates.values.toList(growable: false);
-      final query = TextEditingController();
-      Map<String, Object?>? selected;
-      try {
-        selected = await showDialog<Map<String, Object?>>(
+      var searchTerm = '';
+      final selected = await showDialog<Map<String, Object?>>(
           context: context,
           builder: (dialog) => StatefulBuilder(
             builder: (dialog, update) {
-              final term = query.text.trim().toLowerCase();
+              final term = searchTerm.trim().toLowerCase();
               final matches = files.where((row) =>
                 (row['name'] as String).toLowerCase().contains(term))
                   .take(50).toList(growable: false);
@@ -1770,9 +1768,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                   child: Column(children: [
                     const Text('Choose the corresponding PDF on this device.'),
                     TextField(
-                      controller: query,
                       decoration: const InputDecoration(labelText: 'Search files'),
-                      onChanged: (_) => update(() {}),
+                      onChanged: (value) => update(() { searchTerm = value; }),
                     ),
                     Expanded(child: ListView.builder(
                       itemCount: matches.length,
@@ -1792,10 +1789,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               );
             },
           ),
-        );
-      } finally {
-        query.dispose();
-      }
+      );
       if (selected == null) return;
       final uri = selected['uri'] as String;
       final name = selected['name'] as String;
