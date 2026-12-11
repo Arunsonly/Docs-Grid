@@ -1,5 +1,7 @@
 import 'dart:io';
 import 'dart:async';
+import 'package:crypto/crypto.dart';
+import 'package:docs_grid/features/documents/data/phone_star_repository.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:docs_grid/features/documents/presentation/phone_storage_browser_screen.dart';
 import 'dart:convert';
@@ -1010,6 +1012,12 @@ void main() {
     bool failTokens = false;
     bool failRoots = false;
     String? selectedIos;
+    bool allowOpen = true;
+    final providerFiles = <String, File>{};
+    bool rejectCopy = false;
+    bool corruptCopy = false;
+    bool rejectDelete = false;
+    const movedUri = 'content://fixture/moved/policy';
 
     Map<String, Object?> pdf(String uri, String name, {String path = 'Internal/Download'}) =>
         {'uri': uri, 'name': name, 'folderPath': path, 'isDirectory': false,
@@ -1038,6 +1046,11 @@ void main() {
       failTokens = false;
       failRoots = false;
       selectedIos = null;
+      allowOpen = true;
+      rejectCopy = false;
+      corruptCopy = false;
+      rejectDelete = false;
+      providerFiles.clear();
       SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
       addTearDown(notices.close);
       mockNative((call) async {
@@ -1075,6 +1088,41 @@ void main() {
               throw PlatformException(code: 'TOKEN_FAILED');
             }
             return {'complete': true, 'volumes': tokens};
+          case 'openPdf':
+            return allowOpen;
+          case 'sha256Pdf':
+            final file = providerFiles[(call.arguments as Map)['uri']];
+            if (file == null) throw PlatformException(code: 'NOT_FOUND');
+            return sha256.convert(file.readAsBytesSync()).toString();
+          case 'copyPdfToPath':
+            final args = call.arguments as Map;
+            final source = providerFiles[args['sourceUri']];
+            if (rejectCopy || source == null) return false;
+            source.copySync(args['destinationPath'] as String);
+            return true;
+          case 'copyPdf':
+            final args = call.arguments as Map;
+            final source = providerFiles[args['sourceUri']];
+            if (rejectCopy || source == null) throw PlatformException(code: 'COPY_DENIED');
+            final target = File('${root.path}/phone-move-audit-target.pdf');
+            if (corruptCopy) {
+              target.writeAsStringSync('wrong content');
+            } else {
+              source.copySync(target.path);
+            }
+            providerFiles[movedUri] = target;
+            rows.add(pdf(movedUri, args['name'] as String, path: 'Internal/Destination'));
+            return movedUri;
+          case 'samePhysicalPdf':
+            return false;
+          case 'deletePdf':
+            final uri = (call.arguments as Map)['uri'];
+            if (rejectDelete && uri == one) return false;
+            final source = providerFiles.remove(uri);
+            if (source == null) return false;
+            source.deleteSync();
+            rows.removeWhere((x) => x['uri'] == uri);
+            return true;
           case 'listDirectory':
             final uri = (call.arguments as Map)['uri'];
             if (!tree.containsKey(uri)) {
@@ -1362,6 +1410,239 @@ void main() {
         await disposeScreen(tester);
       });
     }
+
+    Future<void> startSearch(WidgetTester tester, {String term = 'Policy'}) async {
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in HomeSections.keys) {
+        await prefs.setBool(HomeSections.prefix + key, false);
+      }
+      await mountPhone(tester, screen(phoneOnly: false));
+      final search = find.byKey(const ValueKey('tour-home-search'));
+      await ready(tester, () => search.evaluate().length == 1);
+      await tester.enterText(search, term);
+      await ready(tester, () => count('queryPhonePdfIndex') > 0 &&
+          prefs.getString(cacheKey) != null);
+      await tick(tester);
+      final phoneTab = find.byKey(const ValueKey('home-search-phone-tab'));
+      await ready(tester, () => phoneTab.evaluate().length == 1);
+      await tester.tap(phoneTab);
+      await tick(tester);
+    }
+
+    Finder phoneRow(String uri) => find.byKey(ValueKey('home-phone-pdf-$uri'));
+
+    Future<void> hold(WidgetTester tester, String uri) async {
+      await ready(tester, () => phoneRow(uri).evaluate().length == 1);
+      await tester.ensureVisible(phoneRow(uri));
+      await tester.longPress(phoneRow(uri));
+      await tick(tester);
+    }
+
+    void prepareOriginal() {
+      final source = File('${root.path}/phone-move-audit-source.pdf')
+        ..writeAsStringSync('%PDF-1.4 source remains unchanged unless verified move');
+      providerFiles[one] = source;
+      final target = File('${root.path}/phone-move-audit-target.pdf');
+      if (target.existsSync()) target.deleteSync();
+      tree[primary] = [
+        {'name': 'Destination', 'uri': cloud, 'isDirectory': true},
+      ];
+      tree[cloud] = [];
+    }
+
+    testWidgets('Home Phone search uses all name terms and clears selection on source switch', (tester) async {
+      rows.add(pdf(two, 'Policy two.pdf', path: 'Internal/Other'));
+      rows.add(pdf('content://fixture/invoice', 'Invoice.pdf'));
+      await startSearch(tester, term: 'policy one');
+      expect(phoneRow(one), findsOneWidget);
+      expect(phoneRow(two), findsNothing);
+      expect(phoneRow('content://fixture/invoice'), findsNothing);
+      await hold(tester, one);
+      expect(find.text('1 selected'), findsOneWidget);
+      await tap(tester, find.byKey(const ValueKey('home-search-grid-tab')));
+      expect(find.byKey(const ValueKey('home-phone-search-selection-toolbar')), findsNothing);
+      await tap(tester, find.byKey(const ValueKey('home-search-phone-tab')));
+      expect(phoneRow(one), findsOneWidget);
+      expect(find.text('1 selected'), findsNothing);
+      await tap(tester, find.byTooltip('Clear search'));
+      await tick(tester);
+      expect(find.byKey(const ValueKey('home-search-phone-tab')), findsNothing);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Phone selection selects all matches and toggles individual row without touching files', (tester) async {
+      rows.add(pdf(two, 'Policy two.pdf'));
+      await startSearch(tester);
+      await hold(tester, one);
+      await tap(tester, find.byTooltip('Select all'));
+      expect(find.text('2 selected'), findsOneWidget);
+      await tap(tester, phoneRow(two));
+      expect(find.text('1 selected'), findsOneWidget);
+      await tap(tester, find.byTooltip('Select all'));
+      expect(find.text('2 selected'), findsOneWidget);
+      await tap(tester, find.byTooltip('Clear all selection'));
+      expect(find.byKey(const ValueKey('home-phone-search-selection-toolbar')), findsNothing);
+      expect(count('deletePdf'), 0);
+      expect(count('copyPdf'), 0);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Phone details and location display exact source and do not change metadata', (tester) async {
+      await startSearch(tester);
+      await action(tester, 'Policy one.pdf', 'File Location');
+      expect(find.text('Internal/Download'), findsOneWidget);
+      await tap(tester, find.text('Close'));
+      await action(tester, 'Policy one.pdf', 'Details');
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.textContaining('Policy one.pdf'), findsWidgets);
+      await tap(tester, find.text('Close'));
+      expect(count('copyPdf'), 0);
+      expect(count('deletePdf'), 0);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Phone open dispatch records recent identity without creating a Grid PDF', (tester) async {
+      await startSearch(tester);
+      await tap(tester, phoneRow(one));
+      final prefs = await SharedPreferences.getInstance();
+      await ready(tester, () => (prefs.getStringList(PhoneRecentHistory.storageKey) ?? []).any((x) => x.contains(one)));
+      expect(count('openPdf'), 1);
+      expect(calls.singleWhere((c) => c.method == 'openPdf').arguments, {'uri': one});
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Phone failed chooser never adds a recent or Grid record', (tester) async {
+      allowOpen = false;
+      await startSearch(tester);
+      await tap(tester, phoneRow(one));
+      await ready(tester, () => find.textContaining('Could not open Policy one.pdf:').evaluate().isNotEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList(PhoneRecentHistory.storageKey) ?? [], isEmpty);
+      expect(count('openPdf'), 1);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Phone star toggles the same native URI without importing it', (tester) async {
+      await startSearch(tester);
+      final prefs = await SharedPreferences.getInstance();
+      await action(tester, 'Policy one.pdf', 'Add to Star');
+      await ready(tester, () => (prefs.getStringList(PhoneStarRepository.storageKey) ?? []).any((x) => x.contains(one)));
+      await action(tester, 'Policy one.pdf', 'Remove from Star');
+      await ready(tester, () => (prefs.getStringList(PhoneStarRepository.storageKey) ?? []).isEmpty);
+      expect(count('copyPdf'), 0);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Phone bulk share denies missing provider file without deleting originals or clearing selection', (tester) async {
+      prepareOriginal();
+      rows.add(pdf(two, 'Policy two.pdf'));
+      rejectCopy = true;
+      await startSearch(tester);
+      final bytes = providerFiles[one]!.readAsBytesSync();
+      await hold(tester, one);
+      await tap(tester, find.byTooltip('Select all'));
+      await tap(tester, find.byTooltip('Share selected'));
+      await ready(tester, () => find.textContaining('Could not complete selected Phone PDF action:').evaluate().isNotEmpty);
+      expect(find.text('2 selected'), findsOneWidget);
+      expect(providerFiles[one]!.readAsBytesSync(), bytes);
+      expect(count('deletePdf'), 0);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Phone bulk trash cancellation retains both selected sources', (tester) async {
+      prepareOriginal();
+      rows.add(pdf(two, 'Policy two.pdf'));
+      await startSearch(tester);
+      final bytes = providerFiles[one]!.readAsBytesSync();
+      await hold(tester, one);
+      await tap(tester, find.byTooltip('Select all'));
+      await tap(tester, find.byTooltip('Move selected to Recycle Bin'));
+      await waitFor(tester, find.byType(AlertDialog));
+      await tap(tester, find.text('Cancel'));
+      expect(find.text('2 selected'), findsOneWidget);
+      expect(providerFiles[one]!.readAsBytesSync(), bytes);
+      expect(count('deletePdf'), 0);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home Phone bulk move opens one destination chooser and cancel keeps selection', (tester) async {
+      rows.add(pdf(two, 'Policy two.pdf'));
+      await startSearch(tester);
+      await hold(tester, one);
+      await tap(tester, find.byTooltip('Select all'));
+      await tap(tester, find.byTooltip('Move selected'));
+      await waitFor(tester, find.text('Choose Phone or Grid Storage'));
+      await tap(tester, find.byTooltip('Cancel'));
+      expect(find.text('2 selected'), findsOneWidget);
+      expect(count('copyPdf'), 0);
+      expect(count('deletePdf'), 0);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    for (final outcome in ['verified', 'checksum mismatch', 'delete denied']) {
+      testWidgets('Phone physical move uses verified destination and preserves original on failure: $outcome', (tester) async {
+        prepareOriginal();
+        corruptCopy = outcome == 'checksum mismatch';
+        rejectDelete = outcome == 'delete denied';
+        final source = providerFiles[one]!;
+        final bytes = source.readAsBytesSync();
+        await startSearch(tester);
+        await action(tester, 'Policy one.pdf', 'Move');
+        await tap(tester, find.text('Internal'));
+        await tap(tester, find.text('Destination'));
+        await tap(tester, find.text('Move here'));
+        if (outcome == 'verified') {
+          await ready(tester, () => !source.existsSync() && phoneRow(one).evaluate().isEmpty);
+          expect(providerFiles[movedUri]!.readAsBytesSync(), bytes);
+          expect(count('deletePdf'), 1);
+        } else {
+          await ready(tester, () => find.textContaining('Phone PDF was not moved:').evaluate().isNotEmpty);
+          expect(source.readAsBytesSync(), bytes);
+          expect(phoneRow(one), findsOneWidget);
+          if (outcome == 'checksum mismatch') {
+            expect(providerFiles.containsKey(movedUri), isFalse);
+            expect(calls.lastWhere((c) => c.method == 'deletePdf').arguments, {'uri': movedUri});
+          } else {
+            expect(providerFiles[movedUri]!.readAsBytesSync(), bytes);
+            expect(calls.lastWhere((c) => c.method == 'deletePdf').arguments, {'uri': one});
+          }
+        }
+        expect(await db.query('documents'), isEmpty);
+        await tick(tester);
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Home Phone bulk move verifies source removal and reports failed second PDF independently', (tester) async {
+      prepareOriginal();
+      rows.add(pdf(two, 'Policy two.pdf'));
+      final source = providerFiles[one]!;
+      final bytes = source.readAsBytesSync();
+      await startSearch(tester);
+      await hold(tester, one);
+      await tap(tester, find.byTooltip('Select all'));
+      await tap(tester, find.byTooltip('Move selected'));
+      await tap(tester, find.text('Internal'));
+      await tap(tester, find.text('Destination'));
+      await tap(tester, find.text('Move here'));
+      await ready(tester, () => !source.existsSync() &&
+          find.textContaining('1 Phone PDFs were kept in their original folders.').evaluate().isNotEmpty);
+      expect(providerFiles[movedUri]!.readAsBytesSync(), bytes);
+      expect(phoneRow(two), findsOneWidget);
+      expect(phoneRow(one), findsNothing);
+      expect(count('deletePdf'), 1);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
   });
 
 }

@@ -10,16 +10,18 @@ class PhoneStarRepository {
   PhoneStarRepository._();
 
   static const storageKey = 'docsgrid_phone_starred_pdfs_v1';
-  static Future<void> _tail = Future<void>.value();
+  static Future<void>? _tail;
 
   static Future<T> _exclusive<T>(Future<T> Function() action) async {
     final previous = _tail;
     final completer = Completer<void>();
-    _tail = completer.future;
-    await previous;
+    final current = completer.future;
+    _tail = current;
     try {
+      if (previous != null) await previous;
       return await action();
     } finally {
+      if (identical(_tail, current)) _tail = null;
       completer.complete();
     }
   }

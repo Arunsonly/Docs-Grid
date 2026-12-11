@@ -2822,7 +2822,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     List<Map<String, Object?>> selected,
   ) async {
     if (selected.isEmpty) return false;
-    final storage = StorageLocationService.instance;
+    final storage = _phoneStorage;
     List<Map<String, String>> roots = [];
     try {
       roots = await storage.accessibleStorageRoots();
@@ -3085,7 +3085,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   /// The Phone three-dot Move action changes only the physical Phone file.
   /// Grid's PDF metadata, folders and duplicate rules are never modified.
   Future<bool> _movePhonePdfWithinPhone(String uri, String name) async {
-    final storage = StorageLocationService.instance;
+    final storage = _phoneStorage;
     List<Map<String, String>> roots;
     try {
       roots = await storage.accessibleStorageRoots();
