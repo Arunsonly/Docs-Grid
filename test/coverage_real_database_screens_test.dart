@@ -887,4 +887,148 @@ void main() {
     await disposeScreen(tester);
   });
 
+
+
+  testWidgets('Grid folder move picker excludes source and its descendant, and cancel keeps hierarchy', (tester) async {
+    await folderFixture('move-source', 'Source folder');
+    await folderFixture('move-child', 'Source child', parent: 'move-source');
+    await folderFixture('move-target', 'Target folder');
+    final before = await db.query('folders');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('folder-move-source')));
+    await folderMenu(tester, 'folder-move-source', 'Move');
+    await waitFor(tester, find.text('Move selected folders to'));
+    final sheet = find.byType(BottomSheet);
+    expect(find.descendant(of: sheet, matching: find.text('Source folder')), findsNothing);
+    expect(find.descendant(of: sheet, matching: find.text('Source child')), findsNothing);
+    expect(find.descendant(of: sheet, matching: find.text('Target folder')), findsOneWidget);
+    await tap(tester, find.text('Cancel'));
+    expect(await db.query('folders'), before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid single PDF move picker cancellation retains locator and bytes', (tester) async {
+    await folderFixture('pdf-dest', 'Destination folder');
+    await insertPdf('move-one', 'Single policy');
+    final file = File('${root.path}/move-one.pdf')..writeAsStringSync('%PDF-1.4 source');
+    final before = await db.query('documents');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('grid-pdf-move-one')));
+    await folderMenu(tester, 'grid-pdf-move-one', 'Move to folder', pdf: true);
+    await waitFor(tester, find.text('Move PDF to folder'));
+    await tap(tester, find.text('Cancel'));
+    expect(await db.query('documents'), before);
+    expect(file.readAsStringSync(), '%PDF-1.4 source');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid PDF rename cancel retains bytes and current document ID', (tester) async {
+    await insertPdf('folder-rename-cancel', 'Original policy');
+    final file = File('${root.path}/folder-rename-cancel.pdf')..writeAsStringSync('%PDF-1.4 original');
+    final before = await db.query('documents');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('grid-pdf-folder-rename-cancel')));
+    await folderMenu(tester, 'grid-pdf-folder-rename-cancel', 'Rename', pdf: true);
+    await tester.enterText(find.byType(TextField).last, 'Cancelled');
+    await tap(tester, find.text('Cancel'));
+    expect(await db.query('documents'), before);
+    expect(file.readAsStringSync(), '%PDF-1.4 original');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid reminder cancellation does not create a schedule or modify PDF metadata', (tester) async {
+    await insertPdf('folder-reminder-cancel', 'Reminder policy');
+    final before = await db.query('documents');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('grid-pdf-folder-reminder-cancel')));
+    await folderMenu(tester, 'grid-pdf-folder-reminder-cancel', 'Add to reminder', pdf: true);
+    await waitFor(tester, find.text('Add to reminder'));
+    await tap(tester, find.text('Cancel'));
+    expect(await db.query('reminders'), isEmpty);
+    expect(await db.query('documents'), before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid selected PDF move cancellation retains all selected records', (tester) async {
+    await folderFixture('selected-dest', 'Target folder');
+    await insertPdf('selected-move-a', 'Move A');
+    await insertPdf('selected-move-b', 'Move B');
+    final before = await db.query('documents');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    final row = find.byKey(const ValueKey('grid-pdf-selected-move-a'));
+    await waitFor(tester, row);
+    await tester.longPress(row);
+    await tester.pumpAndSettle();
+    await tap(tester, find.byKey(const ValueKey('grid-pdf-select-all')));
+    await waitFor(tester, find.text('2 selected'));
+    await tap(tester, find.byKey(const ValueKey('grid-pdf-move-selected')));
+    await waitFor(tester, find.text('Move selected PDFs to'));
+    await tap(tester, find.text('Cancel'));
+    expect(await db.query('documents'), before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Grid folder tree expansion opens the chosen child without changing hierarchy', (tester) async {
+    await folderFixture('tree-parent', 'Tree parent');
+    await folderFixture('tree-child', 'Tree child', parent: 'tree-parent');
+    await folderFixture('tree-leaf', 'Tree leaf', parent: 'tree-child');
+    final before = await db.query('folders');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('folder-tree-parent')));
+    await tap(tester, find.byIcon(Icons.arrow_drop_down).first);
+    await waitFor(tester, find.text('Browse folders'));
+    await tap(tester, find.byTooltip('Expand folder'));
+    await tap(tester, find.descendant(of: find.byType(BottomSheet),
+        matching: find.text('Tree child')));
+    await waitFor(tester, find.byKey(const ValueKey('folder-tree-leaf')));
+    expect(await db.query('folders'), before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Main Home theme action forwards inverse value without changing the library', (tester) async {
+    SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
+    const storage = MethodChannel('docsgrid/storage');
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      if (call.method == 'consumeSharedPdfs') {
+        return <Object?>[];
+      }
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    await insertPdf('theme-source', 'Theme policy');
+    final before = await db.query('documents');
+    final changes = <bool>[];
+    await open(tester, DocsGridHome(darkMode: true, onDarkModeChanged: changes.add));
+    await waitFor(tester, find.byTooltip('Switch to light theme'));
+    await tap(tester, find.byTooltip('Switch to light theme'));
+    expect(changes, [false]);
+    expect(await db.query('documents'), before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Main reminder inbox opens safely with empty schedule and closes without changing library', (tester) async {
+    SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
+    const storage = MethodChannel('docsgrid/storage');
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      if (call.method == 'consumeSharedPdfs') {
+        return <Object?>[];
+      }
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    await insertPdf('inbox-source', 'Inbox policy');
+    final before = await db.query('documents');
+    await open(tester, DocsGridHome(darkMode: false, onDarkModeChanged: (_) {}));
+    await waitFor(tester, find.byKey(const ValueKey('docsgrid-home-reminder-bell')));
+    await tap(tester, find.byKey(const ValueKey('docsgrid-home-reminder-bell')));
+    await waitFor(tester, find.text('No active reminders.'));
+    expect(find.text('Manage all reminders'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('No active reminders.'), findsNothing);
+    expect(await db.query('documents'), before);
+    expect(await db.query('reminders'), isEmpty);
+    await disposeScreen(tester);
+  });
+
 }

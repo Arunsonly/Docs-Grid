@@ -379,4 +379,49 @@ void main() {
     expect(await verify(), second);
     expect(contents['$parent/$first/manifest.json'], '{}');
   });
+
+
+  group('Seven-file audit: verified legacy snapshot selection', () {
+    for (final relative in ['Database', 'System/Database']) {
+      test('Legacy $relative remains eligible if the active provider is inaccessible', () async {
+        install();
+        final uri = snapshot('snapshot_legacy', {'documents': [{'id': 'legacy-policy'}]});
+        final legacyRoot = Directory('${root.path}/legacy');
+        final legacyDb = Directory('${legacyRoot.path}/$relative')..createSync(recursive: true);
+        dirs[legacyDb.uri.toString()] = [entry('snapshot_legacy', uri, true)];
+        denied.add(parent);
+        final original = Map<String, String>.of(contents);
+        expect(await service().verifyLatestPortableMetadataSnapshot(
+            sourceLocations: {'databaseUri': parent, 'legacyRootUri': legacyRoot.uri.toString()}),
+            'snapshot_legacy');
+        expect(contents, original);
+        expect(calls, isNot(contains('writeTextFile')));
+      });
+    }
+
+    test('Invalid legacy metadata is skipped without losing a valid active recovery point', () async {
+      install();
+      snapshot('snapshot_active', {'documents': [{'id': 'active-policy'}]});
+      final invalid = snapshot('snapshot_legacy_bad', {'documents': [{'id': 'duplicate'}, {'id': 'duplicate'}]});
+      final legacyRoot = Directory('${root.path}/legacy');
+      final legacyDb = Directory('${legacyRoot.path}/Database')..createSync(recursive: true);
+      dirs[legacyDb.uri.toString()] = [entry('snapshot_legacy_bad', invalid, true)];
+      final original = Map<String, String>.of(contents);
+      expect(await service().verifyLatestPortableMetadataSnapshot(
+          sourceLocations: {'databaseUri': parent, 'legacyRootUri': legacyRoot.uri.toString()}),
+          'snapshot_active');
+      expect(contents, original);
+    });
+
+    test('Missing legacy directories never trigger directory creation during discovery', () async {
+      install();
+      final legacyRoot = Directory('${root.path}/missing-legacy');
+      expect(await service().verifyLatestPortableMetadataSnapshot(
+          sourceLocations: {'databaseUri': parent, 'legacyRootUri': legacyRoot.uri.toString()}),
+          isNull);
+      expect(await legacyRoot.exists(), isFalse);
+      expect(calls, ['listDirectory']);
+    });
+  });
+
 }

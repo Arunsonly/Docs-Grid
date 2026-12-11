@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -901,6 +902,162 @@ void main() {
     messenger.setMockMethodCallHandler(channel, (_) async => throw PlatformException(code:'DENIED'));
     await expectLater(StorageLocationService.instance.listStorageTreeRecursively('content://root'),
         throwsA(isA<PlatformException>().having((e) => e.code,'code','DENIED')));
+  });
+
+
+
+  group('Seven-file audit: physical identity and platform boundary', () {
+    final storage = StorageLocationService.instance;
+    test('Identical provider URI bypasses the native identity probe', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        throw MissingPluginException(call.method);
+      });
+      expect(await storage.samePhysicalPdf(
+          sourceUri: 'content://fixture/a', otherUri: 'content://fixture/a'), isTrue);
+      expect(calls, isEmpty);
+    });
+
+    test('Normalized local path and file URI identify the same bytes without a provider call', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        throw MissingPluginException(call.method);
+      });
+      expect(await storage.samePhysicalPdf(
+          sourceUri: '/tmp/docsgrid/./policy.pdf',
+          otherUri: 'file:///tmp/docsgrid/policy.pdf'), isTrue);
+      expect(calls, isEmpty);
+    });
+
+    for (final result in <bool?>[true, false, null]) {
+      test('Provider physical identity returns $result without assuming content equality', () async {
+        final calls = <MethodCall>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          return result;
+        });
+        final future = storage.samePhysicalPdf(
+            sourceUri: 'content://fixture/a', otherUri: 'content://fixture/b');
+        if (result == null) {
+          await expectLater(future, throwsStateError);
+        } else {
+          expect(await future, result);
+        }
+        expect(calls.single.method, 'samePhysicalPdf');
+        expect(calls.single.arguments, {
+          'sourceUri': 'content://fixture/a', 'otherUri': 'content://fixture/b',
+        });
+      });
+    }
+
+    test('Provider identity permission denial never becomes independent-file confirmation', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'DENIED');
+      });
+      await expectLater(storage.samePhysicalPdf(
+          sourceUri: 'content://fixture/a', otherUri: 'content://fixture/b'),
+          throwsA(isA<PlatformException>().having((e) => e.code, 'code', 'DENIED')));
+    });
+
+    for (final uri in ['/tmp/docsgrid/policy.pdf', 'file:///tmp/docsgrid/policy.pdf']) {
+      for (final accepted in [true, false]) {
+        test('Desktop Grid open forwards exact URI and requires native acceptance: $uri / $accepted', () async {
+          final calls = <MethodCall>[];
+          messenger.setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return accepted;
+          });
+          final future = storage.openPdf(uri, gridPdf: true);
+          if (accepted) {
+            await future;
+          } else {
+            await expectLater(future, throwsStateError);
+          }
+          expect(calls.single.method, 'openPdf');
+          expect(calls.single.arguments, {'uri': 'file:///tmp/docsgrid/policy.pdf'});
+        }, skip: !Platform.isLinux);
+      }
+    }
+
+    test('Desktop storage access never invokes Android or iOS folder pickers', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        throw MissingPluginException(call.method);
+      });
+      expect(await storage.checkStorageAccess(), containsPair('status', 'unsupported'));
+      expect(await storage.hasAllFilesAccess(), isFalse);
+      expect(await storage.selectedFolder(), isNull);
+      expect(await storage.accessibleStorageRoots(), isEmpty);
+      expect(await storage.choosePhoneFolder(), isNull);
+      expect(await storage.phonePdfVolumeSnapshot(), isEmpty);
+      expect(await storage.phonePdfLastModifiedMillis('content://fixture/a'), isNull);
+      expect(await storage.zipRestoreFileLocations(), isEmpty);
+      expect(await storage.chooseIosRecoveryDestination(), isNull);
+      expect(await storage.iosRecoveryDestination(), isNull);
+      await storage.clearIosRecoveryDestination();
+      expect(calls, isEmpty);
+    }, skip: !Platform.isLinux);
+
+    test('Desktop rejects unsupported storage mutation and discovery requests without invoking native methods', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        throw MissingPluginException(call.method);
+      });
+      await expectLater(storage.chooseFolder(), throwsUnsupportedError);
+      await expectLater(storage.chooseBackupExportFolder(), throwsUnsupportedError);
+      await expectLater(storage.chooseBackupChainFolder(), throwsUnsupportedError);
+      await expectLater(storage.choosePdfRecoveryFolder(), throwsUnsupportedError);
+      await expectLater(storage.chooseRecoveryFolder(), throwsUnsupportedError);
+      await expectLater(storage.requestAllFilesAccess(), throwsUnsupportedError);
+      await expectLater(storage.queryPhonePdfIndex(), throwsUnsupportedError);
+      await expectLater(storage.queryPhonePdfChanges(mediaUris: [], paths: []),
+          throwsUnsupportedError);
+      expect(calls, isEmpty);
+    }, skip: !Platform.isLinux);
+
+    test('Directory verification uses provider listing and propagates denial', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (calls.length == 1) {
+          return <Object?>[];
+        }
+        throw PlatformException(code: 'DENIED');
+      });
+      await storage.verifyGridDirectory('content://fixture/folder');
+      await expectLater(storage.verifyGridDirectory('content://fixture/folder'),
+          throwsA(isA<PlatformException>()));
+      expect(calls.map((c) => c.method), ['listDirectory', 'listDirectory']);
+      expect(calls.map((c) => c.arguments), [
+        {'uri': 'content://fixture/folder'}, {'uri': 'content://fixture/folder'},
+      ]);
+    });
+
+    test('Provider checksum missing result cannot be used to establish PDF integrity', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      await expectLater(storage.sha256Pdf('content://fixture/a'), throwsStateError);
+      expect(calls.single.method, 'sha256Pdf');
+      expect(calls.single.arguments, {'uri': 'content://fixture/a'});
+    });
+
+    test('Missing native PDF bytes cannot be interpreted as an empty successful file', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      await expectLater(storage.readPdf('content://fixture/a'), throwsStateError);
+      expect(calls.single.method, 'readPdf');
+      expect(calls.single.arguments, {'uri': 'content://fixture/a'});
+    });
   });
 
 }

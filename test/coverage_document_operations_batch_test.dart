@@ -320,4 +320,172 @@ void main() {
     expect(await db.query('documents'), before);
   });
 
+
+
+  group('Seven-file audit: durable rename and permanent-delete boundaries', () {
+    test('Same-name rename is a true no-op', () async {
+      final file = await insertPdf('same-name', 'Policy');
+      final repo = DocumentRepository(database: database);
+      final before = await db.query('documents');
+      final bytes = await file.readAsBytes();
+      await repo.rename((await repo.getById('same-name'))!, 'Policy');
+      expect(await db.query('documents'), before);
+      expect(await file.readAsBytes(), bytes);
+      expect(await db.query('history'), isEmpty);
+    });
+
+    test('Blank rename cannot modify metadata or physical PDF', () async {
+      final file = await insertPdf('blank-name', 'Policy');
+      final repo = DocumentRepository(database: database);
+      final before = await db.query('documents');
+      final bytes = await file.readAsBytes();
+      await expectLater(repo.rename((await repo.getById('blank-name'))!, '   '),
+          throwsArgumentError);
+      expect(await db.query('documents'), before);
+      expect(await file.readAsBytes(), bytes);
+    });
+
+    test('Rename collision never overwrites a different PDF', () async {
+      final file = await insertPdf('collision-name', 'Policy');
+      final target = File('${root.path}/Existing.pdf')..writeAsStringSync('other bytes');
+      final repo = DocumentRepository(database: database);
+      final before = await db.query('documents');
+      final bytes = await file.readAsBytes();
+      await expectLater(repo.rename((await repo.getById('collision-name'))!, 'Existing'),
+          throwsStateError);
+      expect(await db.query('documents'), before);
+      expect(await file.readAsBytes(), bytes);
+      expect(await target.readAsString(), 'other bytes');
+    });
+
+    test('Stale name rejected before changing the original bytes', () async {
+      final file = await insertPdf('stale-name', 'Policy');
+      final repo = DocumentRepository(database: database);
+      final stale = (await repo.getById('stale-name'))!;
+      await db.update('documents', {'name': 'Changed'});
+      final before = await db.query('documents');
+      final bytes = await file.readAsBytes();
+      await expectLater(repo.rename(stale, 'Different'), throwsStateError);
+      expect(await db.query('documents'), before);
+      expect(await file.readAsBytes(), bytes);
+      expect(await File('${root.path}/Different.pdf').exists(), isFalse);
+    });
+
+    test('Missing private PDF does not get a false renamed record', () async {
+      final file = await insertPdf('missing-rename', 'Policy');
+      await file.delete();
+      final repo = DocumentRepository(database: database);
+      final before = await db.query('documents');
+      await expectLater(repo.rename((await repo.getById('missing-rename'))!, 'Renewed'),
+          throwsStateError);
+      expect(await db.query('documents'), before);
+      expect(await File('${root.path}/Renewed.pdf').exists(), isFalse);
+    });
+
+    test('Database failure after physical rename restores original path and bytes', () async {
+      final file = await insertPdf('rollback-name', 'Policy');
+      final repo = DocumentRepository(database: database);
+      final before = await db.query('documents');
+      final bytes = await file.readAsBytes();
+      await db.execute("CREATE TRIGGER reject_rename BEFORE UPDATE OF name ON documents "
+          "WHEN NEW.id = 'rollback-name' BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END");
+      await expectLater(repo.rename((await repo.getById('rollback-name'))!, 'Renewed'),
+          throwsA(isA<DatabaseException>()));
+      expect(await db.query('documents'), before);
+      expect(await file.readAsBytes(), bytes);
+      expect(await File('${root.path}/Renewed.pdf').exists(), isFalse);
+      expect(await db.query('history', where: "action = 'renamed'"), isEmpty);
+    });
+
+    for (final accepted in [true, false]) {
+      test('Provider rename uses returned locator and preserves identity: $accepted', () async {
+        final file = await insertPdf('provider-rename', 'Policy');
+        await db.update('documents', {'storage_uri': 'content://fixture/original'});
+        final calls = <MethodCall>[];
+        messenger.setMockMethodCallHandler(storage, (call) async {
+          calls.add(call);
+          if (call.method == 'renamePdf' && accepted) {
+            return 'content://fixture/renewed';
+          }
+          throw PlatformException(code: 'DENIED');
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+        final repo = DocumentRepository(database: database);
+        final before = await db.query('documents');
+        final future = repo.rename((await repo.getById('provider-rename'))!, 'Renewed');
+        if (accepted) {
+          await future;
+          final row = (await db.query('documents')).single;
+          expect(row['id'], 'provider-rename');
+          expect(row['name'], 'Renewed');
+          expect(row['storage_uri'], 'content://fixture/renewed');
+        } else {
+          await expectLater(future, throwsA(isA<PlatformException>()));
+          expect(await db.query('documents'), before);
+        }
+        final rename = calls.where((call) => call.method == 'renamePdf').single;
+        expect(rename.arguments, {'uri': 'content://fixture/original', 'name': 'Renewed.pdf'});
+        expect(calls.map((call) => call.method), isNot(contains('deletePdf')));
+        expect(await file.exists(), isTrue);
+      });
+    }
+
+    test('Permanent delete refuses an active record without touching bytes', () async {
+      final file = await insertPdf('active-delete', 'Policy');
+      final repo = DocumentRepository(database: database);
+      final before = await db.query('documents');
+      final bytes = await file.readAsBytes();
+      await expectLater(repo.permanentlyDelete((await repo.getById('active-delete'))!),
+          throwsStateError);
+      expect(await db.query('documents'), before);
+      expect(await file.readAsBytes(), bytes);
+    });
+
+    test('Permanent delete rejects stale recycled location', () async {
+      final file = await insertPdf('stale-delete', 'Policy', deleted: true);
+      final replacement = File('${root.path}/replacement.pdf')..writeAsStringSync('replacement');
+      final repo = DocumentRepository(database: database);
+      final stale = (await repo.listTrash()).single;
+      await db.update('documents', {'storage_uri': replacement.path});
+      final before = await db.query('documents');
+      await expectLater(repo.permanentlyDelete(stale), throwsStateError);
+      expect(await db.query('documents'), before);
+      expect(await file.exists(), isTrue);
+      expect(await replacement.readAsString(), 'replacement');
+    });
+
+    test('Permanent delete keeps bytes shared by a bare path and file URI record', () async {
+      final file = await insertPdf('recycled-alias', 'Recycled', deleted: true);
+      final bytes = await file.readAsBytes();
+      await insertPdf('active-alias', 'Active');
+      await db.update('documents', {'storage_uri': file.uri.toString()},
+          where: 'id = ?', whereArgs: ['active-alias']);
+      final repo = DocumentRepository(database: database);
+      await repo.permanentlyDelete((await repo.listTrash()).single);
+      final row = (await db.query('documents')).single;
+      expect(row['id'], 'active-alias');
+      expect(row['storage_uri'], file.uri.toString());
+      expect(await file.readAsBytes(), bytes);
+    });
+
+    test('Provider permanent-delete denial retains recycled record', () async {
+      final file = await insertPdf('denied-delete', 'Policy', deleted: true);
+      await db.update('documents', {'storage_uri': 'content://fixture/denied'});
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        calls.add(call);
+        throw PlatformException(code: 'DENIED');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+      final repo = DocumentRepository(database: database);
+      final before = await db.query('documents');
+      await expectLater(repo.permanentlyDelete((await repo.listTrash()).single),
+          throwsA(isA<PlatformException>()));
+      expect(await db.query('documents'), before);
+      expect(calls.where((c) => c.method == 'deletePdf').single.arguments,
+          {'uri': 'content://fixture/denied'});
+      expect(await file.exists(), isTrue);
+    });
+  });
+
 }

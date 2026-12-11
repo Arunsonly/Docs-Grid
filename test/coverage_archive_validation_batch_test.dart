@@ -1431,4 +1431,109 @@ void main() {
     expect(await archive.readAsString(), 'private');
   });
 
+
+
+  group('Seven-file audit: recovery export and sharing safety', () {
+    test('Unsupported export URI is rejected before any provider request', () async {
+      install();
+      await expectLater(service().exportManualBackupSeries('A001', '/unapproved/folder'),
+          throwsArgumentError);
+      expect(readUris, isEmpty);
+      expect(copiedUris, isEmpty);
+      expect(await db.query('documents'), isEmpty);
+    });
+
+    test('Desktop backup export refuses unavailable managed root', () async {
+      install();
+      await expectLater(service().exportManualBackupSeries('A001', 'content://fixture/export'),
+          throwsUnsupportedError);
+      expect(readUris, isEmpty);
+      expect(copiedUris, isEmpty);
+    }, skip: !Platform.isLinux);
+
+    test('Desktop sharing rejects unavailable managed archive root', () async {
+      install();
+      await expectLater(service().shareManualBackupSeries('A001'), throwsUnsupportedError);
+      expect(readUris, isEmpty);
+    }, skip: !Platform.isLinux);
+
+    test('Desktop cleaning rejects unavailable managed archive root', () async {
+      install();
+      final original = await insertPdf('clean-source', 'Policy');
+      final bytes = await original.readAsBytes();
+      await expectLater(service().deleteManualBackupSeries('A001'), throwsUnsupportedError);
+      expect(await original.readAsBytes(), bytes);
+      expect(await db.query('documents'), hasLength(1));
+      expect(readUris, isEmpty);
+    }, skip: !Platform.isLinux);
+
+    test('Desktop cannot publish an archive into iOS recovery storage', () async {
+      install();
+      final archive = await verifiedArchive();
+      final bytes = await archive.readAsBytes();
+      expect(await service().publishIosRecoveryArchive(archive), isFalse);
+      expect(await archive.readAsBytes(), bytes);
+      expect(copiedUris, isEmpty);
+    }, skip: !Platform.isLinux);
+
+    test('Share of missing private file fails without altering other documents', () async {
+      final original = await insertPdf('share-original', 'Policy');
+      final bytes = await original.readAsBytes();
+      final before = await db.query('documents');
+      await expectLater(service().shareFile('${root.path}/absent.zip'), throwsStateError);
+      expect(await db.query('documents'), before);
+      expect(await original.readAsBytes(), bytes);
+    });
+
+    test('Unknown provider cannot manufacture a successful staged share', () async {
+      final original = await insertPdf('provider-share-source', 'Policy');
+      final bytes = await original.readAsBytes();
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(native, (call) async {
+        calls.add(call);
+        if (call.method == 'copyPdfToPath') {
+          return true;
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+      await expectLater(service().shareStoredPdf('content://fixture/absent', 'Absent.pdf'),
+          throwsStateError);
+      expect(calls.single.method, 'copyPdfToPath');
+      expect(await original.readAsBytes(), bytes);
+      expect(await db.query('documents'), hasLength(1));
+    });
+
+    test('Desktop loose-file recovery rejects unsupported scanning without data mutation', () async {
+      final original = await insertPdf('loose-source', 'Policy');
+      final bytes = await original.readAsBytes();
+      final before = await db.query('documents');
+      await expectLater(service().recoverLoosePortablePdfs(
+          additionalFolderUri: 'content://fixture/recovery'), throwsUnsupportedError);
+      expect(await db.query('documents'), before);
+      expect(await original.readAsBytes(), bytes);
+    }, skip: !Platform.isLinux);
+
+    test('Restore conflict with different folder identity aborts before overwriting current library', () async {
+      await db.insert('folders', {'id': 'source-folder', 'name': 'Insurance',
+        'created_at': stamp, 'updated_at': stamp});
+      final original = await insertPdf('conflict-source', 'Policy');
+      await db.update('documents', {'folder_id': 'source-folder'});
+      final archive = await service().createStandaloneFullBackup();
+      final archiveBytes = await archive.readAsBytes();
+      await db.update('documents', {'folder_id': null});
+      await db.delete('folders');
+      await db.insert('folders', {'id': 'live-folder', 'name': 'Insurance',
+        'created_at': '2026-06-01T00:00:00.000Z', 'updated_at': stamp});
+      final beforeDocuments = await db.query('documents');
+      final beforeFolders = await db.query('folders');
+      final sourceBytes = await original.readAsBytes();
+      await expectLater(service().restoreBackup(archive), throwsStateError);
+      expect(await db.query('documents'), beforeDocuments);
+      expect(await db.query('folders'), beforeFolders);
+      expect(await archive.readAsBytes(), archiveBytes);
+      expect(await original.readAsBytes(), sourceBytes);
+    });
+  });
+
 }

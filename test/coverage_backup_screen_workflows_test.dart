@@ -472,4 +472,75 @@ void main() {
     expect(service.sharedFiles, isEmpty);
   });
 
+
+
+  testWidgets('Export destination cancellation neither shares nor exports selected archive', (tester) async {
+    final service = _BackupService();
+    await open(tester, service);
+    await tap(tester, find.text('Export'));
+    await tap(tester, find.text('A001'));
+    await tap(tester, find.text('Continue'));
+    expect(find.text('Export to'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(service.shared, isEmpty);
+    expect(service.exported, isEmpty);
+    expect(service.archives, hasLength(2));
+  });
+
+  testWidgets('Desktop external-folder export fails safely without deleting archive', (tester) async {
+    final service = _BackupService();
+    await open(tester, service);
+    await tap(tester, find.text('Export'));
+    await tap(tester, find.text('A001'));
+    await tap(tester, find.text('Continue'));
+    await tap(tester, find.text('Save to folder'));
+    expect(find.textContaining('Could not complete this action'), findsOneWidget);
+    expect(service.exported, isEmpty);
+    expect(service.deleted, isEmpty);
+    expect(service.archives, hasLength(2));
+  }, skip: !Platform.isLinux);
+
+  testWidgets('Loose PDF recovery quick action reports recovered records without starting ZIP restore', (tester) async {
+    final service = _BackupService();
+    await open(tester, service, quickAction: 'recover_loose_pdfs');
+    expect(find.text('Recovery completed'), findsOneWidget);
+    await tap(tester, find.text('Done'));
+    expect(service.scans, 1);
+    expect(service.archiveRestores, 0);
+    expect(service.snapshotRestores, 0);
+    expect(service.deleted, isEmpty);
+  });
+
+  testWidgets('Loose PDF recovery failure displays failure instead of claiming successful recovery', (tester) async {
+    final service = _BackupService()..failScan = true;
+    await open(tester, service, quickAction: 'recover_loose_pdfs');
+    expect(find.text('Recovery failed'), findsOneWidget);
+    await tap(tester, find.text('Done'));
+    expect(service.scans, 1);
+    expect(service.archiveRestores, 0);
+    expect(service.snapshotRestores, 0);
+  });
+
+  testWidgets('Selected source without verified snapshot or archive refuses desktop recovery', (tester) async {
+    final service = _BackupService()..snapshot = null..archivesAvailable = false;
+    await open(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+    expect(find.text('Recovery failed'), findsOneWidget);
+    await tap(tester, find.text('Done'));
+    expect(service.verifies, 1);
+    expect(service.scans, 0);
+    expect(service.archiveRestores, 0);
+  }, skip: !Platform.isLinux);
+
+  testWidgets('Failed selected snapshot on desktop does not report imported files or fall back silently', (tester) async {
+    final service = _BackupService()..failRestore = true;
+    await open(tester, service, quickAction: 'restore_selected_portable', source: oldSource);
+    await tap(tester, dialogText('Restore'));
+    expect(find.text('Recovery failed'), findsOneWidget);
+    await tap(tester, find.text('Done'));
+    expect(service.snapshotRestores, 1);
+    expect(service.scans, 0);
+    expect(service.archiveRestores, 0);
+  }, skip: !Platform.isLinux);
+
 }

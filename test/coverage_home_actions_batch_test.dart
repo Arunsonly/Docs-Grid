@@ -794,4 +794,54 @@ void main() {
     expect(calls, isNot(contains('deletePdf')));
     await disposeScreen(tester);
   });
+
+
+  testWidgets('Recent share failure retains document identity when original PDF is unavailable', (tester) async {
+    await gridPolicy(tester);
+    File('${root.path}/policy.pdf').deleteSync();
+    final before = await db.query('documents');
+    await action(tester, 'Policy', 'Share PDF');
+    await waitFor(tester, find.textContaining('Could not share PDF:'));
+    expect(await db.query('documents'), before);
+    expect(File('${root.path}/policy.pdf').existsSync(), isFalse);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent selection More rename cancellation leaves saved bytes and name', (tester) async {
+    await gridPolicy(tester);
+    final before = await db.query('documents');
+    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('More'));
+    await tap(tester, find.text('Rename'));
+    await waitFor(tester, find.byType(TextField).last);
+    await tester.enterText(find.byType(TextField).last, 'Cancelled rename');
+    await tap(tester, find.text('Cancel'));
+    expect(await db.query('documents'), before);
+    expect(File('${root.path}/policy.pdf').readAsStringSync(), '%PDF-1.4 policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Recent multiple selection cannot rename several PDFs as one', (tester) async {
+    await insertPdf('policy', 'Policy');
+    await insertPdf('invoice', 'Invoice');
+    File('${root.path}/policy.pdf').writeAsStringSync('%PDF-1.4 policy');
+    File('${root.path}/invoice.pdf').writeAsStringSync('%PDF-1.4 invoice');
+    await home(tester);
+    final before = await db.query('documents');
+    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Select all'));
+    await waitFor(tester, find.text('2 selected'));
+    await tap(tester, find.text('More'));
+    await tap(tester, find.text('Rename'));
+    expect(find.text('Rename PDF'), findsNothing);
+    expect(await db.query('documents'), before);
+    expect(File('${root.path}/policy.pdf').readAsStringSync(), '%PDF-1.4 policy');
+    expect(File('${root.path}/invoice.pdf').readAsStringSync(), '%PDF-1.4 invoice');
+    await disposeScreen(tester);
+  });
+
 }
