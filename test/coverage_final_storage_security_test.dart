@@ -213,11 +213,15 @@ void main() {
     await tester.tap(find.text('Enable App Lock'));
     await tester.pumpAndSettle();
     expect(lock.enabled, isTrue);
+    await tester.ensureVisible(find.text('After 5 minutes'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('After 5 minutes'));
     await tester.pumpAndSettle();
     expect(lock.timeoutSeconds, 300);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getInt(AppLockController.timeoutKey), 300);
+    await tester.ensureVisible(find.text('Enable App Lock'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Enable App Lock'));
     await tester.pumpAndSettle();
     expect(lock.enabled, isFalse);
