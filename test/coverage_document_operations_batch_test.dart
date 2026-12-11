@@ -1291,4 +1291,135 @@ void main() {
     }
   });
 
+
+  group('Provider copy and recovery integrity', () {
+    const sourceUri = 'content://fixture/source';
+    const targetUri = 'content://fixture/destination';
+    const newUri = 'content://fixture/destination/Policy.pdf';
+    for (final scenario in ['success','bad-copy','db-denial','delete-denial','alias','local']) {
+      test('Physical provider move $scenario enforces checksum and committed ownership', () async {
+        final original = await insertPdf('provider-move','Policy');
+        final bytes = await original.readAsBytes();
+        final copy = File('${root.path}/provider-target.pdf');
+        final calls = <String>[];
+        if (scenario != 'local') {
+          await db.update('documents', {'storage_uri': sourceUri});
+        }
+        if (scenario == 'alias') {
+          await insertPdf('alias','Alias');
+          await db.update('documents', {'storage_uri':sourceUri}, where:'id = ?',whereArgs:['alias']);
+        }
+        if (scenario == 'db-denial') {
+          await db.execute("CREATE TRIGGER reject_provider_move BEFORE UPDATE OF storage_uri ON documents "
+              "BEGIN SELECT RAISE(ABORT, 'fixture denial'); END");
+        }
+        messenger.setMockMethodCallHandler(storage, (call) async {
+          final a = call.arguments as Map;
+          calls.add(call.method);
+          switch(call.method) {
+            case 'copyPdf':
+              expect(a['sourceUri'], scenario=='local'?original.uri.toString():sourceUri);
+              expect(a['parentUri'],targetUri);
+              await copy.writeAsBytes(scenario=='bad-copy'?[0,1]:bytes);
+              return newUri;
+            case 'sha256Pdf':
+              return sha256.convert(await (a['uri']==sourceUri?original:copy).readAsBytes()).toString();
+            case 'deletePdf':
+              if(a['uri']==newUri) {
+                await copy.delete();
+              } else {
+                expect(a['uri'],sourceUri);
+                if(scenario=='delete-denial') throw PlatformException(code:'DENIED');
+                await original.delete();
+              }
+              return true;
+          }
+          throw MissingPluginException(call.method);
+        });
+        addTearDown(()=>messenger.setMockMethodCallHandler(storage,null));
+        final repo=DocumentRepository(database:database);
+        final record=(await repo.getById('provider-move'))!;
+        final before=await db.query('documents');
+        final operation=repo.moveToFolder(record,null,destinationUri:targetUri);
+        if(['bad-copy','db-denial','delete-denial'].contains(scenario)) {
+          await expectLater(operation,throwsA(anything));
+        } else {
+          await operation;
+        }
+        if(['bad-copy','db-denial'].contains(scenario)) {
+          expect(await db.query('documents'),before);
+          expect(await copy.exists(),isFalse);
+          expect(await original.readAsBytes(),bytes);
+        } else {
+          expect((await repo.getById('provider-move'))!.storagePath,newUri);
+          expect(await copy.readAsBytes(),bytes);
+          expect(await original.exists(),['alias','delete-denial'].contains(scenario));
+          if(scenario=='alias') {
+            expect((await repo.getById('alias'))!.storagePath,sourceUri);
+          }
+        }
+        expect(calls.first,'copyPdf');
+        expect(await db.rawQuery('PRAGMA foreign_key_check'),isEmpty);
+      });
+    }
+
+    for(final scenario in ['identical','collision','bad-copy','permission','missing-folder']) {
+      test('Recovery to existing authorized folder $scenario never erases source or conflicting file', () async {
+        final original=File('${root.path}/recovery-source.pdf')..writeAsStringSync('%PDF-1.4 recovery source');
+        final bytes=original.readAsBytesSync();
+        final existing=File('${root.path}/existing.pdf')..writeAsBytesSync(scenario=='identical'?bytes:[1,2,3]);
+        final copied=File('${root.path}/new-recovery.pdf');
+        const existingUri='$targetUri/Policy.pdf';
+        const distinctUri='$targetUri/Policy_2.pdf';
+        if(scenario!='missing-folder') {
+          await folder('Target');
+          await db.update('folders',{'storage_uri_or_relative_path':targetUri});
+        }
+        final calls=<String>[];
+        messenger.setMockMethodCallHandler(storage,(call) async {
+          calls.add(call.method);
+          final a=call.arguments as Map;
+          switch(call.method) {
+            case 'copyPdfToPath':
+              await original.copy(a['destinationPath'] as String);
+              return true;
+            case 'findChildUri':
+              if(scenario=='permission') throw PlatformException(code:'DENIED');
+              if(a['name']=='Policy.pdf') return existingUri;
+              throw PlatformException(code:'NOT_FOUND');
+            case 'sha256Pdf':
+              return sha256.convert(await (a['uri']==existingUri?existing:copied).readAsBytes()).toString();
+            case 'copyPdf':
+              expect(a['sourceUri'],sourceUri);
+              expect(a['name'],'Policy_2.pdf');
+              await copied.writeAsBytes(scenario=='bad-copy'?[0]:bytes);
+              return distinctUri;
+            case 'deletePdf':
+              expect(a['uri'],distinctUri);
+              await copied.delete();
+              return true;
+          }
+          throw MissingPluginException(call.method);
+        });
+        addTearDown(()=>messenger.setMockMethodCallHandler(storage,null));
+        final repo=DocumentRepository(database:database);
+        final operation=repo.importExistingSharedPdf(storageUri:sourceUri,displayName:'Policy.pdf',targetFolderId:'Target');
+        if(scenario=='identical'||scenario=='collision') {
+          expect(await operation,isTrue);
+          final row=(await db.query('documents')).single;
+          expect(row['folder_id'],'Target');
+          expect(row['storage_uri'],scenario=='identical'?existingUri:distinctUri);
+          if(scenario=='collision') expect(await copied.readAsBytes(),bytes);
+        } else {
+          await expectLater(operation,throwsA(anything));
+          expect(await db.query('documents'),isEmpty);
+          expect(await copied.exists(),isFalse);
+        }
+        expect(original.readAsBytesSync(),bytes);
+        expect(existing.readAsBytesSync(),scenario=='identical'?bytes:[1,2,3]);
+        expect(calls.where((x)=>x=='deletePdf').length,scenario=='bad-copy'?1:0);
+      });
+    }
+  });
+
 }
