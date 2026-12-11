@@ -1539,6 +1539,16 @@ void main() {
       await disposeScreen(tester);
     });
 
+    // These actions deliberately show a busy indicator until a dialog choice
+    // or filesystem operation finishes. Pump real I/O and wait for the
+    // expected result, not for all animations to become idle.
+    Future<void> bulkTap(WidgetTester tester, Finder finder) async {
+      await ready(tester, () => finder.evaluate().length == 1);
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tick(tester, cycles: 10);
+    }
+
     testWidgets('Home Phone bulk share denies missing provider file without deleting originals or clearing selection', (tester) async {
       prepareOriginal();
       rows.add(pdf(two, 'Policy two.pdf'));
@@ -1546,8 +1556,8 @@ void main() {
       await startSearch(tester);
       final bytes = providerFiles[one]!.readAsBytesSync();
       await hold(tester, one);
-      await tap(tester, find.byTooltip('Select all'));
-      await tap(tester, find.byTooltip('Share selected'));
+      await bulkTap(tester, find.byTooltip('Select all'));
+      await bulkTap(tester, find.byTooltip('Share selected'));
       await ready(tester, () => find.textContaining('Could not complete selected Phone PDF action:').evaluate().isNotEmpty);
       expect(find.text('2 selected'), findsOneWidget);
       expect(providerFiles[one]!.readAsBytesSync(), bytes);
@@ -1562,10 +1572,10 @@ void main() {
       await startSearch(tester);
       final bytes = providerFiles[one]!.readAsBytesSync();
       await hold(tester, one);
-      await tap(tester, find.byTooltip('Select all'));
-      await tap(tester, find.byTooltip('Move selected to Recycle Bin'));
+      await bulkTap(tester, find.byTooltip('Select all'));
+      await bulkTap(tester, find.byTooltip('Move selected to Recycle Bin'));
       await waitFor(tester, find.byType(AlertDialog));
-      await tap(tester, find.text('Cancel'));
+      await bulkTap(tester, find.text('Cancel'));
       expect(find.text('2 selected'), findsOneWidget);
       expect(providerFiles[one]!.readAsBytesSync(), bytes);
       expect(count('deletePdf'), 0);
@@ -1577,10 +1587,10 @@ void main() {
       rows.add(pdf(two, 'Policy two.pdf'));
       await startSearch(tester);
       await hold(tester, one);
-      await tap(tester, find.byTooltip('Select all'));
-      await tap(tester, find.byTooltip('Move selected'));
+      await bulkTap(tester, find.byTooltip('Select all'));
+      await bulkTap(tester, find.byTooltip('Move selected'));
       await waitFor(tester, find.text('Choose Phone or Grid Storage'));
-      await tap(tester, find.byTooltip('Cancel'));
+      await bulkTap(tester, find.byTooltip('Cancel'));
       expect(find.text('2 selected'), findsOneWidget);
       expect(count('copyPdf'), 0);
       expect(count('deletePdf'), 0);
@@ -1629,11 +1639,11 @@ void main() {
       final bytes = source.readAsBytesSync();
       await startSearch(tester);
       await hold(tester, one);
-      await tap(tester, find.byTooltip('Select all'));
-      await tap(tester, find.byTooltip('Move selected'));
-      await tap(tester, find.text('Internal'));
-      await tap(tester, find.text('Destination'));
-      await tap(tester, find.text('Move here'));
+      await bulkTap(tester, find.byTooltip('Select all'));
+      await bulkTap(tester, find.byTooltip('Move selected'));
+      await bulkTap(tester, find.text('Internal'));
+      await bulkTap(tester, find.text('Destination'));
+      await bulkTap(tester, find.text('Move here'));
       await ready(tester, () => !source.existsSync() &&
           find.textContaining('1 Phone PDFs were kept in their original folders.').evaluate().isNotEmpty);
       expect(providerFiles[movedUri]!.readAsBytesSync(), bytes);
