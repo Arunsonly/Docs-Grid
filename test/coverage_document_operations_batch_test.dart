@@ -44,9 +44,22 @@ void main() {
   });
 
   tearDown(() async {
+    // Real repository changes debounce persistent preview invalidation for
+    // 120 ms. Let the cache work finish while its fixture directory and
+    // path-provider handler are still valid, before removing the test data.
+    await Future<void>.delayed(const Duration(milliseconds: 160));
     await db.close();
     messenger.setMockMethodCallHandler(pathChannel, null);
-    await root.delete(recursive: true);
+    for (var attempt = 0; ; attempt++) {
+      try {
+        if (await root.exists()) await root.delete(recursive: true);
+        break;
+      } on FileSystemException catch (error) {
+        if (error.osError?.errorCode != 39 || attempt >= 4) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+    expect(await root.exists(), isFalse);
   });
 
   Future<File> insertPdf(String id, String name, {bool deleted = false,
