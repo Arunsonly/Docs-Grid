@@ -945,7 +945,7 @@ void main() {
     Future<void> physical(String id, String uri, {String? parent, String? name}) async {
       await folder(id, parent: parent);
       await db.update('folders', {'storage_uri_or_relative_path': uri,
-        if (name != null) 'name': name}, where: 'id = ?', whereArgs: [id]);
+        'name': ?name}, where: 'id = ?', whereArgs: [id]);
     }
 
     test('Ensuring virtual nested folder reuses real provider child and persists exact locator', () async {
