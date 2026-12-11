@@ -49,7 +49,9 @@ class PhoneWhatsAppPdfDiscovery {
       for (final relative in documentFolders) {
         final candidate = Directory(p.join(canonicalRoot, relative));
         if (boundary.isManagedPath(candidate.path, scanRootUri: raw) ||
-            !await candidate.exists()) continue;
+            !await candidate.exists()) {
+          continue;
+        }
         // Do not follow an alias outside the granted volume or into Grid.
         final canonical = await candidate.resolveSymbolicLinks();
         if (canonical != candidate.path || !p.isWithin(canonicalRoot, canonical)) continue;
@@ -64,7 +66,9 @@ class PhoneWhatsAppPdfDiscovery {
               throw StateError('WhatsApp document scan exceeded the safe entry limit.');
             }
             if (boundary.isManagedPath(entity.path, scanRootUri: raw) ||
-                StorageLocationService.isAndroidTrashPath(entity.path)) continue;
+                StorageLocationService.isExcludedStorageDirectoryPath(entity.path)) {
+              continue;
+            }
             if (entity is Directory) {
               pending.add(entity);
             } else if (entity is File && p.extension(entity.path).toLowerCase() == '.pdf') {
@@ -84,7 +88,9 @@ class PhoneWhatsAppPdfDiscovery {
                 'whatsappDirect': true,
               };
               if (!boundary.isManagedEntry(row, scanRootUri: raw, rootLabel: label) &&
-                  seen.add(_key(row))) results.add(row);
+                  seen.add(_key(row))) {
+                results.add(row);
+              }
             }
           }
         }

@@ -442,7 +442,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         current: current,
         verifiedAt: _phoneFullVerifiedAt,
         now: DateTime.now(),
-      )) return false;
+      )) {
+        return false;
+      }
       // A new WhatsApp download may not increment a MediaStore generation.
       // Reuse the fast baseline only after checking the authorized folders.
       final missing = await PhoneWhatsAppPdfDiscovery.supplement(
