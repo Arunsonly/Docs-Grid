@@ -111,26 +111,25 @@ class _PhoneMoveFolderPickerState extends State<PhoneMoveFolderPicker> {
   Future<void> _createFolder() async {
     final selected = _selected;
     if (selected == null || _loading || _error != null) return;
-    final controller = TextEditingController();
+    var enteredName = '';
     final name = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Create Phone folder'),
         content: TextField(
           key: const ValueKey('phone-move-new-folder-name'),
-          controller: controller,
+          onChanged: (value) => enteredName = value,
           autofocus: true,
           decoration: const InputDecoration(labelText: 'Folder name'),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context),
               child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, controller.text.trim()),
+          FilledButton(onPressed: () => Navigator.pop(context, enteredName.trim()),
               child: const Text('Create')),
         ],
       ),
     );
-    controller.dispose();
     if (!mounted || name == null || name.isEmpty) return;
     if (name == '.' || name == '..' || name.contains('/') ||
         name.contains('\\') || name.contains('\u0000')) {
