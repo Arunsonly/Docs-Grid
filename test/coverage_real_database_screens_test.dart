@@ -1476,6 +1476,41 @@ void main() {
       await disposeScreen(tester);
     });
 
+
+    for (final allowLater in [false, true]) {
+      testWidgets('Android first install rechecks actual OS grant after Settings return or later resume: $allowLater', (tester) async {
+        requestGrants=false;
+        final previous=oldPdf();
+        final bytes=previous.readAsBytesSync();
+        await mount(tester);
+        if(allowLater) {
+          await click(tester,'Not now');
+          await homeReady(tester);
+        } else {
+          await click(tester,'Open settings');
+          await until(tester,()=>count('requestAllFilesAccess')==1);
+          expect(find.byType(NavigationBar),findsNothing);
+        }
+        expect(count('getOldDocsGridRoots'),0);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        granted=true;
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await until(tester,()=>find.text('Welcome Back!').evaluate().length==1);
+        expect(count('getOldDocsGridRoots'),1);
+        await click(tester,'Start fresh');
+        await homeReady(tester);
+        final prefs=await SharedPreferences.getInstance();
+        expect(prefs.getBool('docsgrid_restore_prompt_shown'),isTrue);
+        expect(previous.readAsBytesSync(),bytes);
+        expect(await db.query('documents'),isEmpty);
+        await disposeScreen(tester);
+      });
+    }
+
     testWidgets('Previously retained SQLite data suppresses unsolicited recovery prompt', (tester) async {
       final retained = File('${root.path}/retained-startup.pdf')
           ..writeAsStringSync('%PDF-1.4 retained database bytes');
