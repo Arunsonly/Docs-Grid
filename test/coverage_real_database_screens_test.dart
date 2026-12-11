@@ -10,6 +10,8 @@ import 'support/audit_file_picker.dart';
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/core/database/document_defaults.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
+import 'package:docs_grid/features/documents/data/document_profile_repository.dart';
+import 'package:docs_grid/features/documents/presentation/document_profile_screen.dart';
 import 'package:docs_grid/features/folders/presentation/folders_screen.dart';
 import 'package:docs_grid/core/storage/storage_information_screen.dart';
 import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
@@ -2350,6 +2352,297 @@ void main() {
       expect(rows.single['title'], 'Renew policy tomorrow');
       expect(rows.single['note'], 'Keep original');
       expect(File('${root.path}/renewal.pdf').readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+  });
+
+
+  group('Coverage closeout: persisted profiles, reminder editor, collection overrides and trash', () {
+    Future<void> flush(WidgetTester tester) async {
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    Future<void> press(WidgetTester tester, Finder target) async {
+      await waitFor(tester, target);
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await flush(tester);
+    }
+
+    Future<File> physical(String id, String name, {bool deleted = false}) async {
+      await insertPdf(id, name, deleted: deleted);
+      return File('${root.path}/$id.pdf')..writeAsStringSync('%PDF-1.4 original $id');
+    }
+
+    Future<void> profile(WidgetTester tester, String id) async {
+      final doc = await DocumentRepository().getById(id);
+      expect(doc, isNotNull);
+      await open(tester, DocumentProfileScreen(document: doc!));
+      await waitFor(tester, find.text('Open document'));
+      await flush(tester);
+    }
+
+    for (final days in [-1, 0, 1]) {
+      testWidgets('Profile expiry calendar status preserves actual document: $days', (tester) async {
+        final file = await physical('expiry-status', 'Expiry policy');
+        final bytes = file.readAsBytesSync();
+        final repo = DocumentProfileRepository();
+        await repo.saveExpiry('expiry-status', DateTime.now().add(Duration(days: days)));
+        await profile(tester, 'expiry-status');
+        expect(find.text(days == -1 ? 'Expired 1 day ago' : days == 0 ? 'Expires today' : '1 day left'), findsOneWidget);
+        final before = await db.query('documents');
+        await press(tester, find.byTooltip('Edit expiry date'));
+        await press(tester, find.text('Cancel'));
+        expect(await db.query('documents'), before);
+        await press(tester, find.text('+ Set reminder'));
+        await press(tester, find.text('30 days before'));
+        expect(find.textContaining('That reminder date is already past'), findsOneWidget);
+        expect(await db.query('reminders'), isEmpty);
+        expect(file.readAsBytesSync(), bytes);
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Profile expiry reminder creates a linked durable 9 AM alert and opens manager', (tester) async {
+      final file = await physical('expiry-alert', 'Expiring policy');
+      final bytes = file.readAsBytesSync();
+      final date = DateTime.now().add(const Duration(days: 45));
+      await DocumentProfileRepository().saveExpiry('expiry-alert', date);
+      await profile(tester, 'expiry-alert');
+      await press(tester, find.text('+ Set reminder'));
+      await press(tester, find.text('7 days before'));
+      await waitFor(tester, find.text('View reminders'));
+      final row = (await db.query('reminders')).single;
+      expect(row['document_id'], 'expiry-alert');
+      expect(row['title'], 'Expiry: Expiring policy');
+      final expected = DateTime(date.year, date.month, date.day - 7, 9);
+      expect(DateTime.parse(row['remind_at_utc'] as String).isAtSameMomentAs(expected), isTrue);
+      await press(tester, find.text('View reminders'));
+      await waitFor(tester, find.text('Expiry: Expiring policy'));
+      await tester.pageBack();
+      await flush(tester);
+      expect(find.text('View reminders'), findsOneWidget);
+      expect(await db.query('reminders'), hasLength(1));
+      expect(file.readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Profile links real selected PDF, navigates to it, cancels then removes relationship', (tester) async {
+      final a = await physical('profile-a', 'Primary policy');
+      final b = await physical('profile-b', 'Related invoice');
+      final bytesA = a.readAsBytesSync(), bytesB = b.readAsBytesSync();
+      final repository = DocumentProfileRepository();
+      await profile(tester, 'profile-a');
+      await press(tester, find.byTooltip('Link document'));
+      await press(tester, find.text('Related invoice.pdf'));
+      await waitFor(tester, find.text('1 linked PDF available'));
+      expect((await repository.read('profile-a')).links, ['profile-b']);
+      await press(tester, find.text('Related invoice.pdf'));
+      await waitFor(tester, find.text('No linked PDFs yet'));
+      await tester.pageBack();
+      await flush(tester);
+      await press(tester, find.byTooltip('Remove link'));
+      await press(tester, find.text('Cancel'));
+      expect((await repository.read('profile-a')).links, ['profile-b']);
+      await press(tester, find.byTooltip('Remove link'));
+      await press(tester, find.text('Remove'));
+      expect((await repository.read('profile-a')).links, isEmpty);
+      expect(await db.query('documents'), hasLength(2));
+      expect(a.readAsBytesSync(), bytesA);
+      expect(b.readAsBytesSync(), bytesB);
+      await disposeScreen(tester);
+    });
+
+    for (final newer in [true, false]) {
+      testWidgets('Profile version choice updates both metadata records atomically: $newer', (tester) async {
+        final a = await physical('version-a', 'Current policy');
+        final b = await physical('version-b', 'Other policy');
+        final bytesA = a.readAsBytesSync(), bytesB = b.readAsBytesSync();
+        final repository = DocumentProfileRepository();
+        await profile(tester, 'version-a');
+        await press(tester, find.byTooltip('Link another version'));
+        await press(tester, find.text('Other policy.pdf'));
+        await press(tester, find.text(newer ? 'New current version' : 'Oldest previous version'));
+        await waitFor(tester, find.text('Previous version'));
+        final expected = newer ? ['version-b', 'version-a'] : ['version-a', 'version-b'];
+        expect((await repository.read('version-a')).versions, expected);
+        expect((await repository.read('version-b')).versions, expected);
+        final tile = find.widgetWithText(ListTile, 'Other policy.pdf');
+        await press(tester, find.descendant(of: tile, matching: find.byTooltip('Remove version link')));
+        await press(tester, find.text('Remove'));
+        expect((await repository.read('version-a')).versions, isEmpty);
+        expect((await repository.read('version-b')).versions, isEmpty);
+        expect(a.readAsBytesSync(), bytesA);
+        expect(b.readAsBytesSync(), bytesB);
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Profile corrupt metadata offers retry, then reads repaired record without overwriting bytes', (tester) async {
+      final file = await physical('profile-retry', 'Repair policy');
+      final bytes = file.readAsBytesSync();
+      final document = (await DocumentRepository().getById('profile-retry'))!;
+      await db.update('documents', {'metadata_json': '{broken'}, where: 'id = ?', whereArgs: ['profile-retry']);
+      await open(tester, DocumentProfileScreen(document: document));
+      await waitFor(tester, find.text('Could not load profile. Retry'));
+      expect((await db.query('documents')).single['metadata_json'], '{broken');
+      await db.update('documents', {'metadata_json': '{}'}, where: 'id = ?', whereArgs: ['profile-retry']);
+      await press(tester, find.text('Could not load profile. Retry'));
+      await waitFor(tester, find.text('Open document'));
+      expect(file.readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Reminder editor rejects empty title then saves repeat and edits same identity', (tester) async {
+      await open(tester, const RemindersScreen());
+      await press(tester, find.text('Add reminder'));
+      await press(tester, find.text('Save'));
+      expect(find.text('New reminder'), findsOneWidget);
+      expect(await db.query('reminders'), isEmpty);
+      await tester.enterText(find.widgetWithText(TextField, 'Reminder title'), 'Annual renewal');
+      await tester.enterText(find.widgetWithText(TextField, 'Note (optional)'), 'Review exclusions');
+      await press(tester, find.text('Does not repeat'));
+      await press(tester, find.text('Weekly').last);
+      await press(tester, find.text('Save'));
+      await waitFor(tester, find.text('Annual renewal'));
+      final initial = (await db.query('reminders')).single;
+      expect(initial['recurrence_rule'], 'weekly');
+      expect(initial['note'], 'Review exclusions');
+      await press(tester, find.byType(PopupMenuButton<String>));
+      await press(tester, find.text('Edit'));
+      await tester.enterText(find.widgetWithText(TextField, 'Reminder title'), 'Updated renewal');
+      await press(tester, find.text('Weekly'));
+      await press(tester, find.text('Daily').last);
+      await press(tester, find.text('Update'));
+      await waitFor(tester, find.text('Updated renewal'));
+      final updated = (await db.query('reminders')).single;
+      expect(updated['id'], initial['id']);
+      expect(updated['recurrence_rule'], 'daily');
+      expect(updated['note'], initial['note']);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Reminder snooze and duplicate preserve linked PDF and repeat anchor', (tester) async {
+      final file = await physical('reminder-anchor', 'Anchor policy');
+      final bytes = file.readAsBytesSync();
+      final when = DateTime.now().add(const Duration(days: 10)).toUtc().toIso8601String();
+      await db.insert('reminders', {'id': 'anchor-alert', 'document_id': 'reminder-anchor',
+        'title': 'Anchor reminder', 'remind_at_utc': when, 'timezone_id': 'UTC',
+        'recurrence_rule': 'weekly', 'enabled': 1, 'status': 'scheduled',
+        'next_fire_at_utc': when, 'created_at': stamp, 'updated_at': stamp});
+      await open(tester, const RemindersScreen());
+      await press(tester, find.byType(PopupMenuButton<String>));
+      await press(tester, find.text('Snooze 1 day'));
+      final snoozed = (await db.query('reminders')).single;
+      expect(snoozed['remind_at_utc'], when);
+      expect(snoozed['snoozed_until'], isNotNull);
+      await press(tester, find.byType(PopupMenuButton<String>));
+      await press(tester, find.text('Duplicate'));
+      await waitFor(tester, find.text('Anchor reminder (copy)'));
+      final rows = await db.query('reminders');
+      expect(rows, hasLength(2));
+      final copy = rows.singleWhere((r) => r['id'] != 'anchor-alert');
+      expect(copy['document_id'], 'reminder-anchor');
+      expect(copy['recurrence_rule'], 'weekly');
+      expect(copy['remind_at_utc'], when);
+      expect(file.readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Smart hybrid exclusions and explicit outside-rule inclusion survive future matches', (tester) async {
+      await physical('hybrid-a', 'Policy alpha');
+      await physical('hybrid-b', 'Policy beta');
+      await physical('hybrid-c', 'Invoice');
+      final before = await db.query('documents');
+      await open(tester, const SmartCollectionsScreen());
+      await press(tester, find.text('New collection'));
+      await tester.enterText(find.byType(TextField).at(0), 'Hybrid policies');
+      await tester.enterText(find.byType(TextField).at(1), 'Policy');
+      await flush(tester);
+      await press(tester, find.text('Choose PDFs'));
+      await press(tester, find.widgetWithText(CheckboxListTile, 'Show matching PDFs only'));
+      await press(tester, find.widgetWithText(CheckboxListTile, 'Policy beta.pdf'));
+      await press(tester, find.widgetWithText(CheckboxListTile, 'Invoice.pdf'));
+      await press(tester, find.text('Done'));
+      await press(tester, find.text('Save collection'));
+      final item = (await db.query('smart_collections')).single;
+      expect(item['selection_mode'], 'hybrid_v2');
+      expect(jsonDecode(item['included_ids_json'] as String), ['hybrid-c']);
+      expect(jsonDecode(item['excluded_ids_json'] as String), ['hybrid-b']);
+      expect(await db.query('documents'), before);
+      await physical('hybrid-future', 'Policy future');
+      await tester.scrollUntilVisible(find.text('Hybrid policies'), 160);
+      await press(tester, find.text('Hybrid policies'));
+      await waitFor(tester, find.text('Policy future.pdf'));
+      expect(find.text('Policy beta.pdf'), findsNothing);
+      expect(find.text('Invoice.pdf'), findsOneWidget);
+      expect(find.text('Policy alpha.pdf'), findsOneWidget);
+      await press(tester, find.descendant(of: find.widgetWithText(ListTile, 'Invoice.pdf'), matching: find.byType(PopupMenuButton<String>)));
+      await press(tester, find.text('Details'));
+      await waitFor(tester, find.text('Full PDF name'));
+      await press(tester, find.text('Close'));
+      expect(await db.query('documents'), hasLength(4));
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Smart all-PDF collection requires explicit confirmation, then excludes deleted records', (tester) async {
+      await physical('all-active', 'Active policy');
+      await physical('all-deleted', 'Deleted policy', deleted: true);
+      final before = await db.query('documents');
+      await open(tester, const SmartCollectionsScreen());
+      await press(tester, find.text('New collection'));
+      await tester.enterText(find.byType(TextField).at(0), 'All active PDFs');
+      await press(tester, find.text('Save collection'));
+      await press(tester, find.text('Keep editing'));
+      expect(await db.query('smart_collections'), isEmpty);
+      await press(tester, find.text('Save collection'));
+      await press(tester, find.text('Save all PDFs'));
+      await tester.scrollUntilVisible(find.text('All active PDFs'), 160);
+      await press(tester, find.text('All active PDFs'));
+      expect(find.text('Active policy.pdf'), findsOneWidget);
+      expect(find.text('Deleted policy.pdf'), findsNothing);
+      expect(await db.query('documents'), before);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home recycle restores actual archived PDF and never restores missing bytes', (tester) async {
+      final file = await physical('trash-good', 'Archived policy', deleted: true);
+      await insertPdf('trash-missing', 'Missing archive', deleted: true);
+      final missing = File('${root.path}/trash-missing.pdf');
+      if (missing.existsSync()) missing.deleteSync();
+      final bytes = file.readAsBytesSync();
+      await openHome(tester);
+      await press(tester, find.byKey(const ValueKey('tour-recycle-bin')));
+      await press(tester, find.byKey(const ValueKey('recycle-pdf-menu-trash-missing')));
+      await press(tester, find.text('Restore'));
+      await waitFor(tester, find.text('PDF Recycle Bin action failed'));
+      await press(tester, find.text('Close').last);
+      expect((await db.query('documents', where: 'id = ?', whereArgs: ['trash-missing'])).single['deleted_at'], isNotNull);
+      await press(tester, find.byKey(const ValueKey('recycle-pdf-menu-trash-good')));
+      await press(tester, find.text('Restore'));
+      await flush(tester);
+      expect((await db.query('documents', where: 'id = ?', whereArgs: ['trash-good'])).single['deleted_at'], isNull);
+      expect(file.readAsBytesSync(), bytes);
+      expect(find.text('Missing archive.pdf'), findsOneWidget);
+      expect(find.text('Archived policy.pdf'), findsNothing);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Home search adds star and opens profile using stable real document identity', (tester) async {
+      final file = await physical('star-profile', 'Star profile policy');
+      final bytes = file.readAsBytesSync();
+      await openHome(tester);
+      await searchGrid(tester, 'Star profile');
+      await documentAction(tester, 'Star profile policy', 'Add to Star');
+      expect((await db.query('documents')).single['is_favorite'], 1);
+      await documentAction(tester, 'Star profile policy', 'Document Profile');
+      await waitFor(tester, find.text('Open document'));
+      expect(find.text('Star profile policy.pdf'), findsOneWidget);
+      expect((await db.query('documents')).single['id'], 'star-profile');
+      expect(file.readAsBytesSync(), bytes);
       await disposeScreen(tester);
     });
   });
