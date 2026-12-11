@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1115,6 +1116,576 @@ void main() {
       final unknown = rows.singleWhere((r) => r['name'] == 'unknown.pdf');
       expect(unknown['sizeBytes'], 0);
       expect(unknown['sizeKnown'], isFalse);
+    });
+  });
+
+
+
+  group('Native platform contracts through isolated service instances', () {
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    const rootUri = 'content://fixture/managed';
+    const locations = <String, String>{
+      'rootUri': rootUri,
+      'databaseUri': 'content://fixture/database',
+      'recoveryUri': 'content://fixture/recovery',
+      'libraryUri': 'content://fixture/folders',
+      'documentsUri': 'content://fixture/documents',
+      'legacyRootUri': 'file:///old/DocsGrid',
+      'sharedUri': 'content://fixture/shared',
+      'backupsUri': 'content://fixture/backups',
+      'fullBackupsUri': 'content://fixture/full',
+      'databaseBackupsUri': 'content://fixture/database-backup',
+      'restoreReportsUri': 'content://fixture/reports',
+      'restoreCheckpointsUri': 'content://fixture/checkpoints',
+      'tempUri': 'content://fixture/temp',
+      'logsUri': 'content://fixture/logs',
+      'exportsUri': 'content://fixture/exports',
+      'thumbnailsUri': 'content://fixture/thumbnails',
+      'cacheUri': 'content://fixture/cache',
+      'pagePreviewsUri': 'content://fixture/previews',
+      'searchIndexUri': 'content://fixture/search',
+      'folderIndexUri': 'content://fixture/index',
+    };
+    StorageLocationService android() => StorageLocationService.forTesting(TargetPlatform.android);
+    StorageLocationService ios() => StorageLocationService.forTesting(TargetPlatform.iOS);
+
+    setUp(() => SharedPreferences.setMockInitialValues({
+      'docsgrid_restore_prompt_shown': true,
+    }));
+
+    for (final value in <bool?>[true, false, null]) {
+      test('Android permission query and request preserve native result: $value', () async {
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call.method);
+          return value;
+        });
+        final storage = android();
+        expect(await storage.hasAllFilesAccess(), value == true);
+        expect(await storage.requestAllFilesAccess(), value == true);
+        expect(calls, ['hasAllFilesAccess', 'requestAllFilesAccess']);
+      });
+    }
+
+    test('Android portable locations persist all validated native fields and exclude unknown keys', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'getPortableDataLocations') {
+          return {...locations, 'unrecognized': 'must not persist'};
+        }
+        throw MissingPluginException(call.method);
+      });
+      final storage = android();
+      expect(await storage.portableDataLocations(), locations);
+      expect(await storage.cachedPortableDataLocations(), locations);
+      expect(calls, ['getPortableDataLocations']);
+    });
+
+    for (final key in ['databaseUri', 'recoveryUri', 'libraryUri']) {
+      test('Android portable configuration rejects missing $key without publishing cache', () async {
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'getPortableDataLocations');
+          return Map<String, String>.of(locations)..remove(key);
+        });
+        final storage = android();
+        await expectLater(storage.portableDataLocations(), throwsStateError);
+        expect(await storage.cachedPortableDataLocations(), isEmpty);
+      });
+    }
+
+    test('Android permission denial allows previously selected SAF tree, not guessed paths', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'hasAllFilesAccess') {
+          return false;
+        }
+        if (call.method == 'getPortableDataLocations') {
+          return locations;
+        }
+        throw MissingPluginException(call.method);
+      });
+      expect(await android().portableDataLocationsIfAvailable(), locations);
+      expect(calls, ['hasAllFilesAccess', 'getPortableDataLocations']);
+    });
+
+    test('Android explicit permission-disabled storage error falls back without inventing root', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'hasAllFilesAccess') {
+          return false;
+        }
+        throw PlatformException(code: 'STORAGE_ERROR', message: 'Allow Full internal storage access');
+      });
+      expect(await android().portableDataLocationsIfAvailable(), isEmpty);
+    });
+
+    test('Android unrelated storage failure is propagated rather than treated as permission denial', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'hasAllFilesAccess') {
+          return false;
+        }
+        throw PlatformException(code: 'STORAGE_ERROR', message: 'Provider disconnected');
+      });
+      await expectLater(android().portableDataLocationsIfAvailable(),
+          throwsA(isA<PlatformException>().having((e) => e.message, 'message', 'Provider disconnected')));
+    });
+
+    test('iOS with no selected Files location never initializes portable folders', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return null;
+      });
+      expect(await ios().portableDataLocationsIfAvailable(), isEmpty);
+      expect(calls, ['getSelectedFolder']);
+    });
+
+    test('iOS explicitly selected Files root is preserved and not replaced by Android permission checks', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'getSelectedFolder') {
+          return {'uri': rootUri, 'name': 'Selected Files'};
+        }
+        if (call.method == 'getPortableDataLocations') {
+          return locations;
+        }
+        throw MissingPluginException(call.method);
+      });
+      expect(await ios().portableDataLocationsIfAvailable(), locations);
+      expect(calls, ['getSelectedFolder', 'getPortableDataLocations']);
+    });
+
+    test('Android first-launch probe retries actual failure and discovers old PDF without modifying it', () async {
+      final dir = await Directory.systemTemp.createTemp('docsgrid_old_root_');
+      addTearDown(() => dir.delete(recursive: true));
+      final documents = await Directory('${dir.path}/Documents').create();
+      final pdf = await File('${documents.path}/old.pdf').writeAsString('%PDF-1.4 original');
+      await pdf.setLastModified(DateTime.utc(2020, 1, 1));
+      var granted = false;
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        switch (call.method) {
+          case 'hasAllFilesAccess':
+            return granted;
+          case 'getOldDocsGridRoots':
+            return [dir.uri.toString(), dir.uri.toString()];
+          case 'getDocsGridInstallTime':
+            return DateTime.utc(2026, 1, 1).millisecondsSinceEpoch;
+        }
+        throw MissingPluginException(call.method);
+      });
+      final storage = android();
+      await expectLater(storage.discoverFirstLaunchStorage(), throwsStateError);
+      granted = true;
+      final result = await storage.discoverFirstLaunchStorage(retryFailed: true);
+      expect(result?['detectedPdfs'], 'true');
+      expect(result?['rootUri'], dir.uri.toString());
+      expect(await pdf.readAsString(), '%PDF-1.4 original');
+      expect(await storage.discoverFirstLaunchStorage(), result);
+      expect(calls.where((m) => m == 'getOldDocsGridRoots'), hasLength(1));
+    });
+
+    test('Android discovery with denied permission does not inspect old managed roots', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return false;
+      });
+      expect(await android().discoverOldDocsGridStorage(), isNull);
+      expect(calls, ['hasAllFilesAccess']);
+    });
+
+    test('Strict discovery rejects non-file managed root while manual discovery skips it', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'hasAllFilesAccess':
+            return true;
+          case 'getOldDocsGridRoots':
+            return ['content://fixture/unverified'];
+          case 'getDocsGridInstallTime':
+            return 100000;
+        }
+        throw MissingPluginException(call.method);
+      });
+      final storage = android();
+      expect(await storage.discoverOldDocsGridStorage(), isNull);
+      await expectLater(storage.discoverFirstLaunchStorage(), throwsStateError);
+    });
+
+    test('First-launch discovery rejects missing install identity before creating any portable tree', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'hasAllFilesAccess') {
+          return true;
+        }
+        if (call.method == 'getOldDocsGridRoots') {
+          return ['file:///fixture/old'];
+        }
+        return 0;
+      });
+      final storage = android();
+      await expectLater(storage.discoverFirstLaunchStorage(), throwsStateError);
+      expect(await storage.discoverOldDocsGridStorage(), isNull);
+      expect(calls, isNot(contains('getPortableDataLocations')));
+    });
+
+    test('First portable initialization inspects old storage before invoking destination setup', () async {
+      SharedPreferences.setMockInitialValues({});
+      final dir = await Directory.systemTemp.createTemp('docsgrid_empty_root_');
+      addTearDown(() => dir.delete(recursive: true));
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        switch (call.method) {
+          case 'hasAllFilesAccess':
+            return true;
+          case 'getOldDocsGridRoots':
+            return [dir.uri.toString()];
+          case 'getDocsGridInstallTime':
+            return DateTime.utc(2026, 1, 1).millisecondsSinceEpoch;
+          case 'getPortableDataLocations':
+            return locations;
+        }
+        throw MissingPluginException(call.method);
+      });
+      final storage = android();
+      expect(await storage.portableDataLocations(), locations);
+      expect(calls, ['hasAllFilesAccess', 'hasAllFilesAccess',
+        'getOldDocsGridRoots', 'getDocsGridInstallTime', 'getPortableDataLocations']);
+      expect(await storage.portableDataLocations(), locations);
+      expect(calls.where((m) => m == 'getOldDocsGridRoots'), hasLength(1));
+      expect(await dir.list().toList(), isEmpty);
+    });
+
+    for (final response in <Object?>[null, {'complete': false}, {'complete': true, 'volumes': []}]) {
+      test('Android volume token query does not manufacture a baseline: $response', () async {
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'phonePdfVolumeSnapshot');
+          return response;
+        });
+        expect(await android().phonePdfVolumeSnapshot(), isEmpty);
+      });
+    }
+
+    test('Android MediaStore full and delta queries filter Trash and preserve exact affected locators', () async {
+      final calls = <MethodCall>[];
+      const volumes = {'external_primary': {'version': 'v1', 'generation': 99}};
+      const entries = [
+        {'uri': 'content://media/external/file/1', 'name': 'Keep.pdf', 'folderPath': 'Download'},
+        {'uri': 'content://media/external/file/2', 'name': 'Trash.pdf', 'folderPath': 'Download/.Trash'},
+      ];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        switch (call.method) {
+          case 'phonePdfVolumeSnapshot':
+            return {'complete': true, 'volumes': volumes};
+          case 'queryPhonePdfIndex':
+            return {'complete': true, 'entries': entries, 'volumes': volumes};
+          case 'queryPhonePdfChanges':
+            return {'complete': true, 'entries': entries, 'volumes': volumes,
+              'touchedUris': ['content://media/external/file/1', 3],
+              'touchedPaths': ['/storage/emulated/0/Download/Keep.pdf', null],
+              'mountedVolumes': ['external_primary', false]};
+        }
+        throw MissingPluginException(call.method);
+      });
+      final storage = android();
+      expect(await storage.phonePdfVolumeSnapshot(), volumes);
+      final index = await storage.queryPhonePdfIndex();
+      expect(index['entries'], [entries.first]);
+      expect(index['complete'], true);
+      final delta = await storage.queryPhonePdfChanges(
+        mediaUris: ['content://media/external/file/1'],
+        paths: ['/storage/emulated/0/Download/Keep.pdf'],
+      );
+      expect(delta['entries'], [entries.first]);
+      expect(delta['touchedMediaUris'], ['content://media/external/file/1']);
+      expect(delta['touchedLocalPaths'], ['/storage/emulated/0/Download/Keep.pdf']);
+      expect(delta['mountedVolumes'], ['external_primary']);
+      expect(calls.last.arguments, {
+        'mediaUris': ['content://media/external/file/1'],
+        'paths': ['/storage/emulated/0/Download/Keep.pdf'],
+      });
+    });
+
+    test('Android incomplete delta returns incomplete marker, never successful empty changes', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async => {'complete': false, 'entries': []});
+      expect(await android().queryPhonePdfChanges(mediaUris: ['content://media/file/1'], paths: []),
+          {'complete': false});
+    });
+
+    test('Android null MediaStore response fails full query and marks delta incomplete', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async => null);
+      final storage = android();
+      await expectLater(storage.queryPhonePdfIndex(), throwsStateError);
+      expect(await storage.queryPhonePdfChanges(mediaUris: [], paths: []), {'complete': false});
+    });
+
+    test('Android full storage restore maps approved content URIs only through native resolver', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        switch (call.method) {
+          case 'hasAllFilesAccess':
+            return true;
+          case 'getPortableDataLocations':
+            return locations;
+          case 'resolveZipRestoreFileLocations':
+            return {'documentsUri': 'file:///storage/Docs', 'libraryUri': 'file:///storage/Folders'};
+        }
+        throw MissingPluginException(call.method);
+      });
+      expect(await android().zipRestoreFileLocations(), {
+        'documentsUri': 'file:///storage/Docs', 'libraryUri': 'file:///storage/Folders',
+      });
+      expect(calls.last.arguments, {
+        'documentsUri': locations['documentsUri'], 'libraryUri': locations['libraryUri'],
+      });
+    });
+
+    test('Android ZIP restore refuses unverified local mapping even when permission is granted', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'hasAllFilesAccess':
+            return true;
+          case 'getPortableDataLocations':
+            return locations;
+          case 'resolveZipRestoreFileLocations':
+            return {'documentsUri': 'file:///storage/Docs'};
+        }
+        throw MissingPluginException(call.method);
+      });
+      await expectLater(android().zipRestoreFileLocations(), throwsStateError);
+    });
+
+    test('Android ZIP restore cannot resolve destinations without all-files permission', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'hasAllFilesAccess') {
+          return false;
+        }
+        if (call.method == 'getPortableDataLocations') {
+          return locations;
+        }
+        throw MissingPluginException(call.method);
+      });
+      await expectLater(android().zipRestoreFileLocations(), throwsStateError);
+      expect(calls, isNot(contains('resolveZipRestoreFileLocations')));
+    });
+
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+      test('Selected folder and read-only grants preserve opaque URI for $platform', () async {
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call.method);
+          if (call.method == 'getAccessibleScanRoots') {
+            return [{'uri': rootUri}, {'uri': rootUri, 'name': 'duplicate'}, {'uri': ''}];
+          }
+          if (call.method == 'checkStorageAccess') {
+            return {'status': 'revoked', 'message': 'Grant revoked'};
+          }
+          return {'uri': rootUri};
+        });
+        final storage = StorageLocationService.forTesting(platform);
+        expect(await storage.selectedFolder(), {'uri': rootUri, 'name': 'Selected folder'});
+        expect(await storage.chooseFolder(), {'uri': rootUri, 'name': 'Selected folder'});
+        expect(await storage.accessibleStorageRoots(), [{'uri': rootUri, 'name': 'Granted folder'}]);
+        expect(await storage.checkStorageAccess(), {'status': 'revoked', 'message': 'Grant revoked'});
+        expect(calls, ['getSelectedFolder', 'chooseFolder', 'getAccessibleScanRoots', 'checkStorageAccess']);
+      });
+
+      test('Cancelled storage, backup and recovery folder pickers retain existing preferences on $platform', () async {
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call.method);
+          return null;
+        });
+        final storage = StorageLocationService.forTesting(platform);
+        expect(await storage.selectedFolder(), isNull);
+        expect(await storage.chooseFolder(), isNull);
+        expect(await storage.chooseBackupExportFolder(), isNull);
+        expect(await storage.chooseBackupChainFolder(), isNull);
+        expect(await storage.choosePdfRecoveryFolder(), isNull);
+        expect(calls, ['getSelectedFolder', 'chooseFolder', 'chooseBackupExportFolder',
+          'chooseBackupChainFolder', 'choosePdfRecoveryFolder']);
+        expect(await storage.cachedPortableDataLocations(), isEmpty);
+      });
+
+      test('Selected export, backup chain and PDF recovery folders stay independent on $platform', () async {
+        messenger.setMockMethodCallHandler(channel, (call) async => {'uri': 'content://fixture/${call.method}'});
+        final storage = StorageLocationService.forTesting(platform);
+        expect(await storage.chooseBackupExportFolder(), {
+          'uri': 'content://fixture/chooseBackupExportFolder', 'name': 'Selected export folder',
+        });
+        expect(await storage.chooseBackupChainFolder(), {
+          'uri': 'content://fixture/chooseBackupChainFolder', 'name': 'Selected backup series',
+        });
+        expect(await storage.choosePdfRecoveryFolder(), {
+          'uri': 'content://fixture/choosePdfRecoveryFolder', 'name': 'Selected PDF folder',
+        });
+        expect(await storage.cachedPortableDataLocations(), isEmpty);
+      });
+    }
+
+    test('Android recovery selection retains explicitly validated source paths without rewriting active configuration', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'chooseRecoveryFolder');
+        return {'uri': rootUri, ...locations};
+      });
+      final storage = android();
+      final chosen = await storage.chooseRecoveryFolder();
+      expect(chosen?['uri'], rootUri);
+      expect(chosen?['databaseUri'], locations['databaseUri']);
+      expect(chosen?['libraryUri'], locations['libraryUri']);
+      expect(await storage.cachedPortableDataLocations(), isEmpty);
+    });
+
+    test('iOS Phone browsing and recovery protection choose independent destinations and support disconnect', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'clearIosRecoveryDestination') {
+          return true;
+        }
+        return {'uri': 'content://fixture/${call.method}'};
+      });
+      final storage = ios();
+      expect(await storage.choosePhoneFolder(), {'uri': 'content://fixture/choosePhoneFolder', 'name': 'Files'});
+      expect(await storage.chooseIosRecoveryDestination(), {
+        'uri': 'content://fixture/chooseIosRecoveryDestination', 'name': 'Files',
+      });
+      expect(await storage.iosRecoveryDestination(), {
+        'uri': 'content://fixture/getIosRecoveryDestination', 'name': 'Files',
+      });
+      await storage.clearIosRecoveryDestination();
+      expect(calls, ['choosePhoneFolder', 'chooseIosRecoveryDestination',
+        'getIosRecoveryDestination', 'clearIosRecoveryDestination']);
+    });
+
+    test('iOS rejected or cancelled Files selections do not become authorized locations', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async => {'uri': 42});
+      final storage = ios();
+      expect(await storage.choosePhoneFolder(), isNull);
+      expect(await storage.chooseIosRecoveryDestination(), isNull);
+      expect(await storage.iosRecoveryDestination(), isNull);
+    });
+
+    test('Android local directory verification and copy normalize exact filesystem locators', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'checkLocalGridDirectory') {
+          return true;
+        }
+        return 'content://fixture/new';
+      });
+      final storage = android();
+      await storage.verifyGridDirectory('file:///storage/Grid');
+      expect(await storage.copyPdf(sourceUri: 'content://fixture/pdf',
+          parentUri: '/storage/Grid', name: 'Policy.pdf'), 'content://fixture/new');
+      expect(calls.first.arguments, {'uri': 'file:///storage/Grid'});
+      expect(calls.last.arguments, {'sourceUri': 'content://fixture/pdf',
+        'parentUri': 'file:///storage/Grid', 'name': 'Policy.pdf'});
+    });
+
+    test('Android refused local directory verification never silently succeeds', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async => false);
+      await expectLater(android().verifyGridDirectory('file:///storage/Grid'), throwsStateError);
+    });
+
+    for (final value in <int?>[null, -1, 0, 12345]) {
+      test('Android source modification time must be positive: $value', () async {
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'phonePdfLastModifiedMillis');
+          expect(call.arguments, {'uri': 'content://fixture/original'});
+          return value;
+        });
+        expect(await android().phonePdfLastModifiedMillis('content://fixture/original'),
+          value != null && value > 0 ? value : null);
+      });
+    }
+
+    test('Android metadata-only or unsupported Grid addresses never launch chooser', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        throw MissingPluginException(call.method);
+      });
+      final storage = android();
+      await expectLater(storage.openPdf('missing://policy', gridPdf: true), throwsStateError);
+      await expectLater(storage.openPdf('backup-pdf://policy', gridPdf: true), throwsStateError);
+      expect(calls, isEmpty);
+    });
+
+    for (final accepted in [true, false]) {
+      test('Android Grid chooser stages verified copy and cleans failed launch only: $accepted', () async {
+        final dir = await Directory.systemTemp.createTemp('docsgrid_chooser_fixture_');
+        addTearDown(() => dir.delete(recursive: true));
+        messenger.setMockMethodCallHandler(paths, (call) async => dir.path);
+        addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+        final original = await File('${dir.path}/original.pdf').writeAsString('%PDF-1.4 original');
+        final cache = await Directory('${dir.path}/docsgrid_grid_pdf').create();
+        final expired = await File('${cache.path}/grid_old.pdf').writeAsString('expired');
+        await expired.setLastModified(DateTime.now().subtract(const Duration(hours: 73)));
+        final unrelated = await File('${cache.path}/unrelated.pdf').writeAsString('retain');
+        await unrelated.setLastModified(DateTime.now().subtract(const Duration(hours: 100)));
+        final calls = <MethodCall>[];
+        String? staged;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          final args = call.arguments as Map;
+          if (call.method == 'copyPdfToPath') {
+            expect(args['sourceUri'], original.uri.toString());
+            staged = args['destinationPath'] as String;
+            await original.copy(staged!);
+            return true;
+          }
+          if (call.method == 'openPdf') {
+            expect(args['gridPdf'], true);
+            expect(args['uri'], File(staged!).uri.toString());
+            expect(await File(staged!).readAsString(), '%PDF-1.4 original');
+            return accepted;
+          }
+          throw MissingPluginException(call.method);
+        });
+        final opening = android().openPdf(original.path, gridPdf: true);
+        if (accepted) {
+          await opening;
+        } else {
+          await expectLater(opening, throwsStateError);
+        }
+        expect(calls.map((c) => c.method), ['copyPdfToPath', 'openPdf']);
+        expect(await expired.exists(), isFalse);
+        expect(await unrelated.readAsString(), 'retain');
+        expect(await File(staged!).exists(), accepted);
+        expect(await original.readAsString(), '%PDF-1.4 original');
+      });
+    }
+
+    test('Android Grid chooser refuses failed staging and removes only partial cache copy', () async {
+      final dir = await Directory.systemTemp.createTemp('docsgrid_chooser_failure_');
+      addTearDown(() => dir.delete(recursive: true));
+      messenger.setMockMethodCallHandler(paths, (call) async => dir.path);
+      addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+      final source = await File('${dir.path}/source.pdf').writeAsString('%PDF-1.4 source');
+      final calls = <String>[];
+      String? staged;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        final args = call.arguments as Map;
+        staged = args['destinationPath'] as String;
+        await File(staged!).writeAsString('partial bytes');
+        return false;
+      });
+      await expectLater(android().openPdf(source.path, gridPdf: true), throwsStateError);
+      expect(calls, ['copyPdfToPath']);
+      expect(await File(staged!).exists(), isFalse);
+      expect(await source.readAsString(), '%PDF-1.4 source');
     });
   });
 
