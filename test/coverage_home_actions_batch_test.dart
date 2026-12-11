@@ -199,9 +199,13 @@ void main() {
     final emptyGrid = find.text('No recent Grid PDFs');
     for (var i = 0; i < 200; i++) {
       await tester.pump(const Duration(milliseconds: 20));
-      if (failure.evaluate().isNotEmpty) break;
+      if (failure.evaluate().isNotEmpty) {
+        break;
+      }
       if (prefs.getString(GridRecentHistory.clearedAtKey) != null &&
-          emptyGrid.evaluate().length == 1) break;
+          emptyGrid.evaluate().length == 1) {
+        break;
+      }
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     }
     final errorText = failure.evaluate().map((e) => (e.widget as Text).data).join('; ');
