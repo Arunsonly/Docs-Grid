@@ -2885,7 +2885,7 @@ void main() {
         expect(preview.existsSync(),isTrue);
         await press(tester,clear);
         await press(tester,find.descendant(of:find.byType(AlertDialog),matching:find.text('Clear Cache')));
-        for(var i=0;i<50 && preview.existsSync();i++) {
+        for(var i=0;i<50 && (preview.existsSync() || metadata.existsSync());i++) {
           await flush(tester);
         }
         expect(preview.existsSync(),isFalse);
