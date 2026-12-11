@@ -2810,4 +2810,150 @@ void main() {
     });
   });
 
+
+  group('Final real storage accounting and Smart Collection safety', () {
+    Future<void> flush(WidgetTester tester) async {
+      for (var i = 0; i < 8; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds:20)));
+        await tester.pump(const Duration(milliseconds:50));
+      }
+    }
+    Future<void> press(WidgetTester tester, Finder finder) async {
+      await waitFor(tester,finder);
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await flush(tester);
+    }
+    for (final invalidSize in [false,true]) {
+      testWidgets('Storage counts unique nested backup bytes, clears only regeneratable previews: invalid size=$invalidSize', (tester) async {
+        await insertPdf('storage-final','Stored policy');
+        final original=File('${root.path}/storage-final.pdf')..writeAsStringSync('%PDF-1.4 original');
+        final cache=Directory('${root.path}/docsgrid/Cache/Thumbnails')..createSync(recursive:true);
+        final preview=File('${cache.path}/final.png')..writeAsBytesSync(List.filled(2048,1));
+        final preserved=File('${cache.path}/keep.pdf')..writeAsStringSync('keep');
+        final folders=Directory('${root.path}/docsgrid_folder_previews_v1')..createSync(recursive:true);
+        final metadata=File('${folders.path}/final.json')..writeAsStringSync('{}');
+        const native=MethodChannel('docsgrid/storage');
+        final queries=<String>[];
+        messenger.setMockMethodCallHandler(native,(call) async {
+          if(call.method=='getFreeStorageBytes') return 1073741824;
+          if(call.method=='listDirectory') {
+            final uri=(call.arguments as Map)['uri'] as String;
+            queries.add(uri);
+            if(uri=='content://fixture/backups') {
+              return [
+                {'name':'nested','uri':'content://fixture/nested','isDirectory':true},
+                {'name':'one.zip','uri':'content://fixture/one','isDirectory':false,'size':1048576},
+              ];
+            }
+            return [
+              {'name':'one.zip','uri':'content://fixture/one','isDirectory':false,'size':1048576},
+              {'name':'two.zip','uri':'content://fixture/two','isDirectory':false,'size':invalidSize?-1:1048576},
+              {'name':'cycle','uri':'content://fixture/backups','isDirectory':true},
+            ];
+          }
+          throw MissingPluginException(call.method);
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(native,null));
+        addTearDown(() {
+          for(final file in [preview,preserved,metadata,original]) {
+            if(file.existsSync()) file.deleteSync();
+          }
+        });
+        tester.view.physicalSize=const Size(800,1600);
+        tester.view.devicePixelRatio=1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpWidget(MaterialApp(home:StorageInformationScreen(locationsForTesting:() async => {
+          'rootUri':'file:///storage/emulated/0/DocsGrid',
+          'backupsUri':'content://fixture/backups',
+          'databaseUri':'content://fixture/nested',
+          'recoveryUri':'content://fixture/backups',
+        })));
+        await waitFor(tester,find.text('DocsGrid storage usage'));
+        expect(queries.toSet(),{'content://fixture/backups','content://fixture/nested'});
+        expect(find.text('1.00 GB'),findsOneWidget);
+        if(invalidSize) {
+          expect(find.text('Total unavailable. Some storage details could not be read.'),findsOneWidget);
+        } else {
+          expect(find.text('2.0 MB'),findsOneWidget);
+          expect(find.byKey(const ValueKey('storage-usage-total')),findsOneWidget);
+        }
+        final clear=find.widgetWithText(FilledButton,'Clear Cache');
+        await press(tester,clear);
+        await press(tester,find.text('Cancel'));
+        expect(preview.existsSync(),isTrue);
+        await press(tester,clear);
+        await press(tester,find.descendant(of:find.byType(AlertDialog),matching:find.text('Clear Cache')));
+        for(var i=0;i<50 && preview.existsSync();i++) {
+          await flush(tester);
+        }
+        expect(preview.existsSync(),isFalse);
+        expect(metadata.existsSync(),isFalse);
+        expect(preserved.readAsStringSync(),'keep');
+        expect(original.readAsStringSync(),'%PDF-1.4 original');
+        expect((await db.query('documents')).single['id'],'storage-final');
+        await waitFor(tester,find.text('DocsGrid storage usage'));
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Collection editor creates a tag, requires confirmation for no filter, preserves source PDF', (tester) async {
+      await insertPdf('collection-final','Final policy');
+      final before=await db.query('documents');
+      await open(tester,const SmartCollectionsScreen());
+      await press(tester,find.text('New collection'));
+      await tester.enterText(find.byType(TextField).first,'Final all collection');
+      await press(tester,find.text('New tag'));
+      await tester.enterText(find.widgetWithText(TextField,'Tag name'),'Unique final tag');
+      await press(tester,find.text('Create tag'));
+      final tag=find.widgetWithText(FilterChip,'Unique final tag');
+      await waitFor(tester,tag);
+      expect(tester.widget<FilterChip>(tag).selected,isTrue);
+      await press(tester,tag);
+      expect(tester.widget<FilterChip>(tag).selected,isFalse);
+      await press(tester,find.text('Save collection'));
+      await waitFor(tester,find.text('No filter selected'));
+      await press(tester,find.text('Keep editing'));
+      expect(await db.query('smart_collections'),isEmpty);
+      await press(tester,find.text('Save collection'));
+      await press(tester,find.text('Save all PDFs'));
+      expect((await db.query('smart_collections')).single['name'],'Final all collection');
+      expect(await db.query('documents'),before);
+      expect(await db.query('tags',where:'name = ?',whereArgs:['Unique final tag']),hasLength(1));
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Manual collection results open the exact document and record history without modifying source bytes', (tester) async {
+      await insertPdf('collection-open','Open policy');
+      final pdf=File('${root.path}/collection-open.pdf')..writeAsStringSync('%PDF-1.4 opened');
+      final bytes=pdf.readAsBytesSync();
+      await db.update('documents',{'size_bytes':2097152,'is_favorite':1});
+      await db.insert('smart_collections',{'id':'open-final','name':'AAA Open collection','query_text':'',
+        'selection_mode':'manual_v2','included_ids_json':jsonEncode(['collection-open']),
+        'excluded_ids_json':'[]','created_at':stamp,'updated_at':stamp});
+      const native=MethodChannel('docsgrid/storage');
+      final opened=<String>[];
+      messenger.setMockMethodCallHandler(native,(call) async {
+        if(call.method=='openPdf') {
+          opened.add((call.arguments as Map)['uri'] as String);
+          return true;
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+      await open(tester,const SmartCollectionsScreen());
+      final tile=find.text('AAA Open collection');
+      await tester.scrollUntilVisible(tile,300);
+      await press(tester,tile);
+      await waitFor(tester,find.text('Open policy.pdf'));
+      expect(find.text('2.0 MB'),findsOneWidget);
+      await press(tester,find.text('Open policy.pdf'));
+      expect(opened,[pdf.uri.toString()]);
+      expect((await db.query('documents')).single['last_opened_at'],isNotNull);
+      expect(pdf.readAsBytesSync(),bytes);
+      await disposeScreen(tester);
+    });
+  });
+
 }
