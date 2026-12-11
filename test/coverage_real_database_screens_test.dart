@@ -2793,7 +2793,7 @@ void main() {
       }
       await menu('AAA manual collection', 'Edit');
       await tester.enterText(find.byType(TextField).at(0), 'AAA updated manual collection');
-      await press(tester, find.text('Save collection'));
+      await press(tester, find.text('Save changes'));
       final updated = (await db.query('smart_collections')).single;
       expect(updated['id'], 'manual-collection');
       expect(updated['name'], 'AAA updated manual collection');
