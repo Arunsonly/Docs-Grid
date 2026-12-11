@@ -30,7 +30,15 @@ void main() {
 
     expect(storage, contains("await copyPdfToPath("));
     expect(storage, contains("'gridPdf': true"));
-    expect(storage, contains("if (gridPdf && Platform.isAndroid)"));
+    // The production singleton still selects the actual OS. Only a separately
+    // constructed test instance can exercise a different platform.
+    expect(storage, contains('instance = StorageLocationService._();'));
+    expect(storage, contains('StorageLocationService._([this._testPlatform]);'));
+    expect(storage, contains('final TargetPlatform? _testPlatform;'));
+    expect(storage, contains(RegExp(
+      r'bool get _isAndroid => _testPlatform == null\s*\? Platform\.isAndroid\s*:\s*_testPlatform == TargetPlatform\.android;',
+    )));
+    expect(storage, contains('if (gridPdf && _isAndroid)'));
     // The retired OCR tools menu no longer exposes a PDF-opening action.
     // Retain the same chooser contract for every remaining Grid PDF entry point.
     for (final screen in [folders, documents, collections]) {
