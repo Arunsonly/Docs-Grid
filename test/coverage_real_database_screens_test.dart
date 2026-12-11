@@ -2005,6 +2005,52 @@ void main() {
       await disposeScreen(tester);
     });
 
+
+    for(final decision in ['cancel','save','date cancelled']) {
+      testWidgets('Home organization reminder validates actual linked document and preserves bytes: $decision', (tester) async {
+        await seed('home-reminder-final','Reminder policy');
+        final file=File('${root.path}/home-reminder-final.pdf');
+        final bytes=file.readAsBytesSync();
+        await chooseInsurance(tester);
+        await tap(tester,find.byTooltip('Actions for Reminder policy.pdf'));
+        await tap(tester,find.text('Add reminder'));
+        await waitFor(tester,find.text('Add to reminder'));
+        final dialog=find.byType(AlertDialog);
+        final fields=find.descendant(of:dialog,matching:find.byType(TextFormField));
+        expect(fields,findsNWidgets(2));
+        if(decision=='date cancelled') {
+          await tap(tester,find.text('Date & time'));
+          await waitFor(tester,find.byType(DatePickerDialog));
+          await tap(tester,find.descendant(of:find.byType(DatePickerDialog),matching:find.text('Cancel')));
+          await waitFor(tester,find.text('Add to reminder'));
+        }
+        if(decision=='save') {
+          await tester.enterText(fields.first,'   ');
+          await tap(tester,find.descendant(of:dialog,matching:find.text('Save')));
+          expect(find.text('Add to reminder'),findsOneWidget);
+          expect(await db.query('reminders'),isEmpty);
+          await tester.enterText(fields.first,'  Verify renewal  ');
+          await tester.enterText(fields.last,'  Collect premium  ');
+          await tap(tester,find.descendant(of:dialog,matching:find.text('Save')));
+          for(var i=0;i<80 && (await db.query('reminders')).isEmpty;i++) {
+            await tester.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:20)));
+            await tester.pump(const Duration(milliseconds:50));
+          }
+          final row=(await db.query('reminders')).single;
+          expect(row['document_id'],'home-reminder-final');
+          expect(row['title'],'Verify renewal');
+          expect(row['note'],'Collect premium');
+          expect(DateTime.parse(row['remind_at_utc'] as String).isAfter(DateTime.now()),isTrue);
+        } else {
+          await tap(tester,find.descendant(of:dialog,matching:find.text('Cancel')));
+          expect(await db.query('reminders'),isEmpty);
+        }
+        expect((await db.query('documents')).single['id'],'home-reminder-final');
+        expect(file.readAsBytesSync(),bytes);
+        await disposeScreen(tester);
+      });
+    }
+
     testWidgets('Home organization star uses saved record and does not copy original', (tester) async {
       await seed('home-org', 'Home policy');
       final bytes = File('${root.path}/home-org.pdf').readAsBytesSync();
@@ -2991,6 +3037,98 @@ void main() {
     });
   });
 
+
+
+  group('Root application theme and real reminder navigation', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown':true});
+    });
+    Future<void> tick(WidgetTester tester,{int cycles=10}) async {
+      for(var i=0;i<cycles;i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds:20)));
+        await tester.pump(const Duration(milliseconds:50));
+      }
+    }
+    Future<void> until(WidgetTester tester,Finder finder) async {
+      for(var i=0;i<100 && finder.evaluate().length!=1;i++) {
+        await tick(tester,cycles:1);
+      }
+      expect(finder,findsOneWidget);
+    }
+    Future<void> mountRoot(WidgetTester tester,Widget child) async {
+      tester.view.physicalSize=const Size(800,1100);
+      tester.view.devicePixelRatio=1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(child);
+      await tick(tester);
+    }
+    for(final dark in [false,true]) {
+      testWidgets('Root application restores saved theme, persists inverse, and reloads it after restart: $dark', (tester) async {
+        SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown':true,'dark_mode':dark});
+        final lock=AppLockController();
+        addTearDown(lock.dispose);
+        await mountRoot(tester,DocsGridApp(appLockController:lock));
+        final toggle=find.byTooltip(dark?'Switch to light theme':'Switch to dark theme');
+        await until(tester,toggle);
+        expect(tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,dark?ThemeMode.dark:ThemeMode.light);
+        await tester.tap(toggle);
+        await tick(tester);
+        final prefs=await SharedPreferences.getInstance();
+        expect(prefs.getBool('dark_mode'),!dark);
+        expect(tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,dark?ThemeMode.light:ThemeMode.dark);
+        await disposeScreen(tester);
+        await tester.pumpWidget(DocsGridApp(appLockController:lock));
+        await until(tester,find.byTooltip(dark?'Switch to dark theme':'Switch to light theme'));
+        expect(tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,dark?ThemeMode.light:ThemeMode.dark);
+        await disposeScreen(tester);
+      });
+    }
+
+    for(final count in [1,10]) {
+      testWidgets('Root reminder badge counts only due alerts and opens actual linked PDF: $count', (tester) async {
+        await insertPdf('bell-policy','Bell policy');
+        final original=File('${root.path}/bell-policy.pdf')..writeAsStringSync('%PDF-1.4 bell policy');
+        final now=DateTime.now();
+        Future<void> reminder(String id,{String? documentId,int days=-1,int enabled=1,String status='scheduled'}) async {
+          final when=now.add(Duration(days:days)).toUtc().toIso8601String();
+          await db.insert('reminders',{'id':id,'document_id':documentId,'title':id,
+            'remind_at_utc':when,'timezone_id':'UTC','enabled':enabled,'status':status,
+            'next_fire_at_utc':when,'created_at':stamp,'updated_at':stamp});
+        }
+        await reminder('Due policy',documentId:'bell-policy',days:-3);
+        for(var i=1;i<count;i++) {
+          await reminder('Due other $i');
+        }
+        await reminder('Future policy',days:10);
+        await reminder('Disabled policy',enabled:0);
+        await reminder('Completed policy',status:'completed');
+        const storage=MethodChannel('docsgrid/storage');
+        final calls=<MethodCall>[];
+        messenger.setMockMethodCallHandler(storage,(call) async {
+          calls.add(call);
+          if(call.method=='consumeSharedPdfs') return <Object?>[];
+          if(call.method=='openPdf') return true;
+          throw MissingPluginException(call.method);
+        });
+        addTearDown(()=>messenger.setMockMethodCallHandler(storage,null));
+        await mountRoot(tester,MaterialApp(home:DocsGridHome(darkMode:false,onDarkModeChanged:(_){})));
+        final bell=find.byKey(const ValueKey('docsgrid-home-reminder-bell'));
+        await until(tester,find.descendant(of:bell,matching:find.text(count>9?'9+':'1')));
+        await tester.tap(bell);
+        await until(tester,find.byKey(const ValueKey('reminder-inbox-Due policy')));
+        await tester.tap(find.byKey(const ValueKey('reminder-inbox-Due policy')));
+        for(var i=0;i<100 && !calls.any((c)=>c.method=='openPdf');i++) {
+          await tick(tester,cycles:1);
+        }
+        expect(calls.singleWhere((c)=>c.method=='openPdf').arguments,{'uri':original.uri.toString()});
+        expect((await db.query('documents')).single['last_opened_at'],isNotNull);
+        expect(original.readAsStringSync(),'%PDF-1.4 bell policy');
+        expect(await db.query('reminders'),hasLength(count+3));
+        await disposeScreen(tester);
+      });
+    }
+  });
 
   group('Root app and Home remaining user-visible paths', () {
     Future<void> tick(WidgetTester tester,{int cycles=8}) async {

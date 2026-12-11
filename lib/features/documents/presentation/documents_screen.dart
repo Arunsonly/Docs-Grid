@@ -2332,8 +2332,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _addReminder(DocumentRecord document) async {
-    final title = TextEditingController(text: 'Renewal - ${document.name}');
-    final note = TextEditingController();
+    var reminderTitle = 'Renewal - ${document.name}';
+    var reminderNote = '';
     var selected = DateTime.now().add(const Duration(days: 1));
     final saved = await showDialog<bool>(
       context: context,
@@ -2342,8 +2342,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           scrollable: true,
           title: const Text('Add to reminder'),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(controller: title, decoration: const InputDecoration(labelText: 'Reminder title')),
-            TextField(controller: note, maxLines: 2, decoration: const InputDecoration(labelText: 'Note (optional)')),
+            TextFormField(initialValue: reminderTitle,
+                onChanged: (value) => reminderTitle = value,
+                decoration: const InputDecoration(labelText: 'Reminder title')),
+            TextFormField(initialValue: reminderNote, maxLines: 2,
+                onChanged: (value) => reminderNote = value,
+                decoration: const InputDecoration(labelText: 'Note (optional)')),
             ListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Date & time'),
@@ -2352,29 +2356,24 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 final date = await showDatePicker(context: context, initialDate: selected, firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650)));
                 if (date == null || !context.mounted) return;
                 final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(selected));
-                if (time != null) refresh(() => selected = DateTime(date.year, date.month, date.day, time.hour, time.minute));
+                if (time != null && context.mounted) refresh(() => selected = DateTime(date.year, date.month, date.day, time.hour, time.minute));
               },
             ),
           ]),
           actions: [
             TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
             FilledButton(onPressed: () {
-              if (title.text.trim().isNotEmpty && selected.isAfter(DateTime.now())) Navigator.pop(dialogContext, true);
+              if (reminderTitle.trim().isNotEmpty && selected.isAfter(DateTime.now())) Navigator.pop(dialogContext, true);
             }, child: const Text('Save')),
           ],
         ),
       ),
     );
-    await WidgetsBinding.instance.endOfFrame;
-    final reminderTitle = title.text.trim();
-    final reminderNote = note.text.trim();
-    title.dispose();
-    note.dispose();
-    if (saved != true) return;
+    if (saved != true || !mounted) return;
     try {
       await ReminderRepository().create(
-        title: reminderTitle,
-        note: reminderNote,
+        title: reminderTitle.trim(),
+        note: reminderNote.trim(),
         remindAt: selected,
         documentId: document.id,
       );

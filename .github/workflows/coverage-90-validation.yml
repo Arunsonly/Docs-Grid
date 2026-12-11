@@ -6,7 +6,7 @@ permissions:
   contents: read
 concurrency:
   group: coverage90-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   analyzer:
     runs-on: ubuntu-latest
