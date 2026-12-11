@@ -1,4 +1,7 @@
 import 'dart:io';
+import 'package:docs_grid/core/security/app_lock.dart';
+import 'package:docs_grid/core/storage/storage_location_service.dart';
+import 'package:docs_grid/features/reminders/data/reminder_notifications.dart';
 import 'package:docs_grid/main.dart';
 import 'dart:convert';
 import 'support/audit_file_picker.dart';
@@ -12,6 +15,8 @@ import 'package:docs_grid/features/documents/data/quick_access_repository.dart';
 import 'package:docs_grid/features/documents/presentation/quick_access_card.dart';
 import 'package:docs_grid/features/documents/presentation/profile_document_picker.dart';
 import 'package:docs_grid/features/documents/presentation/documents_screen.dart';
+import 'package:docs_grid/features/documents/data/home_organization_repository.dart';
+import 'package:docs_grid/features/documents/presentation/organization_browser_screen.dart';
 import 'package:docs_grid/features/documents/data/phone_recent_history.dart';
 import 'package:docs_grid/features/documents/data/phone_star_repository.dart';
 import 'package:docs_grid/features/documents/presentation/home_customisation_screen.dart';
@@ -23,6 +28,29 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+
+class _AuditOrganizationRepository extends HomeOrganizationRepository {
+  bool failGroups = false;
+  bool failPage = false;
+  bool failNext = false;
+
+  @override
+  Future<List<OrganizationGroup>> groups(OrganizationSection section) async {
+    if (failGroups) throw StateError('Fixture category read failure');
+    return super.groups(section);
+  }
+
+  @override
+  Future<List<OrganizationPreview>> page(OrganizationSection section,
+      OrganizationGroup group, {OrganizationPreview? after, String search = '',
+      int limit = 60}) async {
+    if (failPage || (failNext && after != null)) {
+      throw StateError('Fixture PDF page read failure');
+    }
+    return super.page(section, group, after: after, search: search, limit: limit);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -1298,6 +1326,580 @@ void main() {
         await disposeScreen(tester);
       });
     }
+  });
+
+
+
+  group('Android first-launch recovery decision through real managed-root probe', () {
+    const native = MethodChannel('docsgrid/storage');
+    late Directory prior;
+    late StorageLocationService android;
+    late AppLockController lock;
+    late List<MethodCall> calls;
+    bool granted = false;
+    bool requestGrants = true;
+    bool invalidRoot = false;
+    bool chooseDenied = false;
+    Map<String, String>? chosen;
+
+    int count(String method) => calls.where((c) => c.method == method).length;
+
+    setUp(() async {
+      // Existing tests intentionally exercise custom categories and tags.
+      // Clear only this isolated fixture database, not any device storage.
+      await db.delete('categories', where: 'is_builtin = 0');
+      for (final row in await db.query('tags', columns: ['id'])) {
+        final id = row['id'] as String;
+        if (!DocumentDefaults.isDefaultTagId(id)) {
+          await db.delete('tags', where: 'id = ?', whereArgs: [id]);
+        }
+      }
+      SharedPreferences.setMockInitialValues({});
+      prior = await root.createTemp('prior_managed_');
+      android = StorageLocationService.forTesting(TargetPlatform.android);
+      lock = AppLockController();
+      calls = [];
+      granted = false;
+      requestGrants = true;
+      invalidRoot = false;
+      chooseDenied = false;
+      chosen = null;
+      addTearDown(lock.dispose);
+      addTearDown(() => prior.delete(recursive: true));
+      messenger.setMockMethodCallHandler(native, (call) async {
+        calls.add(call);
+        switch (call.method) {
+          case 'hasAllFilesAccess':
+            return granted;
+          case 'requestAllFilesAccess':
+            if (requestGrants) {
+              granted = true;
+            }
+            return requestGrants;
+          case 'getOldDocsGridRoots':
+            return invalidRoot ? ['content://unresolved/managed'] : [prior.uri.toString()];
+          case 'getDocsGridInstallTime':
+            return DateTime.utc(2026, 1, 1).millisecondsSinceEpoch;
+          case 'chooseRecoveryFolder':
+            if (chooseDenied) {
+              throw PlatformException(code: 'DENIED');
+            }
+            return chosen;
+          case 'consumeSharedPdfs':
+            return <Object?>[];
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+    });
+
+    File oldPdf() {
+      final dir = Directory('${prior.path}/Documents')..createSync();
+      final file = File('${dir.path}/Previous.pdf')..writeAsStringSync('%PDF-1.4 retained original');
+      file.setLastModifiedSync(DateTime.utc(2020));
+      return file;
+    }
+
+    Future<void> step(WidgetTester tester) async {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    Future<void> until(WidgetTester tester, bool Function() predicate) async {
+      for (var i = 0; i < 150; i++) {
+        if (predicate()) {
+          return;
+        }
+        await step(tester);
+      }
+      expect(predicate(), isTrue, reason: 'Startup flow did not settle: ${calls.map((c) => c.method).toList()}');
+    }
+
+    Future<void> mount(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(800, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(MaterialApp(home: DocsGridHome(
+        darkMode: false, onDarkModeChanged: (_) {}, tourLock: lock,
+        androidStartupStorage: android,
+      )));
+    }
+
+    Future<void> click(WidgetTester tester, String label) async {
+      await until(tester, () => find.text(label).evaluate().length == 1);
+      await tester.tap(find.text(label));
+      for (var i = 0; i < 8; i++) {
+        await step(tester);
+      }
+    }
+
+    Future<void> homeReady(WidgetTester tester) async {
+      await until(tester, () => count('consumeSharedPdfs') > 0 &&
+          find.byType(NavigationBar).evaluate().length == 1);
+      for (var i = 0; i < 10; i++) {
+        await step(tester);
+      }
+    }
+
+    testWidgets('First-launch denial never scans old storage or marks installation fresh', (tester) async {
+      final file = oldPdf();
+      final bytes = file.readAsBytesSync();
+      await mount(tester);
+      await click(tester, 'Not now');
+      await homeReady(tester);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('docsgrid_first_storage_permission_explained_v1'), isTrue);
+      expect(prefs.getBool('docsgrid_restore_prompt_shown'), isNot(true));
+      expect(count('getOldDocsGridRoots'), 0);
+      expect(count('requestAllFilesAccess'), 0);
+      expect(file.readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Permission grant happens before read-only empty-root discovery and then starts fresh', (tester) async {
+      await mount(tester);
+      await click(tester, 'Open settings');
+      await homeReady(tester);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('docsgrid_restore_prompt_shown'), isTrue);
+      final methods = calls.map((c) => c.method).toList();
+      expect(methods.indexOf('requestAllFilesAccess'), greaterThanOrEqualTo(0));
+      expect(methods.indexOf('getOldDocsGridRoots'), greaterThan(methods.indexOf('requestAllFilesAccess')));
+      expect(find.text('Welcome Back!'), findsNothing);
+      expect(prior.listSync(), isEmpty);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Previously retained SQLite data suppresses unsolicited recovery prompt', (tester) async {
+      final retained = File('${root.path}/retained-startup.pdf')
+          ..writeAsStringSync('%PDF-1.4 retained database bytes');
+      await insertPdf('retained-startup', 'Retained');
+      final before = await db.query('documents');
+      final bytes = retained.readAsBytesSync();
+      await mount(tester);
+      await homeReady(tester);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('docsgrid_restore_prompt_shown'), isTrue);
+      expect(count('getOldDocsGridRoots'), 0);
+      expect(find.text('Allow storage access'), findsNothing);
+      expect(await db.query('documents'), before);
+      expect(retained.readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    for (final fresh in [false, true]) {
+      testWidgets('Verified old source is offered; Later or Start fresh never deletes old bytes: $fresh', (tester) async {
+        final file = oldPdf();
+        final original = file.readAsBytesSync();
+        granted = true;
+        await mount(tester);
+        await until(tester, () => find.text('Welcome Back!').evaluate().length == 1);
+        expect(find.textContaining('previous PDF files'), findsOneWidget);
+        expect(find.textContaining('Starting fresh never deletes'), findsOneWidget);
+        expect(find.byType(NavigationBar), findsNothing);
+        await click(tester, fresh ? 'Start fresh' : 'Later');
+        await homeReady(tester);
+        final prefs = await SharedPreferences.getInstance();
+        if (fresh) {
+          expect(prefs.getBool('docsgrid_restore_prompt_shown'), isTrue);
+          expect(prefs.getString('docsgrid_restore_prompt_snoozed_until'), isNull);
+        } else {
+          expect(prefs.getBool('docsgrid_restore_prompt_shown'), isNot(true));
+          expect(DateTime.parse(prefs.getString('docsgrid_restore_prompt_snoozed_until')!)
+              .isAfter(DateTime.now()), isTrue);
+        }
+        expect(count('getOldDocsGridRoots'), 1);
+        expect(file.readAsBytesSync(), original);
+        expect(await db.query('documents'), isEmpty);
+        await disposeScreen(tester);
+      });
+    }
+
+    for (final denied in [false, true]) {
+      testWidgets('Choose another old storage source respects cancel or provider denial: $denied', (tester) async {
+        final file = oldPdf();
+        final bytes = file.readAsBytesSync();
+        granted = true;
+        chooseDenied = denied;
+        await mount(tester);
+        await click(tester, 'Choose Another Location');
+        await homeReady(tester);
+        expect(count('chooseRecoveryFolder'), 1);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool('docsgrid_restore_prompt_shown'), isNot(true));
+        expect(await db.query('documents'), isEmpty);
+        expect(file.readAsBytesSync(), bytes);
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Invalid old managed root is not mistaken for an empty new install', (tester) async {
+      granted = true;
+      invalidRoot = true;
+      await mount(tester);
+      await homeReady(tester);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('docsgrid_restore_prompt_shown'), isNot(true));
+      expect(count('getOldDocsGridRoots'), 1);
+      expect(find.text('Welcome Back!'), findsNothing);
+      expect(prior.listSync(), isEmpty);
+      expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Snoozed recovery does not reopen the prompt or probe storage on restart', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'docsgrid_restore_prompt_snoozed_until': DateTime.now().add(const Duration(days: 1)).toIso8601String(),
+      });
+      final file = oldPdf();
+      final bytes = file.readAsBytesSync();
+      await mount(tester);
+      await homeReady(tester);
+      expect(count('getOldDocsGridRoots'), 0);
+      expect(find.text('Welcome Back!'), findsNothing);
+      expect(file.readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+  });
+
+  group('Incoming shared PDF and reminder startup paths', () {
+    const storage = MethodChannel('docsgrid/storage');
+    Future<void> io(WidgetTester tester) async {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    Future<void> waitUntil(WidgetTester tester, bool Function() ready) async {
+      for (var i = 0; i < 150; i++) {
+        if (ready()) {
+          return;
+        }
+        await io(tester);
+      }
+      expect(ready(), isTrue);
+    }
+
+    for (final duplicate in [false, true]) {
+      testWidgets('Main confirms shared PDF and acknowledges committed result without duplicate bytes: $duplicate', (tester) async {
+        SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
+        final stage = File('${root.path}/f2a0c2a4-4d66-48cd-9b97-292c55511111_shared.pdf')
+            ..writeAsStringSync('%PDF-1.4 shared document fixture');
+        final bytes = stage.readAsBytesSync();
+        if (duplicate) {
+          await tester.runAsync(() => DocumentRepository().importScannedPdf(stage, displayName: 'Existing shared PDF'));
+        }
+        final calls = <MethodCall>[];
+        var delivered = false;
+        messenger.setMockMethodCallHandler(storage, (call) async {
+          calls.add(call);
+          if (call.method == 'consumeSharedPdfs') {
+            if (delivered) {
+              return <Object?>[];
+            }
+            delivered = true;
+            return [{'path': stage.path, 'name': 'Incoming policy.pdf'}];
+          }
+          if (call.method == 'finishSharedPdf') {
+            return true;
+          }
+          throw MissingPluginException(call.method);
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+        await open(tester, DocsGridHome(darkMode: false, onDarkModeChanged: (_) {}));
+        await waitFor(tester, find.text('Save to DocsGrid'));
+        final field = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextFormField));
+        await tester.enterText(field, 'Approved shared PDF');
+        await tap(tester, find.text('Save PDF'));
+        await waitUntil(tester, () => calls.any((c) => c.method == 'finishSharedPdf'));
+        expect(calls.singleWhere((c) => c.method == 'finishSharedPdf').arguments,
+            {'path': stage.path, 'outcome': 'committed'});
+        final row = (await db.query('documents')).single;
+        expect(row['name'], duplicate ? 'Existing shared PDF' : 'Approved shared PDF');
+        expect(File(row['storage_uri'] as String).readAsBytesSync(), bytes);
+        expect(stage.readAsBytesSync(), bytes);
+        if (duplicate) {
+          await waitFor(tester, find.text('Already in DocsGrid'));
+          await tap(tester, find.text('OK'));
+        }
+        await disposeScreen(tester);
+      });
+    }
+
+    testWidgets('Queued reminder to missing document shows error without creating new document', (tester) async {
+      SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
+      ReminderNotifications.queueDocumentTap('absent-reminder-pdf');
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        if (call.method == 'consumeSharedPdfs') {
+          return <Object?>[];
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+      await open(tester, DocsGridHome(darkMode: false, onDarkModeChanged: (_) {}));
+      await waitFor(tester, find.text('This reminder’s PDF is no longer in the library.'));
+      expect(await db.query('documents'), isEmpty);
+      expect(ReminderNotifications.takePendingDocumentId(), isNull);
+      await disposeScreen(tester);
+    });
+
+    for (final accepted in [false, true]) {
+      testWidgets('Queued reminder opens existing PDF and records activity using actual native result: $accepted', (tester) async {
+        SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
+        await insertPdf('reminder-open', 'Reminder source');
+        final file = File('${root.path}/reminder-open.pdf')
+            ..writeAsStringSync('%PDF-1.4 reminder original');
+        final bytes = file.readAsBytesSync();
+        ReminderNotifications.queueDocumentTap('reminder-open');
+        final calls = <MethodCall>[];
+        messenger.setMockMethodCallHandler(storage, (call) async {
+          calls.add(call);
+          if (call.method == 'consumeSharedPdfs') {
+            return <Object?>[];
+          }
+          if (call.method == 'openPdf') {
+            return accepted;
+          }
+          throw MissingPluginException(call.method);
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+        await open(tester, DocsGridHome(darkMode: false, onDarkModeChanged: (_) {}));
+        await waitUntil(tester, () => calls.any((c) => c.method == 'openPdf'));
+        expect(calls.singleWhere((c) => c.method == 'openPdf').arguments, {'uri': file.uri.toString()});
+        if (!accepted) {
+          await waitFor(tester, find.textContaining('Could not open reminder PDF:'));
+        }
+        final row = (await db.query('documents')).single;
+        expect(row['id'], 'reminder-open');
+        expect(file.readAsBytesSync(), bytes);
+        await disposeScreen(tester);
+      });
+    }
+  });
+
+
+
+  group('Organization browser real library, pagination and action failures', () {
+    late _AuditOrganizationRepository repository;
+    late List<String> opened;
+    late List<(String, String)> actions;
+    late List<(List<String>, String)> bulkActions;
+    late List<OrganizationSection> managed;
+    bool rejectAction = false;
+    bool rejectBulk = false;
+
+    setUp(() {
+      repository = _AuditOrganizationRepository();
+      opened = [];
+      actions = [];
+      bulkActions = [];
+      managed = [];
+      rejectAction = false;
+      rejectBulk = false;
+    });
+
+    Future<void> addPolicy(String id, String name, {bool deleted = false}) async {
+      await insertPdf(id, name, deleted: deleted);
+      await db.update('documents', {'category_id': 'insurance'},
+          where: 'id = ?', whereArgs: [id]);
+      File('${root.path}/$id.pdf').writeAsStringSync('%PDF-1.4 $id');
+    }
+
+    Widget screen({OrganizationSection section = OrganizationSection.categories}) =>
+        OrganizationBrowserScreen(section: section, repository: repository,
+          onManage: (section) async { managed.add(section); },
+          onOpen: (id) async { opened.add(id); },
+          onAction: (id, action) async {
+            actions.add((id, action));
+            if (rejectAction) throw StateError('Fixture action rejected');
+            if (action == 'favorite') {
+              await db.update('documents', {'is_favorite': 1},
+                  where: 'id = ?', whereArgs: [id]);
+            }
+            if (action == 'category') {
+              await db.update('documents', {'category_id': 'finance'},
+                  where: 'id = ?', whereArgs: [id]);
+            }
+          },
+          onBulkAction: (ids, action) async {
+            bulkActions.add((ids, action));
+            if (rejectBulk) throw StateError('Fixture bulk action rejected');
+          },
+        );
+
+    final groupTile = find.byKey(const ValueKey('organization-folder-insurance'));
+
+    Future<void> showInsurance(WidgetTester tester) async {
+      await open(tester, screen());
+      await waitFor(tester, groupTile);
+      await tap(tester, groupTile);
+    }
+
+    Future<void> settleData(WidgetTester tester) async {
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    testWidgets('Category browser searches, changes layout and manages without changing saved records', (tester) async {
+      await addPolicy('org-search', 'Policy search');
+      final before = await db.query('documents');
+      await open(tester, screen());
+      await waitFor(tester, groupTile);
+      await tester.enterText(find.byType(TextField), 'unmatched audit');
+      await tester.pumpAndSettle();
+      expect(find.text('No matching folders'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Insurance');
+      await tester.pumpAndSettle();
+      expect(groupTile, findsOneWidget);
+      await tap(tester, find.byTooltip('List view'));
+      expect(find.byType(ListView), findsOneWidget);
+      await tap(tester, find.byTooltip('Manage collections'));
+      await waitFor(tester, groupTile);
+      expect(managed, [OrganizationSection.categories]);
+      expect(await db.query('documents'), before);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Pin confirmation stores exact category once and cancellation stores nothing', (tester) async {
+      await addPolicy('org-pin', 'Pin policy');
+      final before = await db.query('documents');
+      await open(tester, screen());
+      await waitFor(tester, groupTile);
+      await tester.ensureVisible(groupTile);
+      await tester.longPress(groupTile);
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('Cancel'));
+      expect(await QuickAccessRepository().list(), isEmpty);
+      for (var i = 0; i < 2; i++) {
+        await tester.ensureVisible(groupTile);
+        await tester.longPress(groupTile);
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('Pin'));
+        await settleData(tester);
+        final pins = await QuickAccessRepository().list();
+        expect(pins.map((pin) => pin.key), ['category:insurance']);
+      }
+      expect(await db.query('documents'), before);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Organization opens only eligible active documents and reloads after changing category', (tester) async {
+      await addPolicy('org-one', 'Audit first');
+      await addPolicy('org-two', 'Audit second');
+      await addPolicy('org-trash', 'Audit removed', deleted: true);
+      final bytes = File('${root.path}/org-one.pdf').readAsBytesSync();
+      await showInsurance(tester);
+      await waitFor(tester, find.text('Audit first.pdf'));
+      expect(find.text('Audit removed.pdf'), findsNothing);
+      await tap(tester, find.text('Audit first.pdf'));
+      expect(opened, ['org-one']);
+      await tap(tester, find.byTooltip('Grid view'));
+      expect(find.byType(GridView), findsOneWidget);
+      await tap(tester, find.byTooltip('Actions for Audit first.pdf'));
+      await tap(tester, find.text('Toggle Star'));
+      await settleData(tester);
+      expect((await db.query('documents', where: 'id = ?', whereArgs: ['org-one'])).single['is_favorite'], 1);
+      await waitFor(tester, find.byTooltip('Actions for Audit first.pdf'));
+      await tap(tester, find.byTooltip('Actions for Audit first.pdf'));
+      await tap(tester, find.text('Set category'));
+      await settleData(tester);
+      expect(find.text('Audit first.pdf'), findsNothing);
+      expect(find.text('Audit second.pdf'), findsOneWidget);
+      expect(actions, [('org-one', 'favorite'), ('org-one', 'category')]);
+      expect((await db.query('documents', where: 'id = ?', whereArgs: ['org-one'])).single['category_id'], 'finance');
+      expect(File('${root.path}/org-one.pdf').readAsBytesSync(), bytes);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Results search clears selection and bulk action receives exact selected IDs', (tester) async {
+      await addPolicy('org-a', 'Selection alpha');
+      await addPolicy('org-b', 'Selection beta');
+      final before = await db.query('documents');
+      await showInsurance(tester);
+      await waitFor(tester, find.text('Selection alpha.pdf'));
+      await tester.longPress(find.text('Selection alpha.pdf'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 selected'), findsOneWidget);
+      await tap(tester, find.byTooltip('Select loaded PDFs'));
+      expect(find.text('2 selected'), findsOneWidget);
+      await tap(tester, find.byType(PopupMenuButton<String>));
+      await tap(tester, find.text('Share selected'));
+      await settleData(tester);
+      expect(bulkActions.single.$1, unorderedEquals(['org-a', 'org-b']));
+      expect(bulkActions.single.$2, 'share');
+      await waitFor(tester, find.text('Selection alpha.pdf'));
+      await tester.longPress(find.text('Selection alpha.pdf'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'beta');
+      await tester.pump(const Duration(milliseconds: 300));
+      await settleData(tester);
+      expect(find.text('Selection alpha.pdf'), findsNothing);
+      expect(find.text('Selection beta.pdf'), findsOneWidget);
+      expect(find.byTooltip('Clear selection'), findsNothing);
+      expect(await db.query('documents'), before);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Failed single and selected actions preserve records and expose an error', (tester) async {
+      await addPolicy('org-fail', 'Failure policy');
+      final before = await db.query('documents');
+      rejectAction = true;
+      rejectBulk = true;
+      await showInsurance(tester);
+      await waitFor(tester, find.byTooltip('Actions for Failure policy.pdf'));
+      await tap(tester, find.byTooltip('Actions for Failure policy.pdf'));
+      await tap(tester, find.text('Rename'));
+      await waitFor(tester, find.text('Could not complete PDF action.'));
+      await tester.longPress(find.text('Failure policy.pdf'));
+      await tester.pumpAndSettle();
+      await tap(tester, find.byType(PopupMenuButton<String>));
+      await tap(tester, find.text('Move selected'));
+      // The first SnackBar may still be visible. Advance its normal display
+      // interval before observing the second failure.
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await waitFor(tester, find.text('Could not complete selected PDF action.'));
+      expect(bulkActions.single.$1, ['org-fail']);
+      expect(await db.query('documents'), before);
+      await tap(tester, find.byTooltip('Clear selection'));
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Organization group and PDF read errors are independently retryable', (tester) async {
+      await addPolicy('org-retry', 'Retained policy');
+      final before = await db.query('documents');
+      repository.failGroups = true;
+      await open(tester, screen());
+      await waitFor(tester, find.text('Could not load folders. Retry'));
+      repository.failGroups = false;
+      await tap(tester, find.text('Could not load folders. Retry'));
+      await waitFor(tester, groupTile);
+      repository.failPage = true;
+      await tap(tester, groupTile);
+      await waitFor(tester, find.text('Could not load PDFs. Retry'));
+      repository.failPage = false;
+      await tap(tester, find.text('Could not load PDFs. Retry'));
+      await waitFor(tester, find.text('Retained policy.pdf'));
+      expect(await db.query('documents'), before);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('Results search without matches shows empty state and returns after clearing', (tester) async {
+      await addPolicy('org-empty', 'Find this PDF');
+      await showInsurance(tester);
+      await waitFor(tester, find.text('Find this PDF.pdf'));
+      await tester.enterText(find.byType(TextField), 'no such PDF');
+      await tester.pump(const Duration(milliseconds: 300));
+      await waitFor(tester, find.text('No matching Grid PDFs'));
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pump(const Duration(milliseconds: 300));
+      await waitFor(tester, find.text('Find this PDF.pdf'));
+      expect(await db.query('documents'), hasLength(1));
+      await disposeScreen(tester);
+    });
   });
 
 }

@@ -124,7 +124,12 @@ class _DocsGridAppState extends State<DocsGridApp> {
 
 class DocsGridHome extends StatefulWidget {
   const DocsGridHome({super.key, required this.darkMode, required this.onDarkModeChanged,
-    this.automaticTour = false, this.tourLock});
+    this.automaticTour = false, this.tourLock,
+    @visibleForTesting this.androidStartupStorage,
+  });
+  // Host tests exercise the real Android first-launch flow with an isolated
+  // native-channel service. Normal app startup never sets this dependency.
+  final StorageLocationService? androidStartupStorage;
   final bool automaticTour;
   final AppLockController? tourLock;
 
@@ -174,7 +179,8 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   final _gridExternalSync = GridExternalSync();
   bool _tourRunning = false;
   bool _firstTourPending = false;
-  bool _startupContentReady = !Platform.isAndroid;
+  bool get _androidStartup => Platform.isAndroid || widget.androidStartupStorage != null;
+  late bool _startupContentReady = !_androidStartup;
   bool _firstLaunchFlowRunning = true;
   bool _androidDiscoveryPending = false;
   Completer<void>? _storageSettingsReturn;
@@ -204,7 +210,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       // Hold the first Android Home/Phone/Grid mount and foreground writes
       // until permission and read-only discovery have been addressed.
-      if (Platform.isAndroid) {
+      if (_androidStartup) {
         if (widget.automaticTour) await _prepareFirstTour();
         try {
           // Let the App Lock overlay finish reading its preferences before
@@ -236,10 +242,10 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       if (pendingDocumentId != null) await _openReminderDocument(pendingDocumentId);
       // Keep incoming share and first-run recovery sequential: both may show
       // dialogs, so running them concurrently would lose or stack user prompts.
-      if (!Platform.isAndroid && widget.automaticTour) await _prepareFirstTour();
+      if (!_androidStartup && widget.automaticTour) await _prepareFirstTour();
       try {
         await _consumeSharedPdfs();
-        if (!Platform.isAndroid) await _offerRestoreOnFirstLaunch();
+        if (!_androidStartup) await _offerRestoreOnFirstLaunch();
       } finally {
         _firstLaunchFlowRunning = false;
       }
@@ -254,7 +260,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     if (state == AppLifecycleState.resumed) {
       final waiting = _storageSettingsReturn;
       if (waiting != null && !waiting.isCompleted) waiting.complete();
-      if (Platform.isAndroid && _firstLaunchFlowRunning) return;
+      if (_androidStartup && _firstLaunchFlowRunning) return;
       if (_androidDiscoveryPending) {
         unawaited(_resumeAndroidDiscovery());
       }
@@ -528,7 +534,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
       return;
     }
     if (!mounted) return;
-    if (Platform.isAndroid) {
+    if (_androidStartup) {
       _androidDiscoveryPending = true;
       // A kept app-private SQLite database is already the live library.
       // Never offer an automatic restore over meaningful retained user data.
@@ -553,7 +559,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
         return;
       }
       if (!mounted) return;
-      final storage = StorageLocationService.instance;
+      final storage = widget.androidStartupStorage ?? StorageLocationService.instance;
       Map<String, String>? oldSource;
       try {
         StartupTimeline.mark('first_launch_storage_access_check_start');
