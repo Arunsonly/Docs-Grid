@@ -938,16 +938,19 @@ void main() {
             {'name': 'Report-B.pdf', 'uri': 'content://b',
              'path': 'Internal/Two', 'folderPath': 'Internal/Two',
              'isDirectory': false, 'sizeBytes': 200},
+            {'name': 'Hidden.pdf', 'uri': 'content://hidden',
+             'path': 'Internal/Report', 'folderPath': 'Internal/Report',
+             'isDirectory': false, 'sizeBytes': 300},
           ],
           onOpenPdf: (_, _) async { opened++; },
           onMoveSelectedWithinPhone: (chosen) async {
             movedCalls++;
-            expect(chosen.length, 2);
+            expect(chosen.map((row) => row['uri']), unorderedEquals(['content://a', 'content://b']));
             return false; // No sources changed; selection must remain.
           },
           onTrashSelectedPdfs: (chosen) async {
             trashCalls++;
-            expect(chosen.length, 2);
+            expect(chosen.map((row) => row['uri']), unorderedEquals(['content://a', 'content://b']));
             return false;
           },
         ),
@@ -955,6 +958,8 @@ void main() {
     ));
     await tester.enterText(find.byType(TextField), 'Report');
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('phone-folder-Report')), findsOneWidget);
+    expect(find.text('Hidden.pdf'), findsNothing);
     await tester.longPress(find.text('Report-A.pdf'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('phone-pdf-floating-selection-bar')), findsOneWidget);
