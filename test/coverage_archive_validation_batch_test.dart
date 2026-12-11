@@ -1536,4 +1536,462 @@ void main() {
     });
   });
 
+
+
+  group('Recovery orchestration with granted sources and production SQLite', () {
+    const managed = 'content://audit/managed';
+    const unfiled = 'content://audit/unfiled';
+    const extra = 'content://audit/extra';
+    const pdf = 'content://audit/pdf';
+    final bytes = '%PDF-1.4\nverified recovery bytes\n%%EOF'.codeUnits;
+    final digest = sha256.convert(bytes).toString();
+    final entries = <String, List<Map<String, Object?>>>{};
+    final originals = <String, File>{};
+    final requests = <String>[];
+    final failures = <String>[];
+
+    Map<String, Object?> fileEntry(String uri, String name) =>
+        {'uri': uri, 'name': name, 'isDirectory': false, 'size': bytes.length};
+
+    Future<void> setupProvider() async {
+      entries.clear();
+      originals.clear();
+      requests.clear();
+      failures.clear();
+      entries[managed] = [];
+      entries[unfiled] = [];
+      entries[extra] = [];
+      originals[pdf] = await File('${root.path}/original_recovery.pdf').writeAsBytes(bytes);
+      messenger.setMockMethodCallHandler(native, (call) async {
+        requests.add(call.method);
+        final args = call.arguments as Map;
+        if (call.method == 'listDirectory') {
+          final value = entries[args['uri']];
+          if (value == null) {
+            throw PlatformException(code: 'DENIED');
+          }
+          return value;
+        }
+        if (call.method == 'sha256Pdf') {
+          final file = originals[args['uri']];
+          if (file == null) {
+            throw PlatformException(code: 'NOT_FOUND');
+          }
+          return sha256.convert(await file.readAsBytes()).toString();
+        }
+        if (call.method == 'copyPdfToPath') {
+          final file = originals[args['sourceUri']];
+          if (file == null) {
+            throw PlatformException(code: 'DENIED');
+          }
+          await file.copy(args['destinationPath'] as String);
+          return true;
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+    }
+
+    DocumentToolsService recovery({Map<String, String> locations = const {
+      'libraryUri': managed, 'documentsUri': unfiled,
+    }}) => DocumentToolsService(database: database,
+        recoveryLocations: () async => locations);
+
+    Future<void> missing(String id, {String? folderId}) async {
+      await db.insert('documents', {
+        'id': id, 'name': id, 'sha256': digest, 'storage_uri': 'missing://$id',
+        'folder_id': folderId, 'size_bytes': 0, 'is_favorite': 1,
+        'created_at': stamp, 'updated_at': stamp,
+      });
+    }
+
+    test('Recovery imports verified provider PDF and is idempotent without mutating source', () async {
+      await setupProvider();
+      entries[unfiled] = [fileEntry(pdf, 'Policy.pdf')];
+      final progress = <(int, int)>[];
+      final svc = recovery();
+      expect(await svc.recoverLoosePortablePdfs(onProgress: (a, b) => progress.add((a, b))),
+          {'added': 1, 'relinked': 0, 'duplicates': 0, 'failed': 0, 'folders': 0});
+      final row = (await db.query('documents')).single;
+      expect(row['sha256'], digest);
+      expect(row['storage_uri'], pdf);
+      expect(row['size_bytes'], bytes.length);
+      expect(row['name'], 'Policy');
+      expect(row['source'], 'reinstall_recovery');
+      expect(progress, [(0, 1), (1, 1)]);
+      expect(await svc.recoverLoosePortablePdfs(),
+          {'added': 0, 'relinked': 0, 'duplicates': 1, 'failed': 0, 'folders': 0});
+      expect(await db.query('documents'), [row]);
+      expect(await originals[pdf]!.readAsBytes(), bytes);
+      expect(requests.where((x) => x == 'copyPdfToPath'), hasLength(1));
+      expect(requests, isNot(contains('deletePdf')));
+    });
+
+    test('Shared recovery recreates nested and empty folders in the same database', () async {
+      await setupProvider();
+      entries[managed] = [directory('Policies', '$managed/policies'),
+        directory('Empty', '$managed/empty')];
+      entries['$managed/policies'] = [directory('Renewals', '$managed/renewals')];
+      entries['$managed/renewals'] = [fileEntry(pdf, 'Renewal.PDF')];
+      entries['$managed/empty'] = [];
+      final svc = recovery();
+      final result = await svc.recoverLoosePortablePdfs();
+      expect(result['added'], 1);
+      expect(result['folders'], 3);
+      expect(result['failed'], 0);
+      final folders = await db.query('folders');
+      final parent = folders.singleWhere((r) => r['name'] == 'Policies');
+      final child = folders.singleWhere((r) => r['name'] == 'Renewals');
+      expect(child['parent_id'], parent['id']);
+      expect((await db.query('documents')).single['folder_id'], child['id']);
+      expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+      expect((await svc.recoverLoosePortablePdfs())['folders'], 0);
+      expect(await db.query('folders'), hasLength(3));
+      expect(await originals[pdf]!.readAsBytes(), bytes);
+    });
+
+    test('Recovery unfiled source flattens nested folders but preserves verified bytes', () async {
+      await setupProvider();
+      entries[unfiled] = [directory('Old', '$unfiled/old')];
+      entries['$unfiled/old'] = [fileEntry(pdf, 'Policy.pdf')];
+      final result = await recovery().recoverLoosePortablePdfs();
+      expect(result['added'], 1);
+      expect(result['folders'], 0);
+      expect((await db.query('documents')).single['folder_id'], isNull);
+      expect(await db.query('folders'), isEmpty);
+      expect(await originals[pdf]!.readAsBytes(), bytes);
+    });
+
+    test('Recovery directly relinks matching missing record without copying or changing identity', () async {
+      await setupProvider();
+      await missing('existing-policy');
+      entries[unfiled] = [fileEntry(pdf, 'Policy.pdf')];
+      final result = await recovery().recoverLoosePortablePdfs();
+      expect(result, {'added': 1, 'relinked': 1, 'duplicates': 0, 'failed': 0, 'folders': 0});
+      final row = (await db.query('documents')).single;
+      expect(row['id'], 'existing-policy');
+      expect(row['storage_uri'], pdf);
+      expect(row['is_favorite'], 1);
+      expect(row['size_bytes'], bytes.length);
+      expect(requests, isNot(contains('copyPdfToPath')));
+      expect(await originals[pdf]!.readAsBytes(), bytes);
+    });
+
+    test('Recovery ambiguous missing records retain identities and report local failure', () async {
+      await setupProvider();
+      await missing('first');
+      await missing('second');
+      final before = await db.query('documents');
+      entries[unfiled] = [fileEntry(pdf, 'Policy.pdf')];
+      final result = await recovery().recoverLoosePortablePdfs(
+          onFailure: (stage, error) => failures.add(stage));
+      expect(result['failed'], 1);
+      expect(result['added'], 0);
+      expect(failures, ['Matching existing Grid records']);
+      expect(await db.query('documents'), before);
+      expect(requests, isNot(contains('copyPdfToPath')));
+      expect(await originals[pdf]!.readAsBytes(), bytes);
+    });
+
+    test('Recovery prefers unique matching folder over a same-hash missing record elsewhere', () async {
+      await setupProvider();
+      await db.insert('folders', {'id': 'target-folder', 'name': 'Policies',
+        'created_at': stamp, 'updated_at': stamp});
+      await missing('correct', folderId: 'target-folder');
+      await missing('other');
+      entries[managed] = [directory('Policies', '$managed/policies')];
+      entries['$managed/policies'] = [fileEntry(pdf, 'Policy.pdf')];
+      final result = await recovery().recoverLoosePortablePdfs();
+      expect(result['relinked'], 1);
+      expect(result['folders'], 0);
+      final rows = await db.query('documents');
+      expect(rows.singleWhere((r) => r['id'] == 'correct')['storage_uri'], pdf);
+      expect(rows.singleWhere((r) => r['id'] == 'other')['storage_uri'], 'missing://other');
+      expect(await originals[pdf]!.readAsBytes(), bytes);
+    });
+
+    test('Recovery one denied source does not hide other readable sources', () async {
+      await setupProvider();
+      entries.remove(managed);
+      entries[unfiled] = [fileEntry(pdf, 'Policy.pdf')];
+      final result = await recovery().recoverLoosePortablePdfs(
+          onFailure: (stage, _) => failures.add(stage));
+      expect(result['added'], 1);
+      expect(result['failed'], 1);
+      expect(failures, ['Scanning PDF folder']);
+      expect(await db.query('documents'), hasLength(1));
+      expect(await originals[pdf]!.readAsBytes(), bytes);
+    });
+
+    test('Recovery checksum failure retains original database and reports reading stage', () async {
+      await setupProvider();
+      entries[unfiled] = [fileEntry('content://audit/unreadable', 'Unreadable.pdf')];
+      final result = await recovery().recoverLoosePortablePdfs(
+          onFailure: (stage, _) => failures.add(stage));
+      expect(result['added'], 0);
+      expect(result['failed'], 1);
+      expect(failures, ['Reading source PDF checksum']);
+      expect(await db.query('documents'), isEmpty);
+      expect(requests, isNot(contains('deletePdf')));
+    });
+
+    test('Recovery rejects malformed PDF even if provider supplies its checksum', () async {
+      await setupProvider();
+      await originals[pdf]!.writeAsString('invalid PDF contents');
+      entries[unfiled] = [fileEntry(pdf, 'Policy.pdf')];
+      final result = await recovery().recoverLoosePortablePdfs(
+          onFailure: (stage, _) => failures.add(stage));
+      expect(result['added'], 0);
+      expect(result['failed'], 1);
+      expect(failures, ['Importing verified PDF into Grid']);
+      expect(await db.query('documents'), isEmpty);
+      expect(await originals[pdf]!.readAsString(), 'invalid PDF contents');
+      expect(root.listSync().whereType<File>().where((f) => f.path.contains('/recover_')), isEmpty);
+    });
+
+    test('Recovery skips duplicate locators across two explicitly granted source roles', () async {
+      await setupProvider();
+      entries[unfiled] = [fileEntry(pdf, 'Policy.pdf')];
+      entries[extra] = [fileEntry(pdf, 'Policy.pdf')];
+      final result = await recovery().recoverLoosePortablePdfs(additionalFolderUri: extra);
+      expect(result['added'], 1);
+      expect(result['duplicates'], 0);
+      expect(requests.where((x) => x == 'copyPdfToPath'), hasLength(1));
+      expect(await db.query('documents'), hasLength(1));
+    });
+
+    test('Recovery with no authorized location refuses to scan generic storage', () async {
+      await setupProvider();
+      await expectLater(recovery(locations: {}).recoverLoosePortablePdfs(), throwsStateError);
+      expect(requests, isEmpty);
+      expect(await db.query('documents'), isEmpty);
+    });
+
+    for (final sourceRole in ['folder', 'documents']) {
+      test('Recovery rejects ungranted bare source path: $sourceRole', () async {
+        await setupProvider();
+        await expectLater(recovery().recoverLoosePortablePdfs(
+          additionalFolderUri: sourceRole == 'folder' ? '/ungranted' : null,
+          additionalDocumentsUri: sourceRole == 'documents' ? '/ungranted' : null,
+        ), throwsArgumentError);
+        expect(requests, isEmpty);
+        expect(await db.query('documents'), isEmpty);
+      });
+    }
+
+    test('Recovery scans only named managed legacy subtrees, never the root itself', () async {
+      await setupProvider();
+      final legacy = await Directory('${root.path}/legacy').create();
+      final docs = await Directory('${legacy.path}/Documents').create();
+      final folders = await Directory('${legacy.path}/Folders').create();
+      entries[docs.uri.toString()] = [fileEntry(pdf, 'Policy.pdf')];
+      entries[folders.uri.toString()] = [];
+      final result = await recovery(locations: {
+        'libraryUri': managed, 'legacyRootUri': legacy.uri.toString(),
+      }).recoverLoosePortablePdfs();
+      expect(result['added'], 1);
+      expect(result['failed'], 0);
+      expect(await db.query('documents'), hasLength(1));
+      expect(await originals[pdf]!.readAsBytes(), bytes);
+    });
+
+    test('Recovery database insert error does not remove verified source bytes', () async {
+      await setupProvider();
+      await db.execute("CREATE TRIGGER reject_loose_recovery BEFORE INSERT ON documents "
+          "BEGIN SELECT RAISE(ABORT, 'fixture recovery failure'); END");
+      entries[unfiled] = [fileEntry(pdf, 'Policy.pdf')];
+      final result = await recovery().recoverLoosePortablePdfs(
+          onFailure: (stage, _) => failures.add(stage));
+      expect(result['added'], 0);
+      expect(result['failed'], 1);
+      expect(failures, ['Importing verified PDF into Grid']);
+      expect(await db.query('documents'), isEmpty);
+      expect(await originals[pdf]!.readAsBytes(), bytes);
+      expect(requests, isNot(contains('deletePdf')));
+    });
+  });
+
+  group('Manual backup series management with owned archives', () {
+    const destination = 'content://audit/export';
+    final published = <String, List<int>>{};
+    final methods = <String>[];
+    late Directory fullRoot;
+    bool corrupt = false;
+    bool collision = false;
+
+    Future<void> setupArchives() async {
+      fullRoot = await Directory('${root.path}/Full').create();
+      published.clear();
+      methods.clear();
+      corrupt = false;
+      collision = false;
+      messenger.setMockMethodCallHandler(native, (call) async {
+        methods.add(call.method);
+        final args = call.arguments as Map;
+        if (call.method == 'listDirectory') {
+          expect(args['uri'], destination);
+          return [if (collision) directory('A001', '$destination/A001')];
+        }
+        if (call.method == 'createDirectory') {
+          expect(args['parentUri'], destination);
+          return '$destination/${args['name']}';
+        }
+        if (call.method == 'copyFileToStorage') {
+          expect(args['mimeType'], 'application/zip');
+          final uri = '${args['parentUri']}/${args['name']}';
+          published[uri] = await File(args['sourcePath'] as String).readAsBytes();
+          return uri;
+        }
+        if (call.method == 'sha256Pdf') {
+          final data = published[args['uri']]!;
+          return sha256.convert(corrupt ? [0, 1, 2] : data).toString();
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+    }
+
+    DocumentToolsService archiveService({String? uri}) => DocumentToolsService(
+        database: database, archiveLocations: () async => {
+          'fullBackupsUri': uri ?? fullRoot.uri.toString(),
+        });
+
+    Future<List<File>> chain({String id = 'A001'}) async {
+      final folder = Directory('${fullRoot.path}/$id');
+      final first = await chain_fixture.makeArchive(folder, id, id,
+          documents: ['a'], payloadDocuments: ['a'], parent: null);
+      final second = await chain_fixture.makeArchive(folder, id, 'I001',
+          documents: ['a', 'b'], payloadDocuments: ['b'], parent: id);
+      return [first, second];
+    }
+
+    test('Manual usage reports actual ZIP counts and bytes of owned series and standalone archive', () async {
+      await setupArchives();
+      final files = await chain();
+      final standalone = await File('${fullRoot.path}/DocsGrid_old.zip').writeAsBytes([1, 2, 3]);
+      await File('${fullRoot.path}/unrelated.zip').writeAsString('retain');
+      final usage = await archiveService().manualBackupUsage();
+      expect(usage.map((x) => x.name), unorderedEquals(['A001', 'DocsGrid_old.zip']));
+      final series = usage.singleWhere((x) => x.name == 'A001');
+      expect(series.files, 2);
+      expect(series.bytes, await files.first.length() + await files.last.length());
+      expect(usage.singleWhere((x) => x.name == 'DocsGrid_old.zip').bytes, await standalone.length());
+      expect(methods, isEmpty);
+    });
+
+    test('Manual export copies full verified chain, checks every digest and retains originals', () async {
+      await setupArchives();
+      final files = await chain();
+      final before = await Future.wait(files.map((f) => f.readAsBytes()));
+      final size = await archiveService().exportManualBackupSeries('A001', destination);
+      expect(size, before.fold<int>(0, (sum, b) => sum + b.length));
+      expect(published['$destination/A001/A001.zip'], before.first);
+      expect(published['$destination/A001/I001.zip'], before.last);
+      expect(methods, ['listDirectory', 'createDirectory', 'copyFileToStorage',
+        'sha256Pdf', 'copyFileToStorage', 'sha256Pdf']);
+      expect(await Future.wait(files.map((f) => f.readAsBytes())), before);
+    });
+
+    test('Manual export name collision leaves existing destination untouched', () async {
+      await setupArchives();
+      final files = await chain();
+      final before = await Future.wait(files.map((f) => f.readAsBytes()));
+      collision = true;
+      await expectLater(archiveService().exportManualBackupSeries('A001', destination),
+          throwsStateError);
+      expect(methods, ['listDirectory']);
+      expect(published, isEmpty);
+      expect(await Future.wait(files.map((f) => f.readAsBytes())), before);
+    });
+
+    test('Manual export checksum mismatch fails before copying subsequent chain member', () async {
+      await setupArchives();
+      final files = await chain();
+      final before = await Future.wait(files.map((f) => f.readAsBytes()));
+      corrupt = true;
+      await expectLater(archiveService().exportManualBackupSeries('A001', destination),
+          throwsA(isA<StateError>().having((e) => e.toString(), 'message', contains('Original backup is safe'))));
+      expect(methods.where((x) => x == 'copyFileToStorage'), hasLength(1));
+      expect(await Future.wait(files.map((f) => f.readAsBytes())), before);
+    });
+
+    test('Manual series deletion removes complete selected chain only and returns freed bytes', () async {
+      await setupArchives();
+      final selected = await chain();
+      final retained = await chain(id: 'A002');
+      final before = await Future.wait(retained.map((f) => f.readAsBytes()));
+      final expected = await selected.first.length() + await selected.last.length();
+      expect(await archiveService().deleteManualBackupSeries('A001'), expected);
+      expect(await selected.first.parent.exists(), isFalse);
+      expect(await Future.wait(retained.map((f) => f.readAsBytes())), before);
+      expect(methods, isEmpty);
+    });
+
+    test('Manual cleanup refuses incomplete chain and keeps remaining full backup', () async {
+      await setupArchives();
+      final files = await chain();
+      await files.first.delete();
+      final retained = await files.last.readAsBytes();
+      await expectLater(archiveService().deleteManualBackupSeries('A001'), throwsStateError);
+      expect(await files.last.readAsBytes(), retained);
+      expect(methods, isEmpty);
+    });
+
+    test('Manual cleanup rejects traversal and cannot remove unrelated archive', () async {
+      await setupArchives();
+      final unrelated = await File('${root.path}/other.zip').writeAsString('retain');
+      await expectLater(archiveService().deleteManualBackupSeries('../other.zip'), throwsArgumentError);
+      await expectLater(archiveService().exportManualBackupSeries('../other.zip', destination), throwsArgumentError);
+      await expectLater(archiveService().shareManualBackupSeries('../other.zip'), throwsStateError);
+      expect(await unrelated.readAsString(), 'retain');
+      expect(methods, isEmpty);
+    });
+
+    test('Manual standalone full export verifies original archive and never creates a series directory', () async {
+      await setupArchives();
+      final archive = await verifiedArchive();
+      final original = await archive.readAsBytes();
+      final file = await archive.copy('${fullRoot.path}/DocsGrid_full.zip');
+      expect(await archiveService().exportManualBackupSeries('DocsGrid_full.zip', destination), original.length);
+      expect(published['$destination/DocsGrid_full.zip'], original);
+      expect(methods, ['listDirectory', 'copyFileToStorage', 'sha256Pdf']);
+      expect(await file.readAsBytes(), original);
+    });
+
+    test('Manual standalone deletion records activity and preserves live PDF and other archives', () async {
+      await setupArchives();
+      final archive = await verifiedArchive();
+      final file = await archive.copy('${fullRoot.path}/DocsGrid_full.zip');
+      final bytes = await file.length();
+      final original = await File('${root.path}/policy.pdf').readAsBytes();
+      expect(await archiveService().deleteManualBackupSeries('DocsGrid_full.zip'), bytes);
+      expect(await file.exists(), isFalse);
+      expect(await archive.exists(), isTrue);
+      expect(await File('${root.path}/policy.pdf').readAsBytes(), original);
+      expect(await db.query('history', where: "action = 'backup_deleted'"), hasLength(1));
+    });
+
+    test('Manual cleanup refuses database-only ZIP in full archive list', () async {
+      await setupArchives();
+      final archive = await service().createBackup(includePdfs: false);
+      final copy = await archive.copy('${fullRoot.path}/DocsGrid_database.zip');
+      final before = await copy.readAsBytes();
+      await expectLater(archiveService().deleteManualBackupSeries('DocsGrid_database.zip'), throwsStateError);
+      await expectLater(archiveService().exportManualBackupSeries('DocsGrid_database.zip', destination), throwsStateError);
+      await expectLater(archiveService().shareManualBackupSeries('DocsGrid_database.zip'), throwsStateError);
+      expect(await copy.readAsBytes(), before);
+      expect(methods, isEmpty);
+    });
+
+    test('Manual archive commands refuse non-local managed root instead of guessing filesystem destination', () async {
+      await setupArchives();
+      final svc = archiveService(uri: 'content://audit/not-local');
+      expect(await svc.manualBackupUsage(), isEmpty);
+      await expectLater(svc.exportManualBackupSeries('A001', destination), throwsStateError);
+      await expectLater(svc.shareManualBackupSeries('A001'), throwsStateError);
+      await expectLater(svc.deleteManualBackupSeries('A001'), throwsStateError);
+      expect(methods, isEmpty);
+    });
+  });
+
 }

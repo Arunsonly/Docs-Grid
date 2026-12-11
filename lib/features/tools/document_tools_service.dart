@@ -58,9 +58,18 @@ enum BackupRestoreSection {
 class DocumentToolsService {
   DocumentToolsService({AppDatabase? database,
     @visibleForTesting this._snapshotLocations,
+    @visibleForTesting this._recoveryLocations,
+    @visibleForTesting this._archiveLocations,
   }) : _database = database ?? AppDatabase.instance;
 
   final Future<Map<String, String>> Function()? _snapshotLocations;
+  final Future<Map<String, String>> Function()? _recoveryLocations;
+  final Future<Map<String, String>> Function()? _archiveLocations;
+
+  Future<Map<String, String>> _manualArchiveLocations() async =>
+      await (_archiveLocations?.call() ?? (Platform.isIOS
+          ? StorageLocationService.iosPrivateArchiveLocations()
+          : StorageLocationService.instance.portableDataLocationsIfAvailable()));
 
   final AppDatabase _database;
   static const _uuid = Uuid();
@@ -379,9 +388,7 @@ class DocumentToolsService {
   }
 
   Future<List<BackupChainUsage>> manualBackupUsage() async {
-    final locations = Platform.isIOS
-        ? await StorageLocationService.iosPrivateArchiveLocations()
-        : await StorageLocationService.instance.portableDataLocationsIfAvailable();
+    final locations = await _manualArchiveLocations();
     final uri = locations['fullBackupsUri'];
     if (uri == null || !uri.startsWith('file://')) return const [];
     return BackupChain.usage(Directory(Uri.parse(uri).toFilePath()));
@@ -443,9 +450,7 @@ class DocumentToolsService {
       throw ArgumentError('Choose a writable external folder.');
     }
     final storage = StorageLocationService.instance;
-    final locations = Platform.isIOS
-        ? await StorageLocationService.iosPrivateArchiveLocations()
-        : await storage.portableDataLocationsIfAvailable();
+    final locations = await _manualArchiveLocations();
     final rootUri = locations['fullBackupsUri'];
     if (rootUri == null || !rootUri.startsWith('file://')) {
       throw StateError('The local Full Backup folder is not available.');
@@ -497,9 +502,7 @@ class DocumentToolsService {
   });
 
   Future<void> shareManualBackupSeries(String seriesId) async {
-    final locations = Platform.isIOS
-        ? await StorageLocationService.iosPrivateArchiveLocations()
-        : await StorageLocationService.instance.portableDataLocationsIfAvailable();
+    final locations = await _manualArchiveLocations();
     final uri = locations['fullBackupsUri'];
     if (uri == null || !uri.startsWith('file://')) {
       throw StateError('Select a readable DocsGrid backup.');
@@ -529,9 +532,7 @@ class DocumentToolsService {
 
   Future<int> deleteManualBackupSeries(String seriesId) =>
       _withRecoveryLock(() async {
-    final locations = Platform.isIOS
-        ? await StorageLocationService.iosPrivateArchiveLocations()
-        : await StorageLocationService.instance.portableDataLocationsIfAvailable();
+    final locations = await _manualArchiveLocations();
     final uri = locations['fullBackupsUri'];
     if (uri == null || !uri.startsWith('file://')) {
       throw StateError('Backup folder is not accessible.');
@@ -1131,7 +1132,7 @@ class DocumentToolsService {
     String? additionalDocumentsUri,
   }) async {
     await StorageMigrationGate.waitUntilReady();
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!Platform.isAndroid && !Platform.isIOS && _recoveryLocations == null) {
       throw UnsupportedError(
         'Automatic shared-media recovery is currently Android-only.',
       );
@@ -1142,9 +1143,9 @@ class DocumentToolsService {
 
     final storage = StorageLocationService.instance;
     // iOS recovery scans only the explicitly selected source.
-    final locations = Platform.isIOS
-        ? const <String, String>{}
-        : await storage.portableDataLocationsIfAvailable();
+    final locations = await (_recoveryLocations?.call() ?? (Platform.isIOS
+        ? Future.value(const <String, String>{})
+        : storage.portableDataLocationsIfAvailable()));
     final documentsRoot = locations['documentsUri'];
     final foldersRoot = locations['libraryUri'];
     if (documentsRoot == null && foldersRoot == null &&
@@ -1252,8 +1253,8 @@ class DocumentToolsService {
       );
     }
 
-    final folderRepository = FolderRepository();
-    final documentRepository = DocumentRepository();
+    final folderRepository = FolderRepository(database: _database);
+    final documentRepository = DocumentRepository(database: _database);
 
     // Reuse paths already restored from a metadata snapshot. This makes
     // repeated recovery idempotent and prevents duplicate nested folders.
