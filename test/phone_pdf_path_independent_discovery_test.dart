@@ -83,4 +83,40 @@ void main() {
     expect((await scan(boundary: boundary)).map((row) => row['uri']),
         [b.uri.toString()]);
   });
+  test('root-level PDFs use the same folder identity as MediaStore', () async {
+    final a = await pdf('root.pdf');
+    final rows = await scan();
+    expect(rows.single['uri'], a.uri.toString());
+    expect(rows.single['folderPath'], 'Internal');
+    expect(await scan(indexed: [
+      {'name': 'root.pdf', 'folderPath': 'Internal', 'isDirectory': false},
+    ]), isEmpty);
+  });
+
+  test('large directory traversal does not truncate after 50000 entries', () async {
+    final directory = Directory('${root.path}/large');
+    await directory.create();
+    for (var start = 0; start < 50001; start += 128) {
+      await Future.wait([
+        for (var i = start; i < start + 128 && i < 50001; i++)
+          File('${directory.path}/entry_$i.txt').writeAsString('')
+      ]);
+    }
+    final a = await pdf('large/last.pdf');
+    expect((await scan()).map((row) => row['uri']), [a.uri.toString()]);
+  }, timeout: const Timeout(Duration(minutes: 5)));
+
+  test('does not traverse directory aliases outside the granted root', () async {
+    if (Platform.isWindows) return;
+    final outside = await Directory.systemTemp.createTemp('docsgrid_outside_');
+    try {
+      await File('${outside.path}/outside.pdf').writeAsString('%PDF-1.4');
+      await Link('${root.path}/alias').create(outside.path);
+      final a = await pdf('inside.pdf');
+      expect((await scan()).map((row) => row['uri']), [a.uri.toString()]);
+    } finally {
+      await outside.delete(recursive: true);
+    }
+  }, skip: Platform.isWindows ? 'POSIX symlink fixture' : false);
+
 }
