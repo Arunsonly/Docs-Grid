@@ -22,7 +22,9 @@ void main() {
     root = Directory.systemTemp.createTempSync('docsgrid_final_coverage_');
     messenger.setMockMethodCallHandler(paths, (call) async {
       if (call.method == 'getApplicationSupportDirectory' ||
-          call.method == 'getTemporaryDirectory') return root.path;
+          call.method == 'getTemporaryDirectory') {
+        return root.path;
+      }
       throw MissingPluginException(call.method);
     });
   });
