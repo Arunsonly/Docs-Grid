@@ -1134,7 +1134,7 @@ class StorageLocationService {
   /// System trash folders are not part of the user's document library.
   /// Android vendors (including Samsung My Files) expose these as hidden
   /// ".Trash" directories; never recurse into them or surface their PDFs.
-  @visibleForTesting
+  /// Shared production filter for phone directory discovery.
   static bool isExcludedStorageDirectoryPath(String path) =>
       isAndroidTrashPath(path);
 
