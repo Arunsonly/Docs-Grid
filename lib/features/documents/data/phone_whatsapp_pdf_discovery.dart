@@ -157,6 +157,12 @@ class PhoneWhatsAppPdfDiscovery {
               continue;
             }
             if (entity is Directory) {
+              // Android's other-app sandbox/OBB locations are not ordinary
+              // shared-storage directories. Never try to bypass OS protection.
+              final relative = p.relative(entity.path, from: canonicalRoot)
+                  .replaceAll('\\', '/').toLowerCase();
+              if (Platform.isAndroid &&
+                  (relative == 'android/data' || relative == 'android/obb')) continue;
               children.add(entity);
             } else if (entity is File && p.extension(entity.path).toLowerCase() == '.pdf') {
               containsPdf = true;

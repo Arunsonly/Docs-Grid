@@ -710,7 +710,8 @@ class MainActivity : FlutterActivity() {
                 "android/media/com.docsgrid.mobile", "android/media/com.docsgrid",
                 "android/media/docsgrid")
             if (excluded.any { relative == it || relative.startsWith("$it/") } ||
-                relative.split('/').any { it == ".trash" || it == ".trashed" }) continue
+                relative.split('/').any { it == ".trash" || it == ".trashed" ||
+                    it == ".recycle" || it == "recycle_bin" || it == "recycle bin" }) continue
             accepted.add(directory.path)
         }
         return accepted.toList()
@@ -746,8 +747,10 @@ class MainActivity : FlutterActivity() {
                         // FileObserver constant. Check existing new directories
                         // too, and reconcile ambiguous subtree removals safely.
                         val subtree = selfChange || (event and 0x40000000) != 0 ||
-                            (child?.isDirectory == true)
-                        if (!pdf && !subtree && path == null) return
+                            ((event and (FileObserver.CREATE or FileObserver.MOVED_TO)) != 0 &&
+                                child?.isDirectory == true)
+                        if (!pdf && !subtree &&
+                            (event and (FileObserver.DELETE or FileObserver.MOVED_FROM)) == 0) return
                         mainHandler.post {
                             if (!storageObservationForeground ||
                                 !storageObserversRegistered || storageChangeSink == null ||
@@ -863,7 +866,8 @@ class MainActivity : FlutterActivity() {
             for (raw in localPaths) {
                 val file = try { java.io.File(raw).canonicalFile }
                     catch (_: Exception) { return mapOf("complete" to false) }
-                if (!file.path.startsWith(prefix) || !file.name.endsWith(".pdf", true) ||
+                if (!file.path.startsWith(prefix) || file.path != raw ||
+                    !file.name.endsWith(".pdf", true) ||
                     file.name.length > 255) return mapOf("complete" to false)
                 val relative = file.path.substring(prefix.length)
                     .replace(java.io.File.separatorChar, '/')
@@ -880,6 +884,11 @@ class MainActivity : FlutterActivity() {
                     )
             }
         }
+        // Reject protected or inaccessible parents before interpreting an
+        // absent file as deletion. SAF paths never enter this local fast path.
+        val parents = watchedFiles.values.mapNotNull { it.parentFile?.path }.distinct()
+        if (!validateLocalPdfWatchDirectories(parents).containsAll(parents))
+            return mapOf("complete" to false)
         if (targets.isEmpty()) return mapOf("complete" to false)
         val scoped = targets.mapValues { (_, predicates) ->
             Pair(predicates.joinToString(" OR ", "(", ")") { it.first },
@@ -890,22 +899,56 @@ class MainActivity : FlutterActivity() {
         @Suppress("UNCHECKED_CAST")
         val found = result["entries"] as List<Map<String, Any>>
 
-        // MediaStore occasionally retains rows for recently deleted files.
-        // Do not re-add a row for an absent path merely because it is indexed.
-        val absentPaths = watchedFiles.filterValues { !it.isFile }.keys
-        val entries = found.filterNot { item ->
-            val folder = (item["folderPath"] as? String).orEmpty().ifEmpty { "Internal" }
-            val name = item["name"] as? String ?: ""
-            "$folder/$name" in absentPaths
-        }
-
-        // File creation may precede MediaStore indexing. An existing local
-        // PDF without a matching row is NOT proof of deletion: reconcile.
+        // Verify scoped file paths directly. An unreadable path is not an
+        // absent file; only a definite missing-file result permits removal.
+        val attributes = linkedMapOf<String, java.nio.file.attribute.BasicFileAttributes>()
+        val absentPaths = hashSetOf<String>()
         for ((key, file) in watchedFiles) {
-            if (file.isFile && entries.none { item ->
-                val folder = (item["folderPath"] as? String).orEmpty().ifEmpty { "Internal" }
-                "$folder/${item["name"]}" == key
-            }) return mapOf("complete" to false)
+            try {
+                val stat = java.nio.file.Files.readAttributes(
+                    file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS
+                )
+                if (!stat.isRegularFile) return mapOf("complete" to false)
+                attributes[key] = stat
+            } catch (_: java.nio.file.NoSuchFileException) {
+                absentPaths.add(key)
+            } catch (_: Exception) {
+                return mapOf("complete" to false)
+            }
+        }
+        fun physicalKey(item: Map<String, Any>): String? {
+            if (item["volumeName"] != MediaStore.VOLUME_EXTERNAL_PRIMARY) return null
+            val folder = (item["folderPath"] as? String).orEmpty().ifEmpty { "Internal" }
+            val name = item["name"] as? String ?: return null
+            return "$folder/$name"
+        }
+        val entries = found.filterNot { physicalKey(it) in absentPaths }
+            .map { item ->
+                val stat = attributes[physicalKey(item)]
+                if (stat == null) item else item + mapOf(
+                    "sizeBytes" to stat.size(), "sizeKnown" to true,
+                    "lastModified" to stat.lastModifiedTime().toMillis()
+                )
+            }.toMutableList()
+        val indexedPaths = entries.mapNotNull { physicalKey(it) }.toSet()
+        // .nomedia/Private/Sent PDFs may never acquire a MediaStore row.
+        // Publish the verified direct file immediately instead of rescanning
+        // the entire volume for every local observer notification.
+        for ((key, stat) in attributes) {
+            if (key in indexedPaths) continue
+            val file = watchedFiles.getValue(key)
+            entries.add(mapOf(
+                "name" to file.name,
+                "uri" to Uri.fromFile(file).toString(),
+                "folderPath" to key.substringBeforeLast('/'),
+                "volumeName" to MediaStore.VOLUME_EXTERNAL_PRIMARY,
+                "isDirectory" to false,
+                "sizeBytes" to stat.size(),
+                "sizeKnown" to true,
+                "lastModified" to stat.lastModifiedTime().toMillis(),
+                "whatsappDirect" to true
+            ))
         }
         return mapOf(
             "complete" to true,

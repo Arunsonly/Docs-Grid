@@ -13,7 +13,7 @@ class PhonePdfDelta {
     final name = item['name'];
     if (name is! String || name.isEmpty) return null;
     final folder = item['folderPath'] as String? ?? '';
-    return '${folder.isEmpty ? 'Internal' : folder}/$name'.toLowerCase();
+    return '${folder.isEmpty ? 'Internal' : folder}/$name';
   }
 
   static bool _sameRow(Map<String, Object?> a, Map<String, Object?> b) {
@@ -85,6 +85,28 @@ class PhonePdfDelta {
     return true;
   }
 
+  /// Resume verification compares both sides, including deletions and
+  /// modifications of files which have never appeared in MediaStore.
+  static bool sameDirectRows(
+    Iterable<Map<String, Object?>> previous,
+    Iterable<Map<String, Object?>> observed,
+  ) {
+    final old = <String, Map<String, Object?>>{
+      for (final row in previous)
+        if (row['whatsappDirect'] == true)
+          '${row['volumeName']}:${row['folderPath']}/${row['name']}': row,
+    };
+    var count = 0;
+    for (final row in observed) {
+      if (row['whatsappDirect'] != true) continue;
+      count++;
+      final prior = old['${row['volumeName']}:${row['folderPath']}/${row['name']}'];
+      if (prior == null || prior['sizeBytes'] != row['sizeBytes'] ||
+          prior['lastModified'] != row['lastModified']) return false;
+    }
+    return count == old.length;
+  }
+
   static PhonePdfDeltaResult apply({
     required List<Map<String, Object?>> existing,
     required List<Map<String, Object?>> updates,
@@ -92,7 +114,7 @@ class PhonePdfDelta {
     required Iterable<String> touchedLocalPaths,
   }) {
     final uris = touchedMediaUris.toSet();
-    final paths = touchedLocalPaths.map((s) => s.toLowerCase()).toSet();
+    final paths = touchedLocalPaths.toSet();
     final updatedByUri = <String, Map<String, Object?>>{};
     for (final item in updates) {
       final uri = item['uri'];
@@ -101,6 +123,13 @@ class PhonePdfDelta {
       }
       updatedByUri[uri] = item;
     }
+    // A later MediaStore registration can replace a direct-file URI for
+    // the same physical primary-volume path. Never keep both aliases.
+    final registeredPaths = <String>{
+      for (final row in updatedByUri.values)
+        if (row['whatsappDirect'] != true && _localPathKey(row) != null)
+          _localPathKey(row)!,
+    };
     final merged = <Map<String, Object?>>[];
     final seen = <String>{};
     var changed = false;
@@ -111,6 +140,8 @@ class PhonePdfDelta {
       final oldPath = _localPathKey(old);
       final matches = (uri != null && uris.contains(uri)) ||
           (oldPath != null && paths.contains(oldPath)) ||
+          (old['whatsappDirect'] == true && oldPath != null &&
+              registeredPaths.contains(oldPath)) ||
           (uri != null && updatedByUri.containsKey(uri));
       if (!matches) {
         merged.add(old);

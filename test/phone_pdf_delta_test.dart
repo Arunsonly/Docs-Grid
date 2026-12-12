@@ -219,4 +219,34 @@ void main() {
     expect(result.entries, hasLength(1));
     expect(identical(result.entries.single, pendingFolder), isTrue);
   });
+
+  test('MediaStore registration replaces a direct URI without duplicate PDF', () {
+    final direct = {...pdf('file:///storage/emulated/0/Private/a.pdf',
+        'a.pdf', 'Internal/Private'), 'whatsappDirect': true};
+    final media = pdf('content://media/external_primary/file/9',
+        'a.pdf', 'Internal/Private');
+    final result = PhonePdfDelta.apply(existing: [direct], updates: [media],
+      touchedMediaUris: [media['uri'] as String], touchedLocalPaths: const []);
+    expect(result.entries, [media]);
+    expect(result.removed, [direct]);
+  });
+
+  test('precise local changes do not erase a differently cased filename', () {
+    final a = pdf('file:///storage/a.pdf', 'a.pdf', 'Internal');
+    final b = pdf('file:///storage/A.pdf', 'A.pdf', 'Internal');
+    final result = PhonePdfDelta.apply(existing: [a,b], updates: const [],
+      touchedMediaUris: const [], touchedLocalPaths: const ['Internal/a.pdf']);
+    expect(result.entries, [b]);
+  });
+
+  test('resume verification detects missing and modified direct files', () {
+    final direct = {...pdf('file:///storage/a.pdf', 'a.pdf', 'Internal'),
+        'whatsappDirect': true, 'lastModified': 100};
+    expect(PhonePdfDelta.sameDirectRows([direct], [direct]), isTrue);
+    expect(PhonePdfDelta.sameDirectRows([direct], []), isFalse);
+    expect(PhonePdfDelta.sameDirectRows([direct],
+        [{...direct, 'lastModified': 101}]), isFalse);
+    expect(PhonePdfDelta.sameDirectRows([direct],
+        [{...direct, 'sizeBytes': 101}]), isFalse);
+  });
 }

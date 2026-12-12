@@ -298,11 +298,36 @@ class StorageLocationService {
     return Map<String, Object?>.from(raw['volumes'] as Map);
   }
 
-  /// Queries the Android MediaStore index over mounted shared-storage volumes.
-  Future<Map<String, Object?>> queryPhonePdfIndex() async {
+  final _phoneIndexInFlight = <String, Future<Map<String, Object?>>>{};
+
+  /// One in-flight MediaStore query per Grid boundary. Home and Phone get
+  /// independent row maps and cannot mutate each other's snapshot.
+  Future<Map<String, Object?>> queryPhonePdfIndex({String scope = ''}) async {
     if (!_isAndroid) {
       throw UnsupportedError('MediaStore indexing is available on Android only.');
     }
+    final current = _phoneIndexInFlight.putIfAbsent(scope, _readPhonePdfIndex);
+    try {
+      final snapshot = await current;
+      final entries = snapshot['entries'] as List<Map<String, Object?>>;
+      final volumes = snapshot['volumes'] as Map<String, Object?>;
+      return {
+        'entries': entries.map((row) => Map<String, Object?>.of(row)).toList(),
+        'volumes': {
+          for (final entry in volumes.entries)
+            entry.key: entry.value is Map
+                ? Map<String, Object?>.from(entry.value as Map) : entry.value,
+        },
+        'complete': snapshot['complete'],
+      };
+    } finally {
+      if (identical(_phoneIndexInFlight[scope], current)) {
+        _phoneIndexInFlight.remove(scope);
+      }
+    }
+  }
+
+  Future<Map<String, Object?>> _readPhonePdfIndex() async {
     final value = await _channel.invokeMapMethod<String, dynamic>('queryPhonePdfIndex');
     if (value == null) {
       throw StateError('Android did not return a valid MediaStore PDF index.');

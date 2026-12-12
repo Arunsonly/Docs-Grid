@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +14,30 @@ void main() {
 
   tearDown(() {
     messenger.setMockMethodCallHandler(channel, null);
+  });
+
+  test('concurrent Phone and Home index queries share native IO but not row maps', () async {
+    final storage = StorageLocationService.forTesting(TargetPlatform.android);
+    final release = Completer<void>();
+    var calls = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'queryPhonePdfIndex');
+      calls++;
+      await release.future;
+      return {'complete': true, 'volumes': <String, Object?>{},
+        'entries': [{'name': 'a.pdf', 'uri': 'content://media/external_primary/file/1'}]};
+    });
+    final a = storage.queryPhonePdfIndex(scope: 'grid-a');
+    final b = storage.queryPhonePdfIndex(scope: 'grid-a');
+    release.complete();
+    final results = await Future.wait([a,b]);
+    expect(calls, 1);
+    final first = results[0]['entries'] as List<Map<String, Object?>>;
+    final second = results[1]['entries'] as List<Map<String, Object?>>;
+    first.single['name'] = 'changed.pdf';
+    expect(second.single['name'], 'a.pdf');
+    await storage.queryPhonePdfIndex(scope: 'grid-a');
+    expect(calls, 2);
   });
 
   test('cached storage metadata fails safely when absent or malformed', () async {

@@ -448,13 +448,15 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       // A new WhatsApp download may not increment a MediaStore generation.
       // Reuse the fast baseline only after checking the authorized folders.
       final discovery = await PhoneWhatsAppPdfDiscovery.scan(
-        roots: roots, volumes: current, indexed: _phoneEntries,
+        roots: roots, volumes: current,
+        indexed: _phoneEntries.where((row) => row['whatsappDirect'] != true).toList(),
         boundary: boundary,
       );
       if (mounted) {
         await storage.updateLocalPdfWatchDirectories(discovery.watchDirectories);
       }
-      return mounted && discovery.complete && discovery.rows.isEmpty;
+      return mounted && discovery.complete &&
+          PhonePdfDelta.sameDirectRows(_phoneEntries, discovery.rows);
     } catch (_) {
       return false;
     }
@@ -496,7 +498,30 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       return;
     }
     final changedUris = batch.mediaUris;
-    final changedPaths = batch.paths;
+    final changedPaths = <String>{...batch.paths};
+    // A MediaStore row can disappear while its physical PDF remains.
+    // Verify known primary-volume paths alongside the URI, so a deleted
+    // index row can be replaced by a still-existing direct-file row.
+    if (changedUris.isNotEmpty && _phoneLastRoots.isNotEmpty) {
+      final root = Uri.tryParse(_phoneLastRoots.first['uri'] ?? '');
+      if (root?.scheme == 'file') {
+        final primaryPath = root!.toFilePath().replaceFirst(RegExp(r'/+$'), '');
+        final touched = changedUris.toSet();
+        for (final row in _phoneEntries) {
+          if (!touched.contains(row['uri']) ||
+              row['volumeName'] != 'external_primary') continue;
+          final name = row['name'];
+          final folder = row['folderPath'] as String? ?? '';
+          if (name is! String || name.contains('/') || name.isEmpty) continue;
+          final relative = folder.isEmpty || folder == 'Internal' ? name :
+              folder.startsWith('Internal/') ? '${folder.substring(9)}/$name' : null;
+          if (relative != null &&
+              !relative.split('/').any((part) => part == '..' || part == '.')) {
+            changedPaths.add('$primaryPath/$relative');
+          }
+        }
+      }
+    }
 
     _phonePatchInFlight = true;
     try {
@@ -507,7 +532,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
       final change = await storage.queryPhonePdfChanges(
         mediaUris: changedUris,
-        paths: changedPaths,
+        paths: changedPaths.toList(growable: false),
       );
       if (change['complete'] != true) {
         await _scanPhoneStorage(openBrowser: false);
@@ -1089,7 +1114,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       final cacheRestored = sameRoots && _phonePdfStorage != null
           ? true : await _restorePhoneStorageIndexCache(roots, boundary);
       var mediaStoreComplete = false;
-      var hasDirectWhatsAppRows = false;
       var directDiscoveryComplete = true;
       var mediaStoreVolumes = <String, Object?>{};
       final entries = <Map<String, Object?>>[];
@@ -1098,7 +1122,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
       if (_phoneAndroid && hasAllFilesAccess) {
         try {
-          final index = await storage.queryPhonePdfIndex();
+          final index = await storage.queryPhonePdfIndex(scope: boundary.signature);
           final indexed = boundary.filterEntries(
               index['entries'] as List<Map<String, Object?>>);
           final complete = index['complete'] == true;
@@ -1112,7 +1136,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             }
             final direct = discovery.copyRows();
             directDiscoveryComplete = discovery.complete;
-            hasDirectWhatsAppRows = direct.isNotEmpty;
             final verified = [...indexed, ...direct];
             mediaStoreComplete = true;
             mediaStoreVolumes = volumes;
@@ -1291,10 +1314,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           await _persistPhoneStorageIndexCache(roots, entries);
         }
       }
-      // A direct row may appear in MediaStore later with a different URI.
-      // Reconcile the complete listing instead of risking duplicate aliases.
-      _phoneMediaStoreReady = mediaStoreComplete && directDiscoveryComplete &&
-          !hasDirectWhatsAppRows;
+      // Scoped updates verify direct paths and replace later MediaStore
+      // aliases, so direct rows no longer disable the incremental engine.
+      _phoneMediaStoreReady = mediaStoreComplete && directDiscoveryComplete;
       _phoneLastMediaVolumes = mediaStoreVolumes;
       _phoneLastRoots = roots;
       if (_phoneMediaStoreReady && inaccessibleRoots == 0 &&

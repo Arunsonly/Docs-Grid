@@ -11,7 +11,7 @@ void main() {
     expect(source, contains('contentResolver.registerContentObserver(uri, true, observer)'));
     expect(source, contains('startLocalPdfFileObservers()'));
     expect(source, contains('scheduleStorageChangeEvent()'));
-    expect(source, contains('path.endsWith(".pdf", ignoreCase = true)'));
+    expect(source, contains('path?.endsWith(".pdf", ignoreCase = true)'));
     expect(source, contains('FileObserver.CLOSE_WRITE'));
     expect(source, contains('FileObserver.MOVED_TO'));
     expect(source, contains('FileObserver.MOVED_FROM'));
@@ -26,8 +26,28 @@ void main() {
     expect(source, contains('storageObservationForeground = false\n        unregisterStorageChangeObservers()'));
     expect(source, contains('stopLocalPdfFileObservers()'));
     expect(source, contains('observer.stopWatching()'));
-    expect(source, contains('localPdfFileObservers.size >= 16'));
-    expect(source, contains('!directory.path.startsWith(rootPrefix)'));
+    expect(source, contains('maxLocalPdfWatchDirectories = 128'));
+    expect(source, contains('paths.take(maxLocalPdfWatchDirectories)'));
+    expect(source, contains('roots.firstOrNull { inside(directory, it) }'));
+    expect(source, contains('directory.path != raw'));
+    expect(source, contains('managed != null && inside(directory, managed)'));
+  });
+
+  test('discovered folders update native watches and subtree changes reconcile', () {
+    expect(source, contains('"updateLocalPdfWatchDirectories"'));
+    expect(source, contains('validateLocalPdfWatchDirectories(candidates)'));
+    expect(source, contains('reconcileLocalPdfFileObservers(accepted)'));
+    expect(source, contains('FileObserver.CREATE'));
+    expect(source, contains('FileObserver.DELETE_SELF'));
+    expect(source, contains('FileObserver.MOVE_SELF'));
+    expect(source, contains('if (subtree || removedWatchedChild)'));
+  });
+
+  test('scoped direct file fallback refuses ambiguous absence', () {
+    expect(source, contains('java.nio.file.Files.readAttributes('));
+    expect(source, contains('java.nio.file.NoSuchFileException'));
+    expect(source, contains('"whatsappDirect" to true'));
+    expect(source, contains('!validateLocalPdfWatchDirectories(parents).containsAll(parents)'));
   });
 
   test('FileObserver only signals refresh and does not mutate PDF files', () {
