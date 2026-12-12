@@ -148,15 +148,17 @@ class FolderPreviewCache {
   static String phoneKey(String rootSignature, String folderPath) =>
       'phone:$rootSignature:$folderPath';
 
-  static Future<Directory> _directory() async {
+  static Future<Directory> _directory({bool create = false}) async {
     final root = await getApplicationSupportDirectory();
     final dir = Directory(p.join(root.path, 'docsgrid_folder_previews_v1'));
-    await dir.create(recursive: true);
+    // Only a real cache write may create the directory. A delayed invalidation
+    // or cache miss must never recreate an absent support directory.
+    if (create) await dir.create(recursive: true);
     return dir;
   }
 
-  static Future<File> _fileFor(String key) async {
-    final dir = await _directory();
+  static Future<File> _fileFor(String key, {bool create = false}) async {
+    final dir = await _directory(create: create);
     final hash = _previewKeyHash(key);
     return File(p.join(dir.path, '$hash.json'));
   }
@@ -179,7 +181,7 @@ class FolderPreviewCache {
     await _exclusive(() async {
       File? temporary;
       try {
-        final file = await _fileFor(preview.key);
+        final file = await _fileFor(preview.key, create: true);
         final payload = await compute(_encodePreviewJson, preview.toJson());
         if (utf8.encode(payload).length > maxFileBytes) { return; }
         temporary = File('${file.path}.${DateTime.now().microsecondsSinceEpoch}.writing');
@@ -217,6 +219,7 @@ class FolderPreviewCache {
           return;
         }
         final directory = await _directory();
+        if (!await directory.exists()) return;
         await for (final entry in directory.list(followLinks: false)) {
           if (entry is! File || !entry.path.endsWith('.json')) { continue; }
           try {

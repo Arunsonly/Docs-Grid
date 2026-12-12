@@ -241,6 +241,20 @@ def main():
         report["status"] = "passed"
     except Exception as exc:
         report["error"] = str(exc)
+        # Preserve actual fixture and UI evidence rather than guessing why a
+        # .nomedia scan was partial. Never turn diagnostics into a passing test.
+        try:
+            report["failure_ui_labels"] = current_labels()
+            report["failure_visible_count"] = count_from_labels(report["failure_ui_labels"])
+            report["failure_fixture_pdf_count"] = int(adb("shell", f"find {ROOT} -type f -name '*.pdf' | wc -l", timeout=120))
+            report["failure_nomedia_marker"] = adb("shell", f"test -f {ROOT}/.nomedia && echo present")
+            report["failure_appops"] = adb("shell", "appops", "get", PACKAGE, "MANAGE_EXTERNAL_STORAGE")
+            report["failure_runtime_log"] = adb("logcat", "-d", "-t", "1500", "-v", "brief", "flutter:I", "AndroidRuntime:E", "*:S")[-24000:]
+            print("Virtual discovery failure evidence:", json.dumps({
+                k: v for k, v in report.items() if k.startswith("failure_")
+            }), flush=True)
+        except Exception as diagnostic_error:
+            report["failure_diagnostic_error"] = str(diagnostic_error)
         raise
     finally:
         stop.set()

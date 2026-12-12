@@ -1,8 +1,38 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:docs_grid/core/storage/folder_preview_cache.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   final now = DateTime.now().toUtc();
+
+  test('cache misses and delayed invalidation never recreate removed support folders', () async {
+    final root = await Directory.systemTemp.createTemp('docsgrid_preview_lifetime_');
+    final support = Directory('${root.path}/support');
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async => support.path);
+    try {
+      final key = FolderPreviewCache.gridKey('gone');
+      expect(await FolderPreviewCache.read(key), isNull);
+      await FolderPreviewCache.invalidateGridFolders({'gone'});
+      await FolderPreviewCache.invalidateGridFolders(null);
+      expect(await support.exists(), isFalse);
+      await FolderPreviewCache.write(FolderPreview(
+        key: key, savedAt: now, items: const [],
+      ));
+      expect(await FolderPreviewCache.read(key), isNotNull);
+      await support.delete(recursive: true);
+      await FolderPreviewCache.invalidateGridFolders({'gone'});
+      await FolderPreviewCache.invalidateGridFolders(null);
+      expect(await support.exists(), isFalse);
+    } finally {
+      messenger.setMockMethodCallHandler(channel, null);
+      await root.delete(recursive: true);
+    }
+  });
 
   test('Grid preview round trips folder counts and PDF sizes as metadata', () {
     final view = FolderPreview(
