@@ -995,7 +995,7 @@ void main() {
 
 
   group('Phone index end-to-end native-channel orchestration', () {
-    const primary = 'file:///storage/emulated/0';
+    late String primary;
     const one = 'content://media/external_primary/file/1';
     const two = 'content://media/external_primary/file/2';
     const cloud = 'content://fixture/cloud';
@@ -1035,6 +1035,12 @@ void main() {
       notices = StreamController<StorageChangeNotice>.broadcast();
       android = StorageLocationService.forTesting(TargetPlatform.android);
       rows = [pdf(one, 'Policy one.pdf')];
+      // The native index is mocked, but direct discovery must exercise a
+      // real, isolated filesystem. A nonexistent Android path on the host
+      // correctly marks the discovery incomplete and cannot produce a cache.
+      final shared = root.createTempSync('phone-volume-');
+      primary = shared.uri.toString();
+      addTearDown(() => shared.deleteSync(recursive: true));
       roots = [{'uri': primary, 'name': 'Internal'}];
       tokens = volumes(1);
       delta = {'complete': true, 'entries': <Object?>[], 'volumes': tokens,
@@ -1090,6 +1096,8 @@ void main() {
               throw PlatformException(code: 'TOKEN_FAILED');
             }
             return {'complete': true, 'volumes': tokens};
+          case 'updateLocalPdfWatchDirectories':
+            return ((call.arguments as Map)['paths'] as List).length;
           case 'phonePdfLastModifiedMillis':
             return 1700000000000;
           case 'openPdf':
@@ -1813,6 +1821,7 @@ void main() {
       final shared=Directory('${root.path}/whatsapp-phone-volume')..createSync();
       final file=File('${shared.path}/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Received policy.pdf');
       file.parent.createSync(recursive:true);
+      File('${file.parent.path}/.nomedia').writeAsStringSync('');
       file.writeAsStringSync('%PDF-1.4 received policy');
       roots=[{'uri':shared.uri.toString(),'name':'Internal'}];
       rows=[];
@@ -1829,10 +1838,12 @@ void main() {
     testWidgets('Home discovers WhatsApp Business download on resume even with unchanged MediaStore generation', (tester) async {
       final shared=Directory('${root.path}/whatsapp-home-volume')..createSync();
       roots=[{'uri':shared.uri.toString(),'name':'Internal'}];
-      await startHomePhone(tester);
-      final initial=count('queryPhonePdfIndex');
       final file=File('${shared.path}/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Documents/Business policy.pdf');
       file.parent.createSync(recursive:true);
+      File('${file.parent.path}/.nomedia').writeAsStringSync('');
+      await startHomePhone(tester);
+      final initial=count('queryPhonePdfIndex');
+      // The marker already exists; the PDF arrives during the inactive interval.
       file.writeAsStringSync('%PDF-1.4 business');
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);

@@ -53,18 +53,28 @@ void main() {
     
   });
 
-  test('Incremental index: case-insensitive local path deletion', () {
+  test('Incremental index: a differently cased path cannot delete a PDF', () {
     final a = pdf('content://a','A.pdf');
     final b = pdf('content://b','B.pdf');
     final existing = <Map<String,Object?>>[a,b];
-    final result = PhonePdfDelta.apply(existing: existing, updates: <Map<String,Object?>>[], touchedMediaUris: <String>[], touchedLocalPaths: <String>['INTERNAL/DOWNLOAD/A.PDF']);
-    expect(result.entries.map((row) => row['uri']), ['content://b']);
-    expect(result.changed, true);
-    expect(result.removed, hasLength(1));
-    expect(result.added, hasLength(0));
-    
-    
-    
+    final mismatched = PhonePdfDelta.apply(
+      existing: existing, updates: <Map<String,Object?>>[],
+      touchedMediaUris: <String>[],
+      touchedLocalPaths: <String>['INTERNAL/DOWNLOAD/A.PDF'],
+    );
+    expect(mismatched.entries.map((row) => row['uri']), ['content://a','content://b']);
+    expect(mismatched.changed, false);
+    expect(mismatched.removed, isEmpty);
+    expect(mismatched.added, isEmpty);
+    final exact = PhonePdfDelta.apply(
+      existing: existing, updates: <Map<String,Object?>>[],
+      touchedMediaUris: <String>[],
+      touchedLocalPaths: <String>['Internal/Download/A.pdf'],
+    );
+    expect(exact.entries.map((row) => row['uri']), ['content://b']);
+    expect(exact.changed, true);
+    expect(exact.removed, hasLength(1));
+    expect(exact.added, isEmpty);
   });
 
   test('Incremental index: same path in independent cloud provider not deleted', () {
