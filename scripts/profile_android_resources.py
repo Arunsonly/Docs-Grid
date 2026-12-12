@@ -47,13 +47,41 @@ def measure_proc_cpu():
     except (RuntimeError, ValueError, IndexError, StopIteration):
         return None
 
-def sample():
-    memory = adb("shell", "dumpsys", "meminfo", PACKAGE)
+def parse_memory(memory):
+    """Parse only explicitly reported PSS values, never guess heap ownership."""
     match = re.search(r"TOTAL PSS:\s*(\d+)", memory)
     if not match:
         match = re.search(r"^\s*TOTAL\s+(\d+)", memory, re.M)
     if not match:
         raise RuntimeError("Could not read application PSS")
+    summary = memory.split("App Summary", 1)
+    categories = {}
+    if len(summary) == 2:
+        for name in ("Java Heap", "Native Heap", "Code", "Stack", "Graphics",
+                     "Private Other", "System"):
+            row = re.search(r"^\s*" + re.escape(name) + r":\s*(\d+)\b",
+                            summary[1], re.M)
+            if row:
+                categories[name] = int(row.group(1))
+    return {"pss_kib": int(match.group(1)),
+            "app_summary_pss_kib": categories}
+
+
+def sample_memory():
+    started = time.monotonic_ns()
+    memory = adb("shell", "dumpsys", "meminfo", PACKAGE)
+    finished = time.monotonic_ns()
+    return {**parse_memory(memory), "memory_start_ns": started,
+            "memory_end_ns": finished}
+
+
+def sample(*, activity_profile=False):
+    if activity_profile:
+        measured = sample_memory()
+        memory = None
+    else:
+        memory = adb("shell", "dumpsys", "meminfo", PACKAGE)
+        measured = {"pss_kib": parse_memory(memory)["pss_kib"]}
     cpu = adb("shell", "dumpsys", "cpuinfo")
     match_cpu = re.search(r"([\d.]+)%\s+\d+/" + re.escape(PACKAGE) + r"(?:\s*:|\s)", cpu)
     cpu_percent = float(match_cpu.group(1)) if match_cpu else None
@@ -75,7 +103,7 @@ def sample():
         cpu_percent = measure_proc_cpu()
     if cpu_percent is not None and (not math.isfinite(cpu_percent) or cpu_percent < 0):
         raise RuntimeError("Invalid CPU sample")
-    return {"pss_kib": int(match.group(1)), "cpu_percent_sample": cpu_percent}
+    return {**measured, "cpu_percent_sample": cpu_percent}
 
 def select(name, ordinal):
     target = f"{name} Tab {ordinal} of 3"

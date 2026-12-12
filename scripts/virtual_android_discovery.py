@@ -17,7 +17,8 @@ import threading
 import time
 
 from benchmark_android_cold_launch import adb, PACKAGE, ACTIVITY, file_sha256
-from profile_android_resources import sample, select
+from profile_android_resources import sample, sample_memory, select
+from activity_memory_profile import ActivityMemoryProfile
 from smoke_android_fresh_grid import nodes, label, tap
 from smoke_android_upgrade import fixture_pdf, home_ready, wait_node
 from quality_release_evidence import MAX_PSS_KIB, MAX_PSS_DELTA_KIB
@@ -118,6 +119,8 @@ def main():
               "commit": os.environ.get("GITHUB_SHA"), "apk_sha256": file_sha256(a.apk),
               "physical_battery_and_heat": "NOT_TESTED", "checks": {}}
     checks = report["checks"]
+    profile = ActivityMemoryProfile()
+    idle = []
     stop = threading.Event()
     active = []
     errors = []
@@ -148,27 +151,34 @@ def main():
         checks["fixture_files"] = total
         checks["fixture_pdfs"] = pdfs
         # Begin measuring after launch, while discovery and UI interaction are active.
+        profile.begin("cold_launch_and_home_ready")
         start = time.monotonic()
         adb("shell", "am", "start", "-W", "-n", ACTIVITY)
         def collect():
             while not stop.is_set():
                 try:
-                    active.append(sample())
+                    active.append(sample(activity_profile=True))
                 except Exception as error:
                     errors.append(str(error))
                 stop.wait(1)
         worker = threading.Thread(target=collect, daemon=True)
         worker.start()
         home_ready(no_recovery_prompt=True)
+        profile.checkpoint(sample_memory)
+        profile.begin("phone_open_and_initial_discovery_search")
         select("Phone", 1)
         search(PREFIX)
         wait_count(PDF_COUNT)
         checks["cold_loaded_scan_ms"] = round((time.monotonic() - start) * 1000)
+        profile.checkpoint(sample_memory)
         # The precise count proves every distinct fixture PDF is indexed once.
         checks["initial_pdf_count"] = PDF_COUNT
+        profile.begin("single_pdf_search")
         search(PREFIX + "09999")
         wait_count(1)
         checks["last_fixture_visible"] = True
+        profile.checkpoint(sample_memory)
+        profile.begin("empty_live_search")
         # Create, rename, move and delete in an already discovered .nomedia tree.
         search(LIVE)
         wait_count(0)
@@ -176,23 +186,35 @@ def main():
         live = ROOT + "/arbitrary_000/Sent/Private/nested/" + LIVE + ".pdf"
         renamed = ROOT + "/arbitrary_000/Sent/Private/nested/" + LIVE + "renamed.pdf"
         moved = ROOT + "/arbitrary_099/Sent/Private/nested/" + LIVE + "renamed.pdf"
+        profile.checkpoint(sample_memory)
+        profile.begin("live_create")
         start = time.monotonic()
         adb("shell", "cp", source, live)
         wait_count(1)
         checks["live_create_ms"] = round((time.monotonic() - start) * 1000)
+        profile.checkpoint(sample_memory)
+        profile.begin("live_rename_and_search")
         adb("shell", "mv", live, renamed)
         search(LIVE + "renamed")
         wait_count(1)
         checks["rename_visible"] = True
+        profile.checkpoint(sample_memory)
+        profile.begin("live_move")
         adb("shell", "mv", renamed, moved)
         wait_count(1)
         require(adb("shell", f"test ! -e {renamed} && test -f {moved} && echo moved") == "moved", "Move failed")
         checks["move_filesystem_and_unique_row"] = True
+        profile.checkpoint(sample_memory)
+        profile.begin("live_delete")
         adb("shell", "rm", moved)
         wait_count(0)
         checks["delete_visible"] = True
+        profile.checkpoint(sample_memory)
+        profile.begin("search_all_10000_pdfs")
         search(PREFIX)
         wait_count(PDF_COUNT)
+        profile.checkpoint(sample_memory)
+        profile.begin("repeated_home_grid_phone_navigation")
         # Keep the large dataset loaded across repeated UI transitions.
         for _ in range(10):
             select("Home", 2)
@@ -204,24 +226,37 @@ def main():
         worker.join(timeout=30)
         require(not worker.is_alive(), "Resource sampler did not finish")
         require(not errors, f"Resource sampling failed: {errors}")
+        profile.checkpoint(sample_memory)
+        profile.begin("background")
         # The same process is retained across background and foreground.
         pid = adb("shell", "pidof", PACKAGE)
         require(bool(pid), "App process missing")
         adb("shell", "input", "keyevent", "KEYCODE_HOME")
         time.sleep(5)
+        profile.checkpoint(sample_memory)
+        profile.begin("foreground_resume")
         start = time.monotonic()
         adb("shell", "am", "start", "-W", "-n", ACTIVITY)
         home_ready(no_recovery_prompt=True)
         require(adb("shell", "pidof", PACKAGE) == pid, "Process restarted during resume")
         checks["foreground_resume_ms"] = round((time.monotonic() - start) * 1000)
+        profile.checkpoint(sample_memory)
+        profile.begin("return_home_and_idle")
         select("Home", 2)
-        idle = []
         time.sleep(5)
         for _ in range(3):
-            idle.append(sample())
+            idle.append(sample(activity_profile=True))
             time.sleep(2)
+        profile.end()
         report["active_samples"] = active
         report["idle_samples"] = idle
+        # Write raw totals even when the existing budget assertion raises.
+        report["observed_total_pss"] = {
+            "peak_pss_kib": max(x["pss_kib"] for x in active + idle),
+            "initial_pss_kib": active[0]["pss_kib"],
+            "last_idle_pss_kib": idle[-1]["pss_kib"],
+            "retained_pss_delta_kib": idle[-1]["pss_kib"] - active[0]["pss_kib"],
+            "max_pss_kib": MAX_PSS_KIB, "max_delta_kib": MAX_PSS_DELTA_KIB}
         report["resources"] = verify_resources(active, idle)
         # Diagnostic only; no conversion to physical energy or temperature.
         report["battery_diagnostics"] = adb("shell", "dumpsys", "batterystats", PACKAGE)
@@ -229,6 +264,7 @@ def main():
         report["frame_diagnostics"] = adb("shell", "dumpsys", "gfxinfo", PACKAGE)
         require(all(report[k].strip() for k in ("battery_diagnostics", "thermal_diagnostics", "frame_diagnostics")),
                 "Missing emulator diagnostics")
+        profile.begin("process_restart_and_inventory_recovery", process_epoch=1)
         adb("shell", "am", "force-stop", PACKAGE)
         adb("shell", "am", "start", "-W", "-n", ACTIVITY)
         home_ready(no_recovery_prompt=True)
@@ -236,6 +272,8 @@ def main():
         search(PREFIX)
         wait_count(PDF_COUNT)
         checks["restart_pdf_count"] = PDF_COUNT
+        profile.checkpoint(sample_memory)
+        profile.end()
         require(adb("shell", "sha256sum", source).split()[0] == checks["fixture_pdf_sha256"], "Original PDF modified")
         checks["original_pdf_preserved"] = True
         report["status"] = "passed"
@@ -260,9 +298,19 @@ def main():
         stop.set()
         if worker is not None:
             worker.join(timeout=30)
+        profile.end()
         report.setdefault("active_samples", active)
+        report.setdefault("idle_samples", idle)
         report["sampling_errors"] = errors
+        report["activity_memory_profile"] = profile.summarize(active + idle)
         a.output.write_text(json.dumps(report, indent=2) + "\n")
+        # The artifact is retained even on failure; compact log output makes
+        # phase analysis possible without downloading a private ZIP artifact.
+        print("Total RAM evidence:", json.dumps(report.get("observed_total_pss", {})), flush=True)
+        print("Activity RAM evidence:", json.dumps({
+            k: v for k, v in report["activity_memory_profile"].items()
+            if k != "checkpoint_samples"
+        }), flush=True)
 
 
 if __name__ == "__main__":
