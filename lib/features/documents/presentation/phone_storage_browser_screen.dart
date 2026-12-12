@@ -237,7 +237,9 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
         _previewPending = false;
         final path = _selectedFolderPath;
         if (path == null || widget.isLoading || widget.cacheScope.isEmpty ||
-            !(widget.resources?.allowOptionalMaintenance ?? true)) return;
+            !(widget.resources?.allowOptionalMaintenance ?? true)) {
+          return;
+        }
         await _saveSelectedFolderPreview(path);
       }
     } finally {
