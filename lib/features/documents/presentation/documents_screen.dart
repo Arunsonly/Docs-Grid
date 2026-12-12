@@ -90,6 +90,17 @@ class _PhoneFullScanResult {
   final DateTime verifiedAt;
 }
 
+/// Verified Android publication, scoped to the same grants and Grid root.
+/// It borrows the immutable list already owned by the publishing screen.
+class _PhoneInventoryPublication {
+  const _PhoneInventoryPublication({required this.owner, required this.roots,
+    required this.boundary, required this.result});
+  final Object owner;
+  final List<Map<String, String>> roots;
+  final String boundary;
+  final _PhoneFullScanResult result;
+}
+
 class _DocumentsScreenState extends State<DocumentsScreen>
     with WidgetsBindingObserver {
   bool get _isStartupHome =>
@@ -137,7 +148,16 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   bool _phoneScanPending = false;
   bool _phonePatchInFlight = false;
   bool _phoneRefreshAfterBusy = false;
-  bool _phoneResumeCheckPending = false;
+  bool _localPhoneResumeCheckPending = false;
+  bool get _phoneResumeCheckPending => _sharedAndroidRefresh
+      ? _phoneCoordinator.resumePending : _localPhoneResumeCheckPending;
+  set _phoneResumeCheckPending(bool value) {
+    if (_sharedAndroidRefresh) {
+      _phoneCoordinator.resumePending = value;
+    } else {
+      _localPhoneResumeCheckPending = value;
+    }
+  }
   DateTime? _phoneFullVerifiedAt;
   Map<String, Object?> _phoneFullVerifiedVolumes = const {};
   String? _phoneFullVerifiedBoundary;
@@ -145,7 +165,17 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   String? _phoneEntriesBoundary;
   bool _phoneInventoryComplete = false;
   bool _phoneMediaStoreReady = false;
-  final PhoneRefreshQueue _phoneChangeQueue = PhoneRefreshQueue();
+  final PhoneRefreshQueue _localPhoneChangeQueue = PhoneRefreshQueue();
+  // Keep isolated test/provider screens and iOS folder selection independent.
+  bool get _sharedAndroidRefresh => _phoneAndroid &&
+      !widget.favoritesOnly && !widget.recentOnly &&
+      (widget.phoneOnly || _isStartupHome);
+  PhoneRefreshQueue get _phoneChangeQueue => _sharedAndroidRefresh
+      ? _phoneCoordinator.refreshQueue : _localPhoneChangeQueue;
+  final Object _phonePublicationOwner = Object();
+  int? _phoneAdoptedRevision;
+  StreamSubscription<Object>? _phonePublicationSubscription;
+  StreamSubscription<void>? _phoneRefreshReleasedSubscription;
   StreamSubscription<void>? _libraryChangesSubscription;
   StreamSubscription<void>? _phoneRecentOpenedSubscription;
   Timer? _libraryRefreshDebounce;
@@ -225,6 +255,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
     WidgetsBinding.instance.addObserver(this);
     _phoneCoordinator.attach();
+    if (_sharedAndroidRefresh) {
+      _phonePublicationSubscription = _phoneCoordinator.publications.listen(
+        _acceptPhonePublication,
+      );
+      _phoneRefreshReleasedSubscription = _phoneCoordinator.refreshReleased.listen((_) {
+        if (mounted && widget.active) _queuePhoneChangeRefresh();
+      });
+    }
     unawaited(_loadPhoneStarred());
     _storageChangesSubscription =
         (widget.phoneChangesForTesting ?? _phoneStorage.storageChanges).listen(
@@ -271,8 +309,16 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     if (!oldWidget.active && widget.active && !widget.phoneOnly) {
       unawaited(_loadPhoneRecent());
     }
+    if (!oldWidget.active && widget.active && _sharedAndroidRefresh &&
+        _phoneAdoptedRevision != _phoneCoordinator.revision &&
+        !_phoneChangeQueue.hasPending && !_phoneResumeCheckPending) {
+      // A partial or different-scope publication may have been rejected by
+      // this tab. Revalidate on activation rather than exposing it as current.
+      _phoneResumeCheckPending = true;
+    }
     if (!oldWidget.active && widget.active &&
-        _phoneRefreshPendingWhileHidden) {
+        (_phoneRefreshPendingWhileHidden || _phoneChangeQueue.hasPending ||
+            _phoneResumeCheckPending)) {
       _phoneRefreshPendingWhileHidden = false;
       _queuePhoneChangeRefresh();
     }
@@ -448,7 +494,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   void _queuePhoneChangeRefresh() {
-    if (!mounted || (!_phoneChangeQueue.hasPending && !_phoneResumeCheckPending)) return;
+    if (!mounted || !widget.active || _phoneScanLoading || _phonePatchInFlight ||
+        (!_phoneChangeQueue.hasPending && !_phoneResumeCheckPending)) return;
     _phoneRefreshDebounce?.cancel();
     _phoneRefreshDebounce = Timer(const Duration(milliseconds: 450), () {
       if (mounted) unawaited(_refreshPhoneStorageFromChanges());
@@ -508,6 +555,22 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _refreshPhoneStorageFromChanges() async {
+    if (!_sharedAndroidRefresh) {
+      await _drainPhoneStorageChanges();
+      return;
+    }
+    if (!mounted || !widget.active) return;
+    // A tab switch must not start a second patch/persistence pipeline while
+    // the old active tab is still finishing its batch. The backlog is shared.
+    if (!_phoneCoordinator.tryBeginRefresh()) return;
+    try {
+      await _drainPhoneStorageChanges();
+    } finally {
+      _phoneCoordinator.endRefresh();
+    }
+  }
+
+  Future<void> _drainPhoneStorageChanges() async {
     if (!mounted) return;
     if (!widget.active) {
       _phoneRefreshPendingWhileHidden = true;
@@ -519,6 +582,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       _phoneRefreshAfterBusy = true;
       return;
     }
+    final batchRevision = _phoneCoordinator.revision;
     final batch = _phoneChangeQueue.take();
     final resumeCheck = _phoneResumeCheckPending;
     _phoneResumeCheckPending = false;
@@ -528,6 +592,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       try {
         if (batch.hasChanges || !await _canReusePhoneFullBaseline()) {
           if (mounted) await _scanPhoneStorage(openBrowser: false);
+        } else if (_phoneCoordinator.revision == batchRevision) {
+          _phoneAdoptedRevision = batchRevision;
         }
       } finally {
         _phonePatchInFlight = false;
@@ -593,6 +659,21 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         return;
       }
       final change = deltaReceipt.value;
+      if (_sharedAndroidRefresh) {
+        final currentBoundary = await storage.gridStorageBoundary();
+        final currentRoots = await storage.accessibleStorageRoots();
+        final permitted = await storage.hasAllFilesAccess();
+        if (!mounted) return;
+        if (!permitted || currentBoundary.signature != _gridBoundary.signature ||
+            jsonEncode(currentRoots) != jsonEncode(_phoneLastRoots)) {
+          await _scanPhoneStorage(openBrowser: false);
+          return;
+        }
+        if (!_phoneCoordinator.isLatest(deltaReceipt.sequence)) {
+          _phoneChangeQueue.add(null);
+          return;
+        }
+      }
       if (change['complete'] != true) {
         await _scanPhoneStorage(openBrowser: false);
         return;
@@ -625,6 +706,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       };
       if (!patch.changed &&
           patch.entries.length == _phoneEntries.length) {
+        if (_phoneCoordinator.revision == batchRevision &&
+            deltaReceipt.revision == batchRevision) {
+          _phoneAdoptedRevision = batchRevision;
+        }
         return;
       }
       setState(() {
@@ -644,6 +729,25 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           _publishPhonePdfStorage();
         }
       });
+      // A complete, current batch is shared without a second observer
+      // query, patch, or Recent/cache pipeline on the other mounted tab.
+      if (_sharedAndroidRefresh && _phoneInventoryComplete &&
+          deltaReceipt.revision == batchRevision &&
+          _phoneEntriesBoundary == _gridBoundary.signature) {
+        _publishPhoneInventory(_PhoneFullScanResult(
+          entries: _phoneEntries, volumes: _phoneLastMediaVolumes,
+          mediaStoreComplete: _phoneMediaStoreReady,
+          inventoryComplete: _phoneInventoryComplete,
+          directDiscoveryComplete: true, inaccessibleRoots: 0,
+          verifiedAt: _phoneFullVerifiedAt ?? DateTime.now(),
+        ), _phoneLastRoots, _gridBoundary.signature,
+            deltaReceipt.sequence, batchRevision);
+      } else if (_sharedAndroidRefresh &&
+          deltaReceipt.revision != batchRevision) {
+        // A new notice arrived before the scoped query acquired its lease.
+        // Do not certify a different tab's baseline with that partial batch.
+        _phoneChangeQueue.add(null);
+      }
       // This is a proven complete MediaStore baseline plus scoped changes,
       // not a partial scan; keep Recent discovery and the saved cache in sync.
       final scopes = <String, List<Map<String, Object?>>>{
@@ -700,6 +804,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       StartupTimeline.setHomeVisible(false);
     }
     WidgetsBinding.instance.removeObserver(this);
+    _phonePublicationSubscription?.cancel();
+    _phoneRefreshReleasedSubscription?.cancel();
     _phoneCoordinator.detach();
     _storageChangesSubscription?.cancel();
     _libraryChangesSubscription?.cancel();
@@ -1102,6 +1208,49 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
+  void _publishPhoneInventory(_PhoneFullScanResult result,
+      List<Map<String, String>> roots, String boundary, int sequence,
+      int revision) {
+    if (!_sharedAndroidRefresh || !result.inventoryComplete ||
+        !result.mediaStoreComplete || _phoneHasAllFilesAccess != true) return;
+    final published = _phoneCoordinator.publish(_PhoneInventoryPublication(
+      owner: _phonePublicationOwner, roots: roots,
+      boundary: boundary, result: result,
+    ), revision: revision, sequence: sequence);
+    if (published) {
+      _phoneAdoptedRevision = revision;
+    } else {
+      _phoneChangeQueue.add(null);
+    }
+  }
+
+  void _acceptPhonePublication(Object notice) {
+    if (!mounted || notice is! _PhoneInventoryPublication ||
+        identical(notice.owner, _phonePublicationOwner) ||
+        _phoneHasAllFilesAccess != true ||
+        _phoneEntriesBoundary != notice.boundary ||
+        _gridBoundary.signature != notice.boundary ||
+        jsonEncode(_phoneLastRoots) != jsonEncode(notice.roots) ||
+        !notice.result.inventoryComplete || !notice.result.mediaStoreComplete) {
+      return;
+    }
+    final result = notice.result;
+    _phoneAdoptedRevision = _phoneCoordinator.revision;
+    // This publication has already passed the producing screen's permission,
+    // roots, boundary and coordinator-revision checks. Do not clone rows.
+    setState(() {
+      _phoneEntries = result.entries;
+      _phoneLastMediaVolumes = result.volumes;
+      _phoneMediaStoreReady = true;
+      _phoneInventoryComplete = true;
+      _phoneScanCompleted = true;
+      _phoneFullVerifiedAt = result.verifiedAt;
+      _phoneFullVerifiedVolumes = result.volumes;
+      _phoneFullVerifiedBoundary = notice.boundary;
+      _publishPhonePdfStorage();
+    });
+  }
+
   Future<void> _scanPhoneStorage({required bool openBrowser,
       bool reuseCurrent = false}) async {
     final storage = _phoneStorage;
@@ -1294,13 +1443,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 } catch (_) {
                   // Recent metadata is optional; user PDFs and scan remain intact.
                 }
-                if (mounted) {
+                if (mounted && !_sharedAndroidRefresh) {
                   setState(() {
-                  // Publish only immutable metadata; the final pass may add
-                  // independently verified provider and recycled-folder rows.
-                  _phoneEntries = _sharePhoneInventory(roots, boundary, entries);
-                  _phoneScanCompleted = true;
-                });
+                    _phoneEntries = _sharePhoneInventory(roots, boundary, entries);
+                    _phoneScanCompleted = true;
+                  });
                 }
               }
             } catch (_) {
@@ -1526,6 +1673,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         _phoneScanCompleted = true;
         _publishPhonePdfStorage();
       });
+      _publishPhoneInventory(result, roots, boundary.signature,
+          receipt.sequence, receipt.revision);
       if (!widget.phoneOnly) {
         // A Phone-owned shared job still updates Home's Recent view.
         unawaited(_loadRecentDocuments());

@@ -102,6 +102,38 @@ void main() {
         reuseCurrent: true)).value, 2);
   });
 
+  test('one refresh lease across tab switches, with a shared bounded queue', () {
+    final coordinator = PhoneScanCoordinator()..attach()..attach();
+    expect(coordinator.tryBeginRefresh(), isTrue);
+    coordinator.refreshQueue.add(null);
+    expect(coordinator.tryBeginRefresh(), isFalse);
+    expect(coordinator.refreshQueue.hasPending, isTrue);
+    coordinator.endRefresh();
+    expect(coordinator.tryBeginRefresh(), isTrue);
+    expect(coordinator.refreshQueue.take().requiresFullRefresh, isTrue);
+    expect(coordinator.refreshQueue.hasPending, isFalse);
+    coordinator.endRefresh();
+    coordinator.detach();
+    coordinator.detach();
+  });
+
+  test('publication shares identity and rejects invalidated revisions', () async {
+    final coordinator = PhoneScanCoordinator()..attach();
+    final seen = <Object>[];
+    final listener = coordinator.publications.listen(seen.add);
+    final receipt = await coordinator.run(key: 'full:a',
+        work: () async => [1, 2]);
+    expect(coordinator.publish(receipt.value, revision: receipt.revision,
+        sequence: receipt.sequence), isTrue);
+    expect(identical(seen.single, receipt.value), isTrue);
+    coordinator.invalidate();
+    expect(coordinator.publish(receipt.value, revision: receipt.revision,
+        sequence: receipt.sequence), isFalse);
+    expect(seen, hasLength(1));
+    await listener.cancel();
+    coordinator.detach();
+  });
+
   test('partial result never becomes reusable complete baseline', () async {
     final coordinator = PhoneScanCoordinator()..attach();
     await coordinator.run(key: 'full:a', work: () async => false,

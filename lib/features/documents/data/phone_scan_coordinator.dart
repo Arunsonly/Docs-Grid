@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'phone_refresh_queue.dart';
+
 /// One event-driven executor per storage service. No background isolate,
 /// persistent timer, or polling. Existing bounded observer queues are the
 /// source of pending work. Jobs share a result only for the same scope and
@@ -16,11 +18,44 @@ class PhoneScanCoordinator {
   _ScanFlight? _active;
   _ScanFlight? _current;
 
+  /// A single bounded observer backlog for the Android Home/Phone pair.
+  final refreshQueue = PhoneRefreshQueue();
+  bool resumePending = false;
+  bool _refreshBusy = false;
+  final _publications = StreamController<Object>.broadcast(sync: true);
+  final _refreshReleased = StreamController<void>.broadcast(sync: true);
+  Stream<Object> get publications => _publications.stream;
+  Stream<void> get refreshReleased => _refreshReleased.stream;
+
+  int get revision => _revision;
+  bool tryBeginRefresh() {
+    if (_refreshBusy) return false;
+    _refreshBusy = true;
+    return true;
+  }
+
+  void endRefresh() {
+    _refreshBusy = false;
+    _refreshReleased.add(null);
+  }
+
+  /// Publication is synchronous and not retained by the bus. A stale
+  /// operation may finish, but cannot replace the other tab's inventory.
+  bool publish(Object value, {required int revision, required int sequence}) {
+    if (revision != _revision || !isLatest(sequence)) return false;
+    _publications.add(value);
+    return true;
+  }
+
   void attach() => _clients++;
 
   void detach() {
     if (_clients == 0) return;
-    if (--_clients == 0) invalidate();
+    if (--_clients == 0) {
+      invalidate();
+      refreshQueue.take();
+      resumePending = false;
+    }
   }
 
   /// Storage notices, grant changes and explicit refreshes invalidate reuse.
