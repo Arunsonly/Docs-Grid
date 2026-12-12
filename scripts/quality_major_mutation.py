@@ -21,8 +21,11 @@ CASES = [
      "if (_enabled && !_authenticating && shouldLock(_backgroundAt, time, _timeout))",
      "test/major_feature_security_contract_test.dart", "canceled native authentication"),
     ("discovery_skip_unindexed", "lib/features/documents/data/phone_whatsapp_pdf_discovery.dart",
-     "if (seen.contains(_key(row)) ||", "if (!seen.contains(_key(row)) ||",
+     "if (seen.contains(key) ||", "if (!seen.contains(key) ||",
      "test/phone_pdf_path_independent_discovery_test.dart", "discovers actual nomedia descendants"),
+    ("nomedia_only", "lib/features/documents/data/phone_whatsapp_pdf_discovery.dart",
+     "if (!onlyNoMedia || excluded) {", "if (true) {",
+     "test/phone_pdf_path_independent_discovery_test.dart", "healthy MediaStore reads PDFs only under actual nomedia markers"),
     ("watch_budget", "lib/features/documents/data/phone_whatsapp_pdf_discovery.dart",
      "watchDirectories: watch.take(maxWatchDirectories)", "watchDirectories: watch",
      "test/phone_pdf_path_independent_discovery_test.dart", "watcher budget does not truncate PDF discovery"),
@@ -48,7 +51,7 @@ def run(test):
     return p.returncode, events
 
 def main():
-    report = {"scope":"eight major feature and PDF discovery targeted mutants", "mutants":[]}
+    report = {"scope":"nine major feature and PDF discovery targeted mutants", "mutants":[]}
     out = Path("quality-reports/major-mutation.json")
     out.parent.mkdir(exist_ok=True)
     try:
