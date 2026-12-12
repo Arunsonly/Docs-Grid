@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -311,15 +312,19 @@ class StorageLocationService {
 
   final _phoneIndexInFlight = <String, Future<Map<String, Object?>>>{};
 
-  /// One in-flight MediaStore query per Grid boundary. Home and Phone get
-  /// independent row maps and cannot mutate each other's snapshot.
-  Future<Map<String, Object?>> queryPhonePdfIndex({String scope = ''}) async {
+  /// One in-flight query per boundary. Read-only consumers share the same
+  /// frozen rows; callers requiring mutable maps retain the original contract.
+  Future<Map<String, Object?>> queryPhonePdfIndex({
+    String scope = '',
+    bool sharedReadOnly = false,
+  }) async {
     if (!_isAndroid) {
       throw UnsupportedError('MediaStore indexing is available on Android only.');
     }
     final current = _phoneIndexInFlight.putIfAbsent(scope, _readPhonePdfIndex);
     try {
       final snapshot = await current;
+      if (sharedReadOnly) return snapshot;
       final entries = snapshot['entries'] as List<Map<String, Object?>>;
       final volumes = snapshot['volumes'] as Map<String, Object?>;
       return {
@@ -343,7 +348,21 @@ class StorageLocationService {
     if (value == null) {
       throw StateError('Android did not return a valid MediaStore PDF index.');
     }
-    return normalizePhonePdfIndexResponse(value);
+    final normalized = normalizePhonePdfIndexResponse(value);
+    final entries = normalized['entries'] as List<Map<String, Object?>>;
+    final volumes = normalized['volumes'] as Map<String, Object?>;
+    return Map<String, Object?>.unmodifiable({
+      'entries': List<Map<String, Object?>>.unmodifiable(
+          entries.map((row) => UnmodifiableMapView<String, Object?>(row))),
+      'volumes': Map<String, Object?>.unmodifiable({
+        for (final entry in volumes.entries)
+          entry.key: entry.value is Map
+              ? Map<String, Object?>.unmodifiable(
+                  Map<String, Object?>.from(entry.value as Map))
+              : entry.value,
+      }),
+      'complete': normalized['complete'],
+    });
   }
 
   /// Query only precisely identified, permission-authorized MediaStore rows.

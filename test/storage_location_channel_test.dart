@@ -40,6 +40,35 @@ void main() {
     expect(calls, 2);
   });
 
+  test('read-only Home and Phone consumers share immutable rows without copies', () async {
+    final storage = StorageLocationService.forTesting(TargetPlatform.android);
+    final release = Completer<void>();
+    var calls = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'queryPhonePdfIndex');
+      calls++;
+      await release.future;
+      return {'complete': true, 'volumes': <String, Object?>{},
+        'entries': [{'name': 'a.pdf', 'uri': 'content://media/external_primary/file/1'}]};
+    });
+    final a = storage.queryPhonePdfIndex(scope: 'same', sharedReadOnly: true);
+    final b = storage.queryPhonePdfIndex(scope: 'same', sharedReadOnly: true);
+    final mutable = storage.queryPhonePdfIndex(scope: 'same');
+    release.complete();
+    final results = await Future.wait([a, b, mutable]);
+    expect(calls, 1);
+    expect(identical(results[0], results[1]), isTrue);
+    final first = results[0]['entries'] as List<Map<String, Object?>>;
+    final second = results[1]['entries'] as List<Map<String, Object?>>;
+    expect(identical(first, second), isTrue);
+    expect(identical(first.single, second.single), isTrue);
+    expect(() => first.single['name'] = 'bad.pdf', throwsUnsupportedError);
+    expect(() => first.clear(), throwsUnsupportedError);
+    final independent = results[2]['entries'] as List<Map<String, Object?>>;
+    independent.single['name'] = 'changed.pdf';
+    expect(first.single['name'], 'a.pdf');
+  });
+
   test('watch registration returns the native count and fails closed', () async {
     final storage = StorageLocationService.forTesting(TargetPlatform.android);
     final calls = <Object?>[];

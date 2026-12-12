@@ -1169,7 +1169,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
       if (_phoneAndroid && hasAllFilesAccess) {
         try {
-          final index = await storage.queryPhonePdfIndex(scope: boundary.signature);
+          final index = await storage.queryPhonePdfIndex(
+              scope: boundary.signature, sharedReadOnly: true,
+            );
           final indexed = boundary.filterEntries(
               index['entries'] as List<Map<String, Object?>>);
           final complete = index['complete'] == true;
@@ -1181,7 +1183,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             if (mounted) {
               await _updatePhoneWatches(discovery);
             }
-            final direct = discovery.copyRows();
+            final direct = discovery.rows;
             directDiscoveryComplete = discovery.complete;
             final verified = <Map<String, Object?>>[...indexed, ...direct];
             final visible = directDiscoveryComplete ? verified :
@@ -1290,7 +1292,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         if (mounted) await _updatePhoneWatches(discovery);
         localFallbackUsed = true;
         directDiscoveryComplete = discovery.complete;
-        final fresh = discovery.copyRows();
+        final fresh = discovery.rows;
         final visible = directDiscoveryComplete ? fresh :
             PhoneWhatsAppPdfDiscovery.retainUnverifiedDirectRows(
               fresh: fresh, previous: previousDirectRows, boundary: boundary,
