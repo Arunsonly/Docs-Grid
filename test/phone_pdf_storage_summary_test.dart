@@ -45,6 +45,18 @@ void main() {
     expect(PhonePdfStorageSummary.fromEntries([]).complete, isTrue);
   });
 
+  test('partial discovery cannot certify a zero or cached byte total', () {
+    final empty = PhonePdfStorageSummary.fromEntries([], inventoryComplete: false);
+    expect(empty.knownBytes, 0);
+    expect(empty.complete, isFalse);
+    final cached = PhonePdfStorageSummary.fromEntries([
+      {...pdf('cached.pdf', 12), 'isUnverified': true},
+      pdf('fresh.pdf', 3),
+    ]);
+    expect(cached.knownBytes, 15);
+    expect(cached.complete, isFalse);
+  });
+
   test('existing delta additions, deletions and size changes update the total', () {
     final a = pdf('A.pdf', 10);
     final b = pdf('B.pdf', 20);

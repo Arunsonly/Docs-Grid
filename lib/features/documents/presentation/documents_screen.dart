@@ -123,6 +123,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   Map<String, Object?> _phoneFullVerifiedVolumes = const {};
   String? _phoneFullVerifiedBoundary;
   String? _phoneSummaryBoundary;
+  String? _phoneEntriesBoundary;
+  bool _phoneInventoryComplete = false;
   bool _phoneMediaStoreReady = false;
   final PhoneRefreshQueue _phoneChangeQueue = PhoneRefreshQueue();
   StreamSubscription<void>? _libraryChangesSubscription;
@@ -150,7 +152,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   // Calculate only when a new index is published, never during widget build.
   void _publishPhonePdfStorage() {
     if (_isStartupHome) {
-      _phonePdfStorage = PhonePdfStorageSummary.fromEntries(_phoneEntries);
+      _phonePdfStorage = PhonePdfStorageSummary.fromEntries(
+        _phoneEntries, inventoryComplete: _phoneInventoryComplete,
+      );
       _phoneSummaryBoundary = _gridBoundary.signature;
     }
   }
@@ -606,7 +610,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         final priorSummary = _phonePdfStorage;
         final previousLength = _phoneEntries.length;
         _phoneEntries = patch.entries;
-        if (_isStartupHome && priorSummary != null &&
+        if (_isStartupHome && priorSummary != null && _phoneInventoryComplete &&
             _phoneSummaryBoundary == _gridBoundary.signature &&
             filteredExisting.length == previousLength) {
           _phonePdfStorage = priorSummary.applyChanges(
@@ -644,10 +648,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       } catch (_) {
         // Recent shortcuts are optional and never block the Phone index.
       }
-      await _persistPhoneStorageIndexCache(
-        _phoneLastRoots, patch.entries,
-        mediaStoreVolumes: _phoneLastMediaVolumes,
-      );
+      // A complete local delta cannot certify an incomplete SAF inventory.
+      if (_phoneInventoryComplete) {
+        await _persistPhoneStorageIndexCache(
+          _phoneLastRoots, patch.entries,
+          mediaStoreVolumes: _phoneLastMediaVolumes,
+        );
+      }
     } catch (_) {
       // Permission change, provider timeout or ambiguous delta: use the
       // established safe full index, never infer that PDFs were deleted.
@@ -938,6 +945,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (!mounted) return false;
       setState(() {
         _phoneEntries = cached;
+        _phoneEntriesBoundary = boundary.signature;
+        _phoneInventoryComplete = true;
         _phoneScanCompleted = true;
         _publishPhonePdfStorage();
       });
@@ -1085,8 +1094,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       // Always resolve the currently selected Grid root before exposing cached
       // or freshly indexed Phone files. This does not move or delete PDFs.
       final boundary = await storage.gridStorageBoundary();
-      if (_phoneSummaryBoundary != boundary.signature && mounted) {
-        setState(() => _phonePdfStorage = null);
+      if (_phoneEntriesBoundary != boundary.signature && mounted) {
+        setState(() {
+          _phonePdfStorage = null;
+          _phoneEntries = [];
+          _phoneEntriesBoundary = null;
+          _phoneInventoryComplete = false;
+        });
       }
       _gridBoundary = boundary;
       var hasAllFilesAccess = false;
@@ -1115,6 +1129,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           if (mounted) {
             setState(() {
             _phoneEntries = [];
+            _phoneEntriesBoundary = null;
+            _phoneInventoryComplete = false;
             _phonePdfStorage = null;
             _phoneScanCompleted = false;
           });
@@ -1143,6 +1159,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         if (mounted) {
           setState(() {
           _phoneEntries = [];
+          _phoneEntriesBoundary = null;
+          _phoneInventoryComplete = false;
           _phonePdfStorage = null;
           _phoneScanCompleted = true;
         });
@@ -1154,8 +1172,17 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       // fast current index for shared volumes, including removable volumes.
       final sameRoots = roots.map((root) => root['uri']).join('|') ==
           _phoneLastRoots.map((root) => root['uri']).join('|');
-      if (!sameRoots && mounted) setState(() => _phonePdfStorage = null);
-      final cacheRestored = sameRoots && _phonePdfStorage != null
+      if (!sameRoots && mounted) {
+        setState(() {
+          _phonePdfStorage = null;
+          _phoneEntries = [];
+          _phoneEntriesBoundary = null;
+          _phoneInventoryComplete = false;
+        });
+      }
+      // Phone and Home both retain their own in-memory rows. The Home-only
+      // summary is not a valid indicator of whether Phone already has a cache.
+      final cacheRestored = sameRoots && _phoneEntriesBoundary == boundary.signature
           ? true : await _restorePhoneStorageIndexCache(roots, boundary);
       // Cache is only eligible if its granted roots and Grid boundary
       // match the live scope. Never carry old rows across a grant change.
@@ -1380,8 +1407,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
       // Never replace a previously verified cache with an incomplete
       // local discovery result. A failed directory is not an empty directory.
-      if (directDiscoveryComplete && !providerScanIncomplete &&
-          inaccessibleRoots == 0) {
+      final inventoryComplete = directDiscoveryComplete && !providerScanIncomplete &&
+          inaccessibleRoots == 0;
+      if (inventoryComplete) {
         if (mediaStoreVolumes.isNotEmpty) {
           await _persistPhoneStorageIndexCache(
             roots,
@@ -1405,6 +1433,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
       setState(() {
         _phoneEntries=boundary.filterEntries(entries);
+        _phoneEntriesBoundary = boundary.signature;
+        _phoneInventoryComplete = inventoryComplete;
         _phoneScanCompleted = true;
         _publishPhonePdfStorage();
       });

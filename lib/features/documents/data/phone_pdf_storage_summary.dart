@@ -25,14 +25,17 @@ class PhonePdfStorageSummary {
   }
 
   factory PhonePdfStorageSummary.fromEntries(
-      Iterable<Map<String, Object?>> entries) {
+      Iterable<Map<String, Object?>> entries, {
+      bool inventoryComplete = true,
+  }) {
     var bytes = 0;
-    var complete = true;
+    var complete = inventoryComplete;
     for (final entry in entries) {
       if (entry['isInaccessible'] == true ||
           entry['isInaccessibleSummary'] == true ||
           entry['isIncomplete'] == true ||
-          entry['isSizeIncomplete'] == true) {
+          entry['isSizeIncomplete'] == true ||
+          entry['isUnverified'] == true) {
         complete = false;
       }
       // Folder rows include aggregate sizes; counting them duplicates PDFs.
