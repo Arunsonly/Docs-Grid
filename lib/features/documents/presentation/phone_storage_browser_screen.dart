@@ -80,12 +80,17 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
   bool _sortAscending = true;
   int _sortRevision = 0;
   List<Map<String, Object?>>? _groupedEntries;
+  String? _groupedRoot;
   StorageSortField? _groupedSortField;
   bool? _groupedSortAscending;
   Map<String, List<Map<String, Object?>>>? _groupedCache;
   List<Map<String, Object?>>? _cachedPdfRows;
   List<Map<String, Object?>>? _cachedPdfSource;
   FolderPreview? _savedSelectedPreview;
+  int _previewRevision = 0;
+  int _scopeRevision = 0;
+  bool _writingPreview = false;
+  bool _previewPending = false;
   // Phone's complete indexed metadata is already available. Build only the
   // first visible rows; reveal later rows progressively on demand.
   static const int _renderPageSize = 60;
@@ -158,32 +163,46 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
       oldWidget.resources?.removeListener(_releaseObsoleteViews);
       widget.resources?.addListener(_releaseObsoleteViews);
     }
-    if (widget.resources?.restricted ?? false) {
+    final sourceChanged = !identical(oldWidget.entries, widget.entries);
+    final scopeChanged = oldWidget.cacheScope != widget.cacheScope;
+    final viewChanged = sourceChanged || scopeChanged || oldWidget.rootName != widget.rootName;
+    final selected = _selectedFolderPath;
+    if (viewChanged || oldWidget.isLoading != widget.isLoading) {
+      // Invalidate pending reads by number only. A read must not retain the
+      // inventory or win a race against a newer list at the same path.
+      _previewRevision++;
+      _previewPending = false;
+      _savedSelectedPreview = null;
       _releaseObsoleteViews();
     }
-    final selected = _selectedFolderPath;
-    if (oldWidget.cacheScope != widget.cacheScope) {
+    if (scopeChanged) {
+      _scopeRevision++;
       _folderLimitBeforeSearch = null;
       _resetVisiblePages();
       _selectedPdfUris.clear();
       _isSelectingPdfs = false;
-    } else if (oldWidget.entries != widget.entries) {
-      // Selection must never act on stale URIs after a Phone refresh/move.
-      final existing = widget.entries.where(_isPdfFile)
-          .map((entry) => entry['uri'] as String).toSet();
-      _selectedPdfUris.removeWhere((uri) => !existing.contains(uri));
+    } else if (sourceChanged && _selectedPdfUris.isNotEmpty) {
+      // O(selected) temporary space, no extra inventory-wide URI set.
+      final missing = Set<String>.of(_selectedPdfUris);
+      for (final row in _pdfs) {
+        missing.remove(row['uri']);
+        if (missing.isEmpty) break;
+      }
+      _selectedPdfUris.removeAll(missing);
     }
-    if (selected != null && oldWidget.cacheScope != widget.cacheScope) {
-      _savedSelectedPreview = null;
+    if (selected == null) return;
+    if (widget.isLoading && (viewChanged || !oldWidget.isLoading)) {
       unawaited(_restoreSelectedPreview(selected));
     }
-    if (selected != null && oldWidget.entries != widget.entries) {
+    if (viewChanged || (oldWidget.isLoading && !widget.isLoading)) {
       _scheduleSelectedPreviewWrite(selected);
     }
   }
 
   void _selectFolder(String path) {
     setState(() {
+      _previewRevision++;
+      _previewPending = false;
       _selectedFolderPath = path;
       _selectedPdfUris.clear();
       _isSelectingPdfs = false;
@@ -192,46 +211,65 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
       _visiblePdfLimit = _renderPageSize;
       _hasMorePdfRows = false;
     });
-    // Let Flutter paint the newly selected folder before any cache work.
-    _scheduleSelectedPreviewWrite(path);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _selectedFolderPath == path) {
-        unawaited(_restoreSelectedPreview(path));
-      }
-    });
+    if (widget.isLoading) {
+      unawaited(_restoreSelectedPreview(path));
+    } else {
+      _scheduleSelectedPreviewWrite(path);
+    }
   }
 
   void _scheduleSelectedPreviewWrite(String path) {
+    if (widget.cacheScope.isEmpty || widget.isLoading) return;
+    final revision = _previewRevision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _selectedFolderPath == path) {
-        unawaited(_saveSelectedFolderPreview(path));
-      }
+      if (!mounted || _previewRevision != revision || _selectedFolderPath != path) return;
+      // Keep only a dirty bit behind an active write, never a queue of
+      // historical previews. Resolve the current path and rows at drain time.
+      _previewPending = true;
+      if (!_writingPreview) unawaited(_drainSelectedPreview());
     });
   }
 
+  Future<void> _drainSelectedPreview() async {
+    _writingPreview = true;
+    try {
+      while (mounted && _previewPending) {
+        _previewPending = false;
+        final path = _selectedFolderPath;
+        if (path == null || widget.isLoading || widget.cacheScope.isEmpty ||
+            !(widget.resources?.allowOptionalMaintenance ?? true)) return;
+        await _saveSelectedFolderPreview(path);
+      }
+    } finally {
+      _writingPreview = false;
+    }
+  }
+
   Future<void> _restoreSelectedPreview(String path) async {
-    if (widget.cacheScope.isEmpty ||
+    if (!widget.isLoading || widget.cacheScope.isEmpty ||
         (_directPdfFolders[path]?.isNotEmpty ?? false)) {
       return;
     }
+    final revision = _previewRevision;
     final scope = widget.cacheScope;
     final saved = await FolderPreviewCache.read(
       FolderPreviewCache.phoneKey(scope, path),
     );
-    if (saved == null || !mounted ||
+    if (saved == null || !mounted || revision != _previewRevision ||
+        !widget.isLoading ||
         _selectedFolderPath != path || widget.cacheScope != scope) {
       return;
     }
     setState(() => _savedSelectedPreview = saved);
   }
 
-  Future<void> _saveSelectedFolderPreview(String path) async {
-    if (widget.cacheScope.isEmpty ||
-        !(widget.resources?.allowOptionalMaintenance ?? true)) {
-      return;
-    }
+  // Do not keep the grouped file list across asynchronous disk I/O.
+  Future<void> _saveSelectedFolderPreview(String path) {
     final files = _directPdfFolders[path];
-    if (files == null || files.isEmpty) return;
+    if (files == null || files.isEmpty ||
+        files.length > FolderPreviewCache.maxItemsPerFolder) {
+      return Future<void>.value();
+    }
     final preview = FolderPreview(
       key: FolderPreviewCache.phoneKey(widget.cacheScope, path),
       savedAt: DateTime.now().toUtc(),
@@ -245,17 +283,19 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
             ),
       ],
     );
-    await FolderPreviewCache.write(preview);
+    return FolderPreviewCache.write(preview);
   }
 
   // Do not discard current search, grouping, selected folder or scroll.
   // Only drop derived views that no longer match their source inventory.
-  void _releaseObsoleteViews() {
-    if (!identical(_cachedPdfSource, widget.entries)) {
+  void _releaseObsoleteViews({bool disposing = false}) {
+    if (disposing || !identical(_cachedPdfSource, widget.entries)) {
       _cachedPdfRows = null;
       _cachedPdfSource = null;
     }
-    if (!identical(_groupedEntries, widget.entries)) {
+    if (disposing || !identical(_groupedEntries, widget.entries) ||
+        _groupedRoot != widget.rootName) {
+      _groupedRoot = null;
       _groupedCache = null;
       _groupedEntries = null;
       _groupedSortField = null;
@@ -266,6 +306,9 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
   @override
   void dispose() {
     widget.resources?.removeListener(_releaseObsoleteViews);
+    _previewPending = false;
+    _savedSelectedPreview = null;
+    _releaseObsoleteViews(disposing: true);
     _searchController.dispose();
     super.dispose();
   }
@@ -405,6 +448,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     final cached = _groupedCache;
     if (cached != null &&
         identical(_groupedEntries, widget.entries) &&
+        _groupedRoot == widget.rootName &&
         _groupedSortField == _sortField &&
         _groupedSortAscending == _sortAscending) {
       return cached;
@@ -465,6 +509,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
       for (final path in sorted)
         path: grouped[path]!..sort(_comparePdfs),
     };
+    _groupedRoot = widget.rootName;
     _groupedEntries = widget.entries;
     _groupedSortField = _sortField;
     _groupedSortAscending = _sortAscending;
@@ -607,6 +652,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     if (_selectionBusy) return;
     final chosen = _selectedPdfRows();
     if (chosen.isEmpty) return;
+    final scope = _scopeRevision;
     setState(() => _selectionBusy = true);
     var changed = false;
     try {
@@ -632,7 +678,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
                       chosen.single['name'] as String) ?? false
                 : false);
       }
-      if (!mounted) return;
+      if (!mounted || scope != _scopeRevision) return;
       if (changed) {
         _clearPdfSelection();
         await widget.onRefresh?.call();
@@ -738,6 +784,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
   ) async {
     final uri = entry['uri'] as String;
     final name = entry['name'] as String;
+    final scope = _scopeRevision;
     var sourceChanged = false;
     if (action == 'move') {
       sourceChanged = await widget.onMovePdf?.call(uri, name) ?? false;
@@ -756,7 +803,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     } else if (action == 'trash') {
       sourceChanged = await widget.onTrashPdf?.call(uri, name) ?? false;
     }
-    if (!sourceChanged || !mounted) return;
+    if (!sourceChanged || !mounted || scope != _scopeRevision) return;
     if (widget.embedded) {
       // A mutation changes the listing, not the user's navigation path.
       // The folder may legitimately become empty after the last PDF is removed.
@@ -774,6 +821,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     final display = external
         ? _normalizePath(original)
         : folderPath.isEmpty ? widget.rootName : _displayPath(folderPath);
+    final scope = _scopeRevision;
     final openFolder = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -791,7 +839,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
         ],
       ),
     );
-    if (openFolder == true && mounted) {
+    if (openFolder == true && mounted && scope == _scopeRevision) {
       _selectFolder(folderPath.isEmpty ? 'Internal' : folderPath);
     }
   }
@@ -810,6 +858,8 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
 
   void _returnToPhoneFolders() {
     setState(() {
+      _previewRevision++;
+      _previewPending = false;
       _selectedFolderPath = null;
       _isSelectingPdfs = false;
       _selectedPdfUris.clear();

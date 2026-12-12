@@ -1864,6 +1864,43 @@ void main() {
       await disposeScreen(tester);
     });
 
+    testWidgets('Pushed Home browser follows coalesced changes and permission revocation',
+        (tester) async {
+      await startHomePhone(tester);
+      final scans = count('queryPhonePdfIndex');
+      await bulkTap(tester, find.text('Phone PDFs'));
+      await ready(tester, () => find.byType(PhoneStorageBrowserScreen).evaluate().length == 1);
+      await tick(tester);
+      final state = tester.state(find.byType(PhoneStorageBrowserScreen));
+      expect(pdfUris(tester), [one]);
+      delta = {'complete': true, 'entries': [pdf(one, 'Current.pdf')],
+        'volumes': volumes(2), 'touchedUris': [one], 'touchedPaths': <String>[],
+        'mountedVolumes': ['external_primary']};
+      for (var i = 0; i < 12; i++) {
+        notify();
+      }
+      await ready(tester, () => browser(tester).entries.any((row) => row['name'] == 'Current.pdf'));
+      await tick(tester);
+      expect(count('queryPhonePdfChanges'), 1);
+      expect(count('queryPhonePdfIndex'), scans);
+      expect(tester.state(find.byType(PhoneStorageBrowserScreen)), same(state));
+      allowed = false;
+      roots = [];
+      for (final phase in [AppLifecycleState.inactive, AppLifecycleState.hidden,
+          AppLifecycleState.paused, AppLifecycleState.hidden,
+          AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        tester.binding.handleAppLifecycleStateChanged(phase);
+      }
+      await ready(tester, () => browser(tester).entries.isEmpty);
+      expect(browser(tester).cacheScope, isEmpty);
+      expect(count('requestAllFilesAccess'), 0);
+      expect(tester.state(find.byType(PhoneStorageBrowserScreen)), same(state));
+      expect(await db.query('documents'), isEmpty);
+      await tester.pageBack();
+      await tick(tester);
+      await disposeScreen(tester);
+    });
+
     testWidgets('Home Phone metric opens real indexed browser without starting another full scan', (tester) async {
       prepareOriginal();
       rows.add(pdf(two, 'Policy two.pdf'));

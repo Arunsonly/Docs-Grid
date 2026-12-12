@@ -86,16 +86,18 @@ void main() {
     // Inactive tabs are offstage, not disposed or rescanned on every switch.
     expect(find.byType(FoldersScreen, skipOffstage: false), findsOneWidget);
 
-    await tester.tap(find.text('Home').last);
-    await tester.pump();
-    await tester.tap(find.text('Grid').last);
-    await tester.pump();
-    expect(tester.state(find.byType(FoldersScreen)), same(gridState));
+    for (var cycle = 0; cycle < 3; cycle++) {
+      await tester.tap(find.text('Home').last);
+      await tester.pump();
+      await tester.tap(find.text('Grid').last);
+      await tester.pump();
+      expect(tester.state(find.byType(FoldersScreen)), same(gridState));
 
-    await tester.tap(find.text('Phone').last);
-    await tester.pump();
-    expect(tester.state(find.byType(PhoneStorageBrowserScreen)),
-        same(phoneState));
+      await tester.tap(find.text('Phone').last);
+      await tester.pump();
+      expect(tester.state(find.byType(PhoneStorageBrowserScreen)),
+          same(phoneState));
+    }
     expect(tester.takeException(), isNull);
   });
 

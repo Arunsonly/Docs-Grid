@@ -197,7 +197,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   String _recentFilter = 'grid';
   // Separate from Recent so switching views preserves each selected source.
   String _starredFilter = 'phone';
-  List<Map<String, Object?>> _phoneEntries = [];
+  // One owner. The pushed Home browser lives on another route, so a Home
+  // setState alone cannot replace the inventory captured by that route.
+  final _phoneInventory = ValueNotifier<List<Map<String, Object?>>>(const []);
+  List<Map<String, Object?>> get _phoneEntries => _phoneInventory.value;
+  set _phoneEntries(List<Map<String, Object?>> rows) {
+    _phoneInventory.value = rows;
+  }
 
   List<Map<String, Object?>> _sharePhoneInventory(
       List<Map<String, String>> roots, GridStorageBoundary boundary,
@@ -821,6 +827,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     _phonePublicationSubscription?.cancel();
     _phoneRefreshReleasedSubscription?.cancel();
     _phoneCoordinator.detach();
+    _phoneInventory.dispose();
     _storageChangesSubscription?.cancel();
     _libraryChangesSubscription?.cancel();
     _phoneRecentOpenedSubscription?.cancel();
@@ -1042,7 +1049,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     // not walk the whole storage tree a second time.
     if (_phoneScanCompleted) {
       await _showRecursiveStoragePdfs(
-          _phoneIOS ? 'Files' : 'Internal Storage', _phoneEntries);
+          _phoneIOS ? 'Files' : 'Internal Storage');
       return;
     }
     await _scanPhoneStorage(openBrowser: true);
@@ -1382,9 +1389,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           ? true : await _restorePhoneStorageIndexCache(roots, boundary);
       // Cache is only eligible if its granted roots and Grid boundary
       // match the live scope. Never carry old rows across a grant change.
+      // Capture the immutable list, not a filtered copy of the full index.
+      // Apply the same boundary check only if a partial result needs fallback.
       final previousDirectRows = cacheRestored
-          ? boundary.filterEntries(_phoneEntries)
-          : <Map<String, Object?>>[];
+          ? _phoneEntries.where((row) => !boundary.isManagedEntry(row))
+          : const <Map<String, Object?>>[];
       // Capture platform and service while the requesting widget is mounted.
       // The shared scan may outlive that widget if another tab still needs it.
       final android = _phoneAndroid;
@@ -1705,9 +1714,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         unawaited(_loadRecentDocuments());
       }
       if (openBrowser && !widget.phoneOnly) {
-        await _showRecursiveStoragePdfs(
-            _phoneIOS ? 'Files' : 'Internal Storage',
-            visibleEntries);
+        // The route owns its own lifetime. Finish this scan now so that
+        // queued storage notices can reach the browser while it is open.
+        unawaited(_showRecursiveStoragePdfs(
+            _phoneIOS ? 'Files' : 'Internal Storage'));
       }
       if(inaccessibleRoots>0 && mounted) _message('$inaccessibleRoots granted location(s) could not be read; they were not marked empty.');
       if (!directDiscoveryComplete && mounted) {
@@ -1737,25 +1747,38 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
-  Future<void> _showRecursiveStoragePdfs(String rootName, List<Map<String, Object?>> entries, {String initialPath = ''}) async {
+  // The last roots may still describe the revoked grant while a scan exits.
+  // Do not allow a cold preview or a pending action to reuse that scope.
+  String get _phoneBrowserScope {
+    if (_phoneEntriesBoundary == null || _phoneEntriesBoundary != _gridBoundary.signature) {
+      return '';
+    }
+    return '${_phoneLastRoots.map((root) => root['uri'] ?? '').join('|')}'
+        '|grid:${_gridBoundary.signature}';
+  }
+
+  Future<void> _showRecursiveStoragePdfs(String rootName,
+      {String initialPath = ''}) async {
     if (!mounted) return;
     await Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (_) => PhoneStorageBrowserScreen(
-        rootName: rootName, entries: entries, onOpenPdf: _openExternalStoragePdf,
-        resources: _phoneCoordinator.resources,
-        onMovePdf: _movePhonePdfToGrid,
-        onMoveWithinPhone: _movePhonePdfWithinPhone,
-        onRenamePdf: _renamePhonePdf,
-        onSharePdf: _sharePhonePdf,
-        onShareSelectedPdfs: _sharePhoneSelectedPdfs,
-        onMoveSelectedWithinPhone: _movePhoneSelectedWithinPhone,
-        onTrashSelectedPdfs: _trashPhoneSelectedPdfs,
-        onToggleStarPdf: _recordExternalFavorite,
-        starredUris: _phoneStarredUris,
-        onTrashPdf: _trashPhonePdf,
-        initialPath: initialPath,
-        cacheScope: '${_phoneLastRoots.map((root) => root['uri'] ?? '').join('|')}'
-            '|grid:${_gridBoundary.signature}',
+      builder: (_) => ListenableBuilder(
+        listenable: _phoneInventory,
+        builder: (_, _) => PhoneStorageBrowserScreen(
+          rootName: rootName, entries: _phoneEntries, onOpenPdf: _openExternalStoragePdf,
+          resources: _phoneCoordinator.resources,
+          onMovePdf: _movePhonePdfToGrid,
+          onMoveWithinPhone: _movePhonePdfWithinPhone,
+          onRenamePdf: _renamePhonePdf,
+          onSharePdf: _sharePhonePdf,
+          onShareSelectedPdfs: _sharePhoneSelectedPdfs,
+          onMoveSelectedWithinPhone: _movePhoneSelectedWithinPhone,
+          onTrashSelectedPdfs: _trashPhoneSelectedPdfs,
+          onToggleStarPdf: _recordExternalFavorite,
+          starredUris: _phoneStarredUris,
+          onTrashPdf: _trashPhonePdf,
+          initialPath: initialPath,
+          cacheScope: _phoneBrowserScope,
+        ),
       ),
     ));
   }
@@ -1893,7 +1916,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     );
     if (showFolder == true && mounted) {
       await _showRecursiveStoragePdfs(
-        'Internal Storage', _phoneEntries, initialPath: path,
+        'Internal Storage', initialPath: path,
       );
     }
   }
@@ -3770,8 +3793,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         embedded: true,
         active: widget.active,
         onBackAtRoot: widget.onBackAtRoot,
-        cacheScope: '${_phoneLastRoots.map((root) => root['uri'] ?? '').join('|')}'
-            '|grid:${_gridBoundary.signature}',
+        cacheScope: _phoneBrowserScope,
         // Keep the last usable index visible while refresh continues silently.
         isLoading: _phoneScanLoading && _phoneEntries.isEmpty,
         onRefresh: () {
@@ -4151,14 +4173,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                       ),
                     ),
                   if (matches.isNotEmpty)
-                    ListView.separated(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                      itemCount: visibleCount,
-                      separatorBuilder: (_, _) => const SizedBox(height: 6),
-                      itemBuilder: (_, index) => _homePhoneSearchTile(matches[index]),
-                    ),
+                    _visiblePhoneMatches(matches, visibleCount),
                   if (visibleCount < matches.length)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
@@ -4439,6 +4454,21 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           ]),
         ),
       ),
+    );
+  }
+
+  // The lazy builder must not pin thousands of off-page results. Once
+  // paging beyond the first page, avoid progressively larger copies.
+  Widget _visiblePhoneMatches(List<Map<String, Object?>> results, int count) {
+    final matches = count <= _homePhoneSearchPageSize && count * 2 < results.length
+        ? results.sublist(0, count) : results;
+    return ListView.separated(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+      itemCount: count,
+      separatorBuilder: (_, _) => const SizedBox(height: 6),
+      itemBuilder: (_, index) => _homePhoneSearchTile(matches[index]),
     );
   }
 

@@ -404,7 +404,21 @@ void main() {
       await tester.tap(find.text('Old policy.pdf'));
       await tick(tester);
       expect(opened,isEmpty);
+      // Same path, same grant, newer verified inventory. A later cold
+      // read must not resurrect the old in-memory preview.
+      await render('grant-one', [], loading:false);
+      expect(find.text('Old policy.pdf'), findsNothing);
+      await tester.runAsync(() => FolderPreviewCache.write(FolderPreview(
+        key:key, savedAt:DateTime.now(), items:const [
+          FolderPreviewItem(name:'New preview.pdf',isFolder:false),
+        ],
+      )));
+      await render('grant-one', []);
+      await wait(tester, find.text('New preview.pdf'));
+      expect(find.text('Old policy.pdf'), findsNothing);
+      expect(opened,isEmpty);
       await render('grant-two',[]);
+      expect(find.text('New preview.pdf'),findsNothing);
       expect(find.text('Old policy.pdf'),findsNothing);
       expect(find.text('Saved folder preview · verifying PDFs'),findsNothing);
       final live=File('${root.path}/current.pdf')..writeAsStringSync('%PDF-1.4 current');
