@@ -275,14 +275,15 @@ class StorageLocationService {
   /// Replace foreground FileObserver hints with verified discovery paths.
   /// Native code rechecks permissions and containment. Unsupported platforms
   /// and providers continue to use the existing reconciliation path.
-  Future<void> updateLocalPdfWatchDirectories(List<String> paths) async {
-    if (!_isAndroid) return;
+  Future<int> updateLocalPdfWatchDirectories(List<String> paths) async {
+    if (!_isAndroid) return 0;
     try {
-      await _channel.invokeMethod<int>('updateLocalPdfWatchDirectories', {
+      return await _channel.invokeMethod<int>('updateLocalPdfWatchDirectories', {
         'paths': paths,
-      });
+      }) ?? 0;
     } catch (_) {
       // A failed observer is not proof that a document does not exist.
+      return 0;
     }
   }
 

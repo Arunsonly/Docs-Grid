@@ -13,6 +13,7 @@ class PhonePdfDiscoverySnapshot {
     required Iterable<Map<String, Object?>> rows,
     required Iterable<String> watchDirectories,
     required this.complete,
+    required this.watchCoverageComplete,
   }) : rows = List.unmodifiable(rows.map((row) =>
             Map<String, Object?>.unmodifiable(row))),
        watchDirectories = List.unmodifiable(watchDirectories);
@@ -20,6 +21,7 @@ class PhonePdfDiscoverySnapshot {
   final List<Map<String, Object?>> rows;
   final List<String> watchDirectories;
   final bool complete;
+  final bool watchCoverageComplete;
 
   List<Map<String, Object?>> copyRows() =>
       rows.map((row) => Map<String, Object?>.of(row)).toList();
@@ -123,6 +125,7 @@ class PhoneWhatsAppPdfDiscovery {
     final otherDirectories = <String>{};
     var complete = true;
     var scanned = 0;
+    var directoryCount = 0;
     final discoveredKeys = <String>{};
 
     for (var index = 0; index < roots.length; index++) {
@@ -210,6 +213,7 @@ class PhoneWhatsAppPdfDiscovery {
               }
             }
           }
+          directoryCount++;
           final candidates = containsPdf ? pdfDirectories : otherDirectories;
           if (candidates.length < maxWatchDirectories) candidates.add(canonical);
         } on FileSystemException {
@@ -223,6 +227,8 @@ class PhoneWhatsAppPdfDiscovery {
     }
     final watch = <String>{...watchRoots, ...pdfDirectories, ...otherDirectories};
     return PhonePdfDiscoverySnapshot(rows: results,
-        watchDirectories: watch.take(maxWatchDirectories), complete: complete);
+        watchDirectories: watch.take(maxWatchDirectories), complete: complete,
+        watchCoverageComplete: complete && directoryCount <= maxWatchDirectories &&
+            watch.length <= maxWatchDirectories);
   }
 }

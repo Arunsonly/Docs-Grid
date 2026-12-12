@@ -145,6 +145,7 @@ void main() {
       volumes: const {}, indexed: const [], boundary: GridStorageBoundary(),
     );
     expect(snapshot.complete, isTrue);
+    expect(snapshot.watchCoverageComplete, isTrue);
     expect(snapshot.rows.map((row) => row['uri']),
         [high.uri.toString(), low.uri.toString()]);
     expect(snapshot.watchDirectories, containsAll([root.path, high.parent.path, low.parent.path]));
@@ -187,5 +188,6 @@ void main() {
     expect(snapshot.complete, isTrue);
     expect(snapshot.rows, hasLength(140));
     expect(snapshot.watchDirectories, hasLength(128));
+    expect(snapshot.watchCoverageComplete, isFalse);
   });
 }
