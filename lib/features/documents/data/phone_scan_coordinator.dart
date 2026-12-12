@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'phone_refresh_queue.dart';
+import 'phone_index_cache.dart';
 
 /// One event-driven executor per storage service. No background isolate,
 /// persistent timer, or polling. Existing bounded observer queues are the
@@ -20,6 +21,7 @@ class PhoneScanCoordinator {
 
   /// A single bounded observer backlog for the Android Home/Phone pair.
   final refreshQueue = PhoneRefreshQueue();
+  final indexCache = PhoneIndexCache();
   bool resumePending = false;
   bool _refreshBusy = false;
   final _publications = StreamController<Object>.broadcast(sync: true);
@@ -54,6 +56,7 @@ class PhoneScanCoordinator {
     if (--_clients == 0) {
       invalidate();
       refreshQueue.take();
+      indexCache.clear();
       resumePending = false;
     }
   }
@@ -64,6 +67,7 @@ class PhoneScanCoordinator {
   void invalidate() {
     _revision++;
     _current = null;
+    indexCache.invalidateRead();
   }
 
   bool isLatest(int sequence) => sequence >= _lastCompletedSequence;
