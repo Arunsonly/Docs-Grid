@@ -9,6 +9,7 @@ import '../../../core/storage/grid_storage_boundary.dart';
 import '../../../core/storage/storage_location_service.dart';
 import 'phone_direct_row.dart';
 import 'phone_scan_batch_budget.dart';
+import 'phone_resource_policy.dart';
 
 /// A read-only discovery pass. An inaccessible branch is not proof of deletion.
 class PhonePdfDiscoverySnapshot {
@@ -177,6 +178,7 @@ class PhoneWhatsAppPdfDiscovery {
     required Map<String, Object?> volumes,
     required List<Map<String, Object?>> indexed,
     required GridStorageBoundary boundary,
+    PhoneResourcePolicy? resources,
   }) {
     final seen = {for (final row in indexed)
       if (row['isDirectory'] != true) _key(row)};
@@ -207,6 +209,7 @@ class PhoneWhatsAppPdfDiscovery {
         final snapshot = await _walk(roots: roots, volumes: volumes,
             seen: seen, boundary: boundary, onlyNoMedia: true,
             targets: full ? null : targets,
+            resources: resources,
             observedPdfPaths: Set<String>.of(_observedPdfPaths));
         _noMediaRoots = <String>{
           if (!snapshot.complete) ..._noMediaRoots, ...snapshot.noMediaRoots,
@@ -280,6 +283,7 @@ class PhoneWhatsAppPdfDiscovery {
     required Map<String, Object?> volumes,
     required List<Map<String, Object?>> indexed,
     required GridStorageBoundary boundary,
+    PhoneResourcePolicy? resources,
   }) {
     final seen = {for (final row in indexed)
       if (row['isDirectory'] != true) _key(row)};
@@ -305,7 +309,7 @@ class PhoneWhatsAppPdfDiscovery {
       try {
         if (previous != null) await previous;
         return await _walk(roots: rootSnapshot, volumes: volumeSnapshot,
-            seen: seen, boundary: boundary);
+            seen: seen, boundary: boundary, resources: resources);
       } finally {
         if (identical(_walkTail, done.future)) _walkTail = null;
         done.complete();
@@ -323,6 +327,7 @@ class PhoneWhatsAppPdfDiscovery {
     required Set<String> seen,
     required GridStorageBoundary boundary,
     bool onlyNoMedia = false,
+    PhoneResourcePolicy? resources,
     Set<String>? targets,
     Set<String> observedPdfPaths = const {},
   }) async {
@@ -334,7 +339,9 @@ class PhoneWhatsAppPdfDiscovery {
     final pdfDirectories = <String>{};
     final otherDirectories = <String>{};
     var complete = true;
-    final batch = PhoneScanBatchBudget();
+    final batch = PhoneScanBatchBudget(
+      ceiling: resources == null ? null : () => resources.scanLimit,
+    );
     final workClock = Stopwatch()..start();
     var directoryCount = 0;
     final discoveredKeys = <String>{};

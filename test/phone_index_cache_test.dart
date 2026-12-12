@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:docs_grid/features/documents/data/phone_direct_row.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:docs_grid/features/documents/data/phone_index_cache.dart';
+import 'package:docs_grid/features/documents/data/phone_resource_policy.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -65,6 +66,30 @@ Future<void> _save(PhoneIndexCache cache, _CacheStorage storage,
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('pressure during a large cache write preserves every record', () async {
+    final dir = await Directory.systemTemp.createTemp('pressure-cache-');
+    addTearDown(() => dir.delete(recursive: true));
+    final policy = PhoneResourcePolicy();
+    addTearDown(policy.dispose);
+    final cache = PhoneIndexCache(directory: () async => dir, resources: policy);
+    final storage = _CacheStorage();
+    final data = List.generate(1501, (i) => PhoneDirectRow(
+        'file-$i.pdf', 'file:///a/$i.pdf', 'Internal/a', 'external_primary', i, 123));
+    var checks = 0;
+    await _save(cache, storage, data, 1, current: () {
+      if (++checks == 7) {
+        policy.didHaveMemoryPressure();
+      }
+      return true;
+    });
+    expect(policy.underPressure, isTrue);
+    expect(checks, greaterThan(10));
+    expect(await cache.readLocal(), storage.contents);
+    final decoded = jsonDecode(storage.contents!) as Map;
+    expect(decoded['entries'], data);
+    expect(dir.listSync(), hasLength(1));
+  });
 
   test('large verified cache round-trips, survives eviction and shrinks', () async {
     final dir = await Directory.systemTemp.createTemp('phone-index-');

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:docs_grid/core/storage/grid_storage_boundary.dart';
 import 'package:docs_grid/features/documents/data/phone_whatsapp_pdf_discovery.dart';
+import 'package:docs_grid/features/documents/data/phone_resource_policy.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -35,6 +36,35 @@ void main() {
     indexed: indexed,
     boundary: boundary ?? GridStorageBoundary(),
   );
+
+  test('pressure-limited scan discovers every PDF and reconciles a move', () async {
+    final policy = PhoneResourcePolicy();
+    addTearDown(policy.dispose);
+    final files = <File>[];
+    for (var i = 0; i < 100; i++) {
+      files.add(await pdf('hidden/source/f$i.pdf'));
+    }
+    await File('${root.path}/hidden/.nomedia').writeAsString('');
+    Future<PhonePdfDiscoverySnapshot> run() =>
+        PhoneWhatsAppPdfDiscovery.scan(
+          roots: [{'uri': root.uri.toString(), 'name': 'Internal'}],
+          volumes: const {}, indexed: const [],
+          boundary: GridStorageBoundary(), resources: policy,
+        );
+    final first = run();
+    policy.didHaveMemoryPressure();
+    final observed = await first;
+    expect(observed.complete, isTrue);
+    expect(observed.rows.map((row) => row['uri']),
+        unorderedEquals(files.map((file) => file.uri.toString())));
+    await Directory('${root.path}/hidden/destination').create();
+    files[0] = await files[0].rename('${root.path}/hidden/destination/moved.pdf');
+    final after = await run();
+    expect(after.complete, isTrue);
+    expect(after.rows.map((row) => row['uri']),
+        unorderedEquals(files.map((file) => file.uri.toString())));
+    expect(await files[0].readAsString(), '%PDF-1.4\n');
+  });
 
   test('discovers actual nomedia descendants in arbitrary and hidden paths', () async {
     final a = await pdf('unknown/.hidden/deep/a.PDF');

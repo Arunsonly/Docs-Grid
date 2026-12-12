@@ -1,7 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
+
 import 'phone_refresh_queue.dart';
 import 'phone_index_cache.dart';
+import 'phone_resource_policy.dart';
 
 /// One event-driven executor per storage service. No background isolate,
 /// persistent timer, or polling. Existing bounded observer queues are the
@@ -21,7 +24,9 @@ class PhoneScanCoordinator {
 
   /// A single bounded observer backlog for the Android Home/Phone pair.
   final refreshQueue = PhoneRefreshQueue();
-  final indexCache = PhoneIndexCache();
+  final resources = PhoneResourcePolicy();
+  late final indexCache = PhoneIndexCache(resources: resources);
+  WidgetsBinding? _resourceBinding;
   bool resumePending = false;
   bool _refreshBusy = false;
   final _publications = StreamController<Object>.broadcast(sync: true);
@@ -49,11 +54,25 @@ class PhoneScanCoordinator {
     return true;
   }
 
-  void attach() => _clients++;
+  void attach({WidgetsBinding? binding}) {
+    _clients++;
+    if (binding != null && _resourceBinding == null) {
+      _resourceBinding = binding;
+      binding.addObserver(resources);
+      final state = binding.lifecycleState;
+      // Detached before the first view is attached is not background work.
+      if (state != null && state != AppLifecycleState.detached) {
+        resources.didChangeAppLifecycleState(state);
+      }
+    }
+  }
 
   void detach() {
     if (_clients == 0) return;
     if (--_clients == 0) {
+      _resourceBinding?.removeObserver(resources);
+      _resourceBinding = null;
+      resources.reset();
       invalidate();
       refreshQueue.take();
       indexCache.clear();

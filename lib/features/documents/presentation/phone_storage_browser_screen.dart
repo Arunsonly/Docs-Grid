@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../core/widgets/storage_sort_controls.dart';
 import '../../../core/storage/folder_preview_cache.dart';
 
+import '../data/phone_resource_policy.dart';
 import 'document_thumbnail.dart';
 import 'selection_pdf_preview.dart';
 
@@ -32,6 +33,7 @@ class PhoneStorageBrowserScreen extends StatefulWidget {
     this.isLoading = false,
     this.onRefresh,
     this.cacheScope = '',
+    this.resources,
   });
 
   final String rootName;
@@ -61,6 +63,7 @@ class PhoneStorageBrowserScreen extends StatefulWidget {
   final Future<void> Function()? onRefresh;
   /// Identifies the granted storage roots, preventing stale cross-root reuse.
   final String cacheScope;
+  final PhoneResourcePolicy? resources;
 
   @override
   State<PhoneStorageBrowserScreen> createState() =>
@@ -137,6 +140,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
   void initState() {
     super.initState();
     _searchController = TextEditingController();
+    widget.resources?.addListener(_releaseObsoleteViews);
     unawaited(_restoreSortPreference());
     // Initial paths from MediaStore/Recent may include the synthetic
     // "Internal/" volume label; browser folder keys are root-relative.
@@ -150,6 +154,13 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
   @override
   void didUpdateWidget(covariant PhoneStorageBrowserScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.resources != widget.resources) {
+      oldWidget.resources?.removeListener(_releaseObsoleteViews);
+      widget.resources?.addListener(_releaseObsoleteViews);
+    }
+    if (widget.resources?.restricted ?? false) {
+      _releaseObsoleteViews();
+    }
     final selected = _selectedFolderPath;
     if (oldWidget.cacheScope != widget.cacheScope) {
       _folderLimitBeforeSearch = null;
@@ -215,7 +226,10 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
   }
 
   Future<void> _saveSelectedFolderPreview(String path) async {
-    if (widget.cacheScope.isEmpty) return;
+    if (widget.cacheScope.isEmpty ||
+        !(widget.resources?.allowOptionalMaintenance ?? true)) {
+      return;
+    }
     final files = _directPdfFolders[path];
     if (files == null || files.isEmpty) return;
     final preview = FolderPreview(
@@ -234,8 +248,24 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     await FolderPreviewCache.write(preview);
   }
 
+  // Do not discard current search, grouping, selected folder or scroll.
+  // Only drop derived views that no longer match their source inventory.
+  void _releaseObsoleteViews() {
+    if (!identical(_cachedPdfSource, widget.entries)) {
+      _cachedPdfRows = null;
+      _cachedPdfSource = null;
+    }
+    if (!identical(_groupedEntries, widget.entries)) {
+      _groupedCache = null;
+      _groupedEntries = null;
+      _groupedSortField = null;
+      _groupedSortAscending = null;
+    }
+  }
+
   @override
   void dispose() {
+    widget.resources?.removeListener(_releaseObsoleteViews);
     _searchController.dispose();
     super.dispose();
   }

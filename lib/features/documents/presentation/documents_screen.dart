@@ -255,7 +255,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       });
     }
     WidgetsBinding.instance.addObserver(this);
-    _phoneCoordinator.attach();
+    _phoneCoordinator.attach(binding: WidgetsBinding.instance);
     if (_sharedAndroidRefresh) {
       _phonePublicationSubscription = _phoneCoordinator.publications.listen(
         _acceptPhonePublication,
@@ -546,6 +546,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         roots: roots, volumes: current,
         indexed: _phoneEntries.where((row) => row['whatsappDirect'] != true).toList(),
         boundary: boundary,
+        resources: _phoneCoordinator.resources,
       );
       if (mounted) {
         await _updatePhoneWatches(discovery);
@@ -1417,6 +1418,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 final volumes = Map<String, Object?>.from(index['volumes'] as Map);
                 final discovery = await PhoneWhatsAppPdfDiscovery.scanSelective(
                   roots: roots, volumes: volumes, indexed: indexed, boundary: boundary,
+                  resources: _phoneCoordinator.resources,
                 );
                 await storage.updateLocalPdfWatchDirectories(discovery.watchDirectories);
                 final direct = discovery.rows;
@@ -1523,6 +1525,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               roots.any((root) => (root['uri'] ?? '').startsWith('file://'))) {
             final discovery = await PhoneWhatsAppPdfDiscovery.scan(
               roots: roots, volumes: const {}, indexed: const [], boundary: boundary,
+              resources: _phoneCoordinator.resources,
             );
             await storage.updateLocalPdfWatchDirectories(discovery.watchDirectories);
             localFallbackUsed = true;
@@ -1739,6 +1742,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     await Navigator.of(context).push<void>(MaterialPageRoute(
       builder: (_) => PhoneStorageBrowserScreen(
         rootName: rootName, entries: entries, onOpenPdf: _openExternalStoragePdf,
+        resources: _phoneCoordinator.resources,
         onMovePdf: _movePhonePdfToGrid,
         onMoveWithinPhone: _movePhonePdfWithinPhone,
         onRenamePdf: _renamePhonePdf,
@@ -3751,6 +3755,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       return PhoneStorageBrowserScreen(
         rootName: _phoneIOS ? 'Files' : 'Internal Storage',
         entries: _phoneEntries,
+        resources: _phoneCoordinator.resources,
         onOpenPdf: _openExternalStoragePdf,
         onMovePdf: _movePhonePdfToGrid,
         onMoveWithinPhone: _movePhonePdfWithinPhone,

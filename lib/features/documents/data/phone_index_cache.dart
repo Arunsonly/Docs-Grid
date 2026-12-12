@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/storage/storage_location_service.dart';
 
+import 'phone_resource_policy.dart';
+
 typedef PhoneCacheRows = List<Map<String, Object?>>;
 
 /// Cache work is owned by the storage-scoped scan coordinator. The live
@@ -20,7 +22,8 @@ class PhoneIndexCache {
   // preferences for the process lifetime. Keep only a marker in preferences.
   static const _disk = 'phone-index-file-v1';
   final Future<Directory> Function() _directory;
-  PhoneIndexCache({Future<Directory> Function()? directory})
+  final PhoneResourcePolicy? resources;
+  PhoneIndexCache({Future<Directory> Function()? directory, this.resources})
     : _directory = directory ?? getTemporaryDirectory;
 
   Future<File> _file() async => File('${(await _directory()).path}/$fileName');
@@ -50,12 +53,15 @@ class PhoneIndexCache {
           '${prefix.substring(0, prefix.length - 1)},"entries":[',
         );
         final rows = request.rows;
-        for (var i = 0; i < rows.length; i += 256) {
+        var i = 0;
+        while (i < rows.length) {
           if (!request.isCurrent()) return null;
-          final end = i + 256 < rows.length ? i + 256 : rows.length;
+          final limit = resources?.jsonLimit ?? 256;
+          final end = i + limit < rows.length ? i + limit : rows.length;
           final batch = jsonEncode(rows.sublist(i, end));
           if (i != 0) await handle.writeString(',');
           await handle.writeString(batch.substring(1, batch.length - 1));
+          i = end;
         }
         await handle.writeString(']}');
         await handle.flush();
