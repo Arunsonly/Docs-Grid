@@ -18,7 +18,7 @@ class _CacheStorage extends StorageLocationService {
 
   @override
   Future<Map<String, String>> portableDataLocationsIfAvailable() async =>
-      {if (parent != null) 'folderIndexUri': parent!};
+      {'folderIndexUri': ?parent};
 
   @override
   Future<String> findChildUri({
@@ -48,7 +48,7 @@ PhoneCacheRows rows(String name) =>
       Map<String, Object?>.unmodifiable({'name': name, 'uri': 'file:///$name'}),
     ]);
 
-Future<void> save(PhoneIndexCache cache, _CacheStorage storage,
+Future<void> _save(PhoneIndexCache cache, _CacheStorage storage,
     PhoneCacheRows entries, int sequence, {
     bool Function()? current, Future<bool> Function()? validate,
     Map<String, Object?> volumes = const {},
@@ -90,13 +90,13 @@ void main() {
     final cache = PhoneIndexCache();
     final storage = _CacheStorage();
     final data = rows('a.pdf');
-    await save(cache, storage, data, 1, volumes: {'primary': {'version': 1}});
-    await save(cache, storage, data, 2, volumes: {'primary': {'version': 1}});
+    await _save(cache, storage, data, 1, volumes: {'primary': {'version': 1}});
+    await _save(cache, storage, data, 2, volumes: {'primary': {'version': 1}});
     expect(storage.writes, 1);
-    await save(cache, storage, data, 3, volumes: {'primary': {'version': 2}});
+    await _save(cache, storage, data, 3, volumes: {'primary': {'version': 2}});
     expect(storage.writes, 2);
     storage.contents = null;
-    await save(cache, storage, data, 4, volumes: {'primary': {'version': 2}});
+    await _save(cache, storage, data, 4, volumes: {'primary': {'version': 2}});
     expect(storage.writes, 3);
     final prefs = await SharedPreferences.getInstance();
     final decoded = jsonDecode(prefs.getString(PhoneIndexCache.storageKey)!) as Map;
@@ -113,14 +113,14 @@ void main() {
       ..writeStarted = Completer<void>()
       ..releaseWrite = Completer<void>();
     var current = 1;
-    final first = save(cache, storage, rows('a.pdf'), 1,
+    final first = _save(cache, storage, rows('a.pdf'), 1,
         current: () => current == 1);
     await storage.writeStarted!.future;
     current = 2;
-    final second = save(cache, storage, rows('b.pdf'), 2,
+    final second = _save(cache, storage, rows('b.pdf'), 2,
         current: () => current == 2);
     current = 3;
-    final third = save(cache, storage, rows('c.pdf'), 3,
+    final third = _save(cache, storage, rows('c.pdf'), 3,
         current: () => current == 3);
     storage.releaseWrite!.complete();
     await Future.wait([first, second, third]);
@@ -133,14 +133,14 @@ void main() {
     final cache = PhoneIndexCache();
     final storage = _CacheStorage();
     final data = rows('a.pdf');
-    await save(cache, storage, data, 1, validate: () async => false);
-    await save(cache, storage, data, 2, current: () => false);
+    await _save(cache, storage, data, 1, validate: () async => false);
+    await _save(cache, storage, data, 2, current: () => false);
     expect(storage.writes, 0);
     storage.fail = true;
-    await save(cache, storage, data, 3);
+    await _save(cache, storage, data, 3);
     expect(storage.writes, 1);
     storage.fail = false;
-    await save(cache, storage, data, 4);
+    await _save(cache, storage, data, 4);
     expect(storage.writes, 2);
     expect(storage.contents, isNotNull);
   });
