@@ -244,6 +244,12 @@ void main() {
         'whatsappDirect': true, 'lastModified': 100};
     expect(PhonePdfDelta.sameDirectRows([direct], [direct]), isTrue);
     expect(PhonePdfDelta.sameDirectRows([direct], []), isFalse);
+    final other = {...direct, 'name': 'b.pdf', 'uri': 'file:///storage/b.pdf'};
+    expect(PhonePdfDelta.sameDirectRows([direct, other], [other, direct]), isTrue);
+    expect(PhonePdfDelta.sameDirectRows([direct, other], [direct, direct]), isFalse);
+    expect(PhonePdfDelta.sameDirectRows([direct, direct], [direct]), isFalse);
+    expect(PhonePdfDelta.sameDirectRows([direct],
+        [{...direct, 'uri': 'file:///changed/a.pdf'}]), isFalse);
     expect(PhonePdfDelta.sameDirectRows([direct],
         [{...direct, 'lastModified': 101}]), isFalse);
     expect(PhonePdfDelta.sameDirectRows([direct],

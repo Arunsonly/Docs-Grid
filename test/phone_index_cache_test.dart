@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:docs_grid/features/documents/data/phone_direct_row.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:docs_grid/features/documents/data/phone_index_cache.dart';
 import 'package:flutter/foundation.dart';
@@ -63,6 +65,51 @@ Future<void> _save(PhoneIndexCache cache, _CacheStorage storage,
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('large verified cache round-trips, survives eviction and shrinks', () async {
+    final dir = await Directory.systemTemp.createTemp('phone-index-');
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = PhoneIndexCache(directory: () async => dir);
+    final storage = _CacheStorage();
+    final data = List.generate(10000, (i) => PhoneDirectRow(
+        'फ़ाइल-$i.pdf', 'file:///a/$i.pdf', 'Internal/a', 'external_primary', i, 123));
+    await _save(cache, storage, data, 1);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(PhoneIndexCache.storageKey)!.length, lessThan(100));
+    expect(await cache.readLocal(), storage.contents);
+    final decoded = jsonDecode(storage.contents!) as Map;
+    expect(decoded['entries'], hasLength(10000));
+    expect(jsonEncode(decoded['entries']), jsonEncode(data));
+    expect(identical(PhoneDirectRow.freeze(data.first), data.first), isTrue);
+    expect(() => data.first.clear(), throwsUnsupportedError);
+    expect(() => data.first.remove('uri'), throwsUnsupportedError);
+    expect(() => data.first['name'] = 'x', throwsUnsupportedError);
+    expect(PhoneDirectRow.freeze({...data.first, 'isUnverified': true})
+        ['isUnverified'], isTrue);
+    await dir.listSync().single.delete();
+    expect(await cache.readLocal(), isNull);
+    await _save(cache, storage, data, 2);
+    expect(await cache.readLocal(), storage.contents);
+    await _save(cache, storage, rows('small.pdf'), 3);
+    expect(await cache.readLocal(), prefs.getString(PhoneIndexCache.storageKey));
+    expect(await cache.readLocal(), storage.contents);
+  });
+
+  test('superseded disk write preserves the verified snapshot', () async {
+    final dir = await Directory.systemTemp.createTemp('phone-cancel-');
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = PhoneIndexCache(directory: () async => dir);
+    final storage = _CacheStorage()..parent = null;
+    final data = List.filled(1025, rows('old.pdf').first);
+    await _save(cache, storage, data, 1);
+    final old = await cache.readLocal();
+    expect(old, contains('old.pdf'));
+    var checks = 0;
+    await _save(cache, storage, List.filled(1025, rows('new.pdf').first),
+        2, current: () => ++checks < 7);
+    expect(await cache.readLocal(), old);
+    expect(dir.listSync(), hasLength(1));
+  });
 
   test('matching readers share one decoded result and invalidation reloads', () async {
     final cache = PhoneIndexCache();

@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/storage/grid_storage_boundary.dart';
 import '../../../core/storage/storage_location_service.dart';
+import 'phone_direct_row.dart';
 import 'phone_scan_batch_budget.dart';
 
 /// A read-only discovery pass. An inaccessible branch is not proof of deletion.
@@ -18,8 +19,7 @@ class PhonePdfDiscoverySnapshot {
     required this.watchCoverageComplete,
     this.noMediaRoots = const [],
     this.noMediaWatches = const [],
-  }) : rows = List.unmodifiable(rows.map((row) =>
-            Map<String, Object?>.unmodifiable(row))),
+  }) : rows = List.unmodifiable(rows.map(PhoneDirectRow.freeze)),
        watchDirectories = List.unmodifiable(watchDirectories);
 
   // A selective pass only changes watcher metadata, not its verified rows.
@@ -368,12 +368,19 @@ class PhoneWhatsAppPdfDiscovery {
               roots[index]['name'] ?? 'External storage $index';
       if (boundary.isManagedPath(canonicalRoot, scanRootUri: raw)) continue;
       watchRoots.add(canonicalRoot);
+      String? lastParent;
+      var folder = label;
       Future<void> readPdf(File entity, {bool fromEvent = false}) async {
-        final relative = p.relative(entity.parent.path, from: canonicalRoot);
+        final parent = entity.parent.path;
+        if (lastParent != parent) {
+          final relative = p.relative(parent, from: canonicalRoot);
+          folder = relative == '.' ? label : '$label/$relative';
+          lastParent = parent;
+        }
         final row = <String, Object?>{
           'name': p.basename(entity.path),
           'uri': entity.uri.toString(),
-          'folderPath': relative == '.' ? label : '$label/$relative',
+          'folderPath': folder,
           'volumeName': volume,
           'isDirectory': false,
           'whatsappDirect': true,
@@ -398,11 +405,11 @@ class PhoneWhatsAppPdfDiscovery {
             if (!fromEvent) complete = false;
             return;
           }
-          row.addAll({
-            'sizeBytes': stat.size, 'sizeKnown': true,
-            'lastModified': stat.modified.millisecondsSinceEpoch,
-          });
-          if (discoveredKeys.add(key)) results.add(row);
+          if (discoveredKeys.add(key)) {
+            results.add(PhoneDirectRow(row['name'] as String,
+                row['uri'] as String, row['folderPath'] as String, volume,
+                stat.size, stat.modified.millisecondsSinceEpoch));
+          }
         } on FileSystemException {
           complete = false;
         }

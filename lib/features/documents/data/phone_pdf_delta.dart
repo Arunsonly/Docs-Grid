@@ -91,22 +91,27 @@ class PhonePdfDelta {
     Iterable<Map<String, Object?>> previous,
     Iterable<Map<String, Object?>> observed,
   ) {
-    final old = <String, Map<String, Object?>>{
-      for (final row in previous)
-        if (row['whatsappDirect'] == true)
-          '${row['volumeName']}:${row['folderPath']}/${row['name']}': row,
-    };
-    var count = 0;
+    // Compare the existing components without building two complete sets
+    // of concatenated path strings. Consume each verified identity once.
+    (Object?, Object?, Object?) key(Map<String, Object?> row) =>
+        (row['volumeName'], row['folderPath'], row['name']);
+    final old = <(Object?, Object?, Object?), Map<String, Object?>>{};
+    for (final row in previous) {
+      if (row['whatsappDirect'] != true) continue;
+      final id = key(row);
+      if (old.containsKey(id)) return false;
+      old[id] = row;
+    }
     for (final row in observed) {
       if (row['whatsappDirect'] != true) continue;
-      count++;
-      final prior = old['${row['volumeName']}:${row['folderPath']}/${row['name']}'];
-      if (prior == null || prior['sizeBytes'] != row['sizeBytes'] ||
+      final prior = old.remove(key(row));
+      if (prior == null || prior['uri'] != row['uri'] ||
+          prior['sizeBytes'] != row['sizeBytes'] ||
           prior['lastModified'] != row['lastModified']) {
         return false;
       }
     }
-    return count == old.length;
+    return old.isEmpty;
   }
 
   static PhonePdfDeltaResult apply({

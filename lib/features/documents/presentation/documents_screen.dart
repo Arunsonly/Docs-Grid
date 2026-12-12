@@ -1058,8 +1058,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       final cached = await coordinator.indexCache.load(
         scope: scope, revision: revision,
         read: () async {
-          final prefs = await SharedPreferences.getInstance();
-          String? raw = prefs.getString(PhoneIndexCache.storageKey);
+          String? raw = await coordinator.indexCache.readLocal();
           if (raw == null) {
             try {
               final locations = await storage.portableDataLocationsIfAvailable();

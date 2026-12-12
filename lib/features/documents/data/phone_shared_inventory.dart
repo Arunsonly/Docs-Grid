@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'phone_direct_row.dart';
+
 /// Shares equal, verified inventory snapshots without keeping a second strong
 /// reference alive after both screens release them. Never supplies old rows
 /// as current evidence: every publication must provide its own verified rows.
@@ -46,7 +48,7 @@ class PhoneSharedInventory {
       final prior = uri is String && !ambiguous.contains(uri)
           ? priorByUri[uri] : null;
       if (prior != null && mapEquals(prior, row)) return prior;
-      return Map<String, Object?>.unmodifiable(row);
+      return PhoneDirectRow.freeze(row);
     }));
     _scope = scope;
     _latest = WeakReference(shared);

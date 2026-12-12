@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,6 +15,59 @@ typedef PhoneCacheRows = List<Map<String, Object?>>;
 class PhoneIndexCache {
   static const storageKey = 'docsgrid_phone_storage_index_v1';
   static const fileName = 'phone_storage_index.json';
+
+  // Large JSON strings otherwise stay resident in both Dart and Android
+  // preferences for the process lifetime. Keep only a marker in preferences.
+  static const _disk = 'phone-index-file-v1';
+  final Future<Directory> Function() _directory;
+  PhoneIndexCache({Future<Directory> Function()? directory})
+    : _directory = directory ?? getTemporaryDirectory;
+
+  Future<File> _file() async => File('${(await _directory()).path}/$fileName');
+
+  Future<String?> readLocal() async {
+    final raw = (await SharedPreferences.getInstance()).getString(storageKey);
+    if (raw != _disk) return raw;
+    try {
+      return await (await _file()).readAsString();
+    } catch (_) {
+      // OS cache eviction is a miss. The portable copy remains eligible.
+      return null;
+    }
+  }
+
+  Future<File?> _writeLarge(
+    _CacheSave request,
+    Map<String, Object?> header,
+  ) async {
+    final file = await _file();
+    final temp = File('${file.path}.tmp');
+    try {
+      final handle = await temp.open(mode: FileMode.write);
+      try {
+        final prefix = jsonEncode(header);
+        await handle.writeString(
+          '${prefix.substring(0, prefix.length - 1)},"entries":[',
+        );
+        final rows = request.rows;
+        for (var i = 0; i < rows.length; i += 256) {
+          if (!request.isCurrent()) return null;
+          final end = i + 256 < rows.length ? i + 256 : rows.length;
+          final batch = jsonEncode(rows.sublist(i, end));
+          if (i != 0) await handle.writeString(',');
+          await handle.writeString(batch.substring(1, batch.length - 1));
+        }
+        await handle.writeString(']}');
+        await handle.flush();
+      } finally {
+        await handle.close();
+      }
+      if (!request.isCurrent()) return null;
+      return await temp.rename(file.path);
+    } finally {
+      if (await temp.exists()) await temp.delete();
+    }
+  }
 
   Future<PhoneCacheRows?>? _reading;
   String? _readScope;
@@ -55,7 +111,8 @@ class PhoneIndexCache {
         continue;
       }
       final cached = _readScope == scope && _readRevision == revision
-          ? _readRows?.target : null;
+          ? _readRows?.target
+          : null;
       if (cached != null) return cached;
       _readScope = scope;
       _readRevision = revision;
@@ -89,8 +146,17 @@ class PhoneIndexCache {
     required bool Function() isCurrent,
   }) {
     if (!isCurrent()) return Future<void>.value();
-    final request = _CacheSave(storage, scope, rootSignature,
-        boundarySignature, rows, volumes, sequence, validate, isCurrent);
+    final request = _CacheSave(
+      storage,
+      scope,
+      rootSignature,
+      boundarySignature,
+      rows,
+      volumes,
+      sequence,
+      validate,
+      isCurrent,
+    );
     final pending = _pending;
     if (pending == null || sequence >= pending.sequence) {
       _pending = request;
@@ -134,45 +200,73 @@ class PhoneIndexCache {
     final prefs = await SharedPreferences.getInstance();
     String? parent;
     try {
-      final locations = await request.storage.portableDataLocationsIfAvailable();
+      final locations = await request.storage
+          .portableDataLocationsIfAvailable();
       parent = locations['folderIndexUri'];
     } catch (_) {
       // Preserve the independent app-local fast cache.
     }
     if (!request.isCurrent()) return;
     final previous = _saved;
-    final unchanged = previous != null &&
+    final unchanged =
+        previous != null &&
         previous.scope == request.scope &&
         identical(previous.rows.target, request.rows) &&
         _jsonEqual(previous.volumes, request.volumes) &&
         previous.parent == parent;
-    if (unchanged && prefs.getString(storageKey) != null && parent != null) {
-      try {
-        // Do not assume a deleted portable cache still exists.
-        await request.storage.findChildUri(parentUri: parent, name: fileName);
-        if (request.isCurrent()) return;
-      } catch (_) {
-        // A missing/unavailable destination needs a real save attempt.
+    final localValue = prefs.getString(storageKey);
+    if (unchanged && localValue != null) {
+      if (localValue != _disk || await (await _file()).exists()) {
+        if (parent == null) return;
+        try {
+          // Do not assume a deleted portable cache still exists.
+          await request.storage.findChildUri(parentUri: parent, name: fileName);
+          if (request.isCurrent()) return;
+        } catch (_) {
+          // A missing/unavailable destination needs a real save attempt.
+        }
       }
     }
     if (!request.isCurrent()) return;
     _saved = null;
-    final payload = jsonEncode({
+    final header = <String, Object?>{
       'rootSignature': request.rootSignature,
       'gridRootSignature': request.boundarySignature,
       'mediaStoreVolumes': request.volumes,
-      'entries': request.rows,
       'cachedAtUtc': DateTime.now().toUtc().toIso8601String(),
-    });
-    final local = await prefs.setString(storageKey, payload);
-    if (!request.isCurrent() || parent == null) return;
-    // Retain existing native temp-write / verification / publication logic.
-    await request.storage.writeTextFile(
-      parentUri: parent, name: fileName, contents: payload,
-    );
+    };
+    File? disk;
+    if (request.rows.length >= 1024) {
+      try {
+        disk = await _writeLarge(request, header);
+      } catch (_) {
+        // Preserve the legacy save path if the cache directory is unavailable.
+      }
+    }
+    if (!request.isCurrent()) return;
+    final payload = disk == null
+        ? jsonEncode({...header, 'entries': request.rows})
+        : _disk;
+    final local =
+        localValue == _disk && disk != null ||
+        await prefs.setString(storageKey, payload);
+    if (!request.isCurrent()) return;
+    if (parent != null) {
+      final contents = disk == null ? payload : await disk.readAsString();
+      if (!request.isCurrent()) return;
+      await request.storage.writeTextFile(
+        parentUri: parent,
+        name: fileName,
+        contents: contents,
+      );
+    }
     if (local && request.isCurrent()) {
-      _saved = _SavedCache(request.scope, WeakReference(request.rows),
-          request.volumes, parent);
+      _saved = _SavedCache(
+        request.scope,
+        WeakReference(request.rows),
+        request.volumes,
+        parent,
+      );
     }
   }
 
@@ -199,9 +293,17 @@ class PhoneIndexCache {
 }
 
 class _CacheSave {
-  const _CacheSave(this.storage, this.scope, this.rootSignature,
-      this.boundarySignature, this.rows, this.volumes, this.sequence,
-      this.validate, this.isCurrent);
+  const _CacheSave(
+    this.storage,
+    this.scope,
+    this.rootSignature,
+    this.boundarySignature,
+    this.rows,
+    this.volumes,
+    this.sequence,
+    this.validate,
+    this.isCurrent,
+  );
   final StorageLocationService storage;
   final String scope;
   final String rootSignature;
@@ -218,5 +320,5 @@ class _SavedCache {
   final String scope;
   final WeakReference<PhoneCacheRows> rows;
   final Map<String, Object?> volumes;
-  final String parent;
+  final String? parent;
 }
