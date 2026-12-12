@@ -20,6 +20,18 @@ CASES = [
      "if (_enabled && shouldLock(_backgroundAt, time, _timeout))",
      "if (_enabled && !_authenticating && shouldLock(_backgroundAt, time, _timeout))",
      "test/major_feature_security_contract_test.dart", "canceled native authentication"),
+    ("discovery_skip_unindexed", "lib/features/documents/data/phone_whatsapp_pdf_discovery.dart",
+     "if (seen.contains(_key(row)) ||", "if (!seen.contains(_key(row)) ||",
+     "test/phone_pdf_path_independent_discovery_test.dart", "discovers actual nomedia descendants"),
+    ("watch_budget", "lib/features/documents/data/phone_whatsapp_pdf_discovery.dart",
+     "watchDirectories: watch.take(maxWatchDirectories)", "watchDirectories: watch",
+     "test/phone_pdf_path_independent_discovery_test.dart", "watcher budget does not truncate PDF discovery"),
+    ("direct_alias", "lib/features/documents/data/phone_pdf_delta.dart",
+     "registeredPaths.contains(oldPath)", "!registeredPaths.contains(oldPath)",
+     "test/phone_pdf_delta_test.dart", "MediaStore registration replaces a direct URI"),
+    ("direct_modified", "lib/features/documents/data/phone_pdf_delta.dart",
+     "prior['lastModified'] != row['lastModified']", "false",
+     "test/phone_pdf_delta_test.dart", "resume verification detects missing and modified direct files"),
 ]
 
 def run(test):
@@ -36,7 +48,7 @@ def run(test):
     return p.returncode, events
 
 def main():
-    report = {"scope":"four major feature targeted mutants", "mutants":[]}
+    report = {"scope":"eight major feature and PDF discovery targeted mutants", "mutants":[]}
     out = Path("quality-reports/major-mutation.json")
     out.parent.mkdir(exist_ok=True)
     try:
