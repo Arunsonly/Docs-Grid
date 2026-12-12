@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/storage/grid_storage_boundary.dart';
 import '../../../core/storage/storage_location_service.dart';
+import 'phone_scan_batch_budget.dart';
 
 /// A read-only discovery pass. An inaccessible branch is not proof of deletion.
 class PhonePdfDiscoverySnapshot {
@@ -20,6 +21,13 @@ class PhonePdfDiscoverySnapshot {
   }) : rows = List.unmodifiable(rows.map((row) =>
             Map<String, Object?>.unmodifiable(row))),
        watchDirectories = List.unmodifiable(watchDirectories);
+
+  // A selective pass only changes watcher metadata, not its verified rows.
+  PhonePdfDiscoverySnapshot._sharedRows({
+    required this.rows, required this.watchDirectories,
+    required this.complete, required this.watchCoverageComplete,
+    required this.noMediaRoots, required this.noMediaWatches,
+  });
 
   final List<Map<String, Object?>> rows;
   final List<String> watchDirectories;
@@ -238,8 +246,8 @@ class PhoneWhatsAppPdfDiscovery {
         };
         _watchHints = chosen.take(maxWatchDirectories).toList();
         await _saveRegistry();
-        return PhonePdfDiscoverySnapshot(rows: snapshot.rows,
-            watchDirectories: _watchHints, complete: _registryComplete,
+        return PhonePdfDiscoverySnapshot._sharedRows(rows: snapshot.rows,
+            watchDirectories: List.unmodifiable(_watchHints), complete: _registryComplete,
             watchCoverageComplete: snapshot.watchCoverageComplete &&
                 chosen.length <= maxWatchDirectories,
             noMediaRoots: List.unmodifiable(_noMediaRoots),
@@ -326,7 +334,8 @@ class PhoneWhatsAppPdfDiscovery {
     final pdfDirectories = <String>{};
     final otherDirectories = <String>{};
     var complete = true;
-    var scanned = 0;
+    final batch = PhoneScanBatchBudget();
+    final workClock = Stopwatch()..start();
     var directoryCount = 0;
     final discoveredKeys = <String>{};
     final canonicalRoots = <int, String>{};
@@ -442,8 +451,9 @@ class PhoneWhatsAppPdfDiscovery {
             continue;
           }
           await for (final entity in directory.list(followLinks: false)) {
-            if (++scanned % 128 == 0) {
+            if (batch.record(workClock.elapsedMicroseconds)) {
               await Future<void>.delayed(Duration.zero);
+              workClock.reset();
             }
             if (boundary.isManagedPath(entity.path, scanRootUri: raw) ||
                 StorageLocationService.isExcludedStorageDirectoryPath(entity.path)) {
@@ -474,6 +484,10 @@ class PhoneWhatsAppPdfDiscovery {
           if (!onlyNoMedia || excluded) {
             for (final entity in pdfs) {
               await readPdf(entity);
+              if (batch.record(workClock.elapsedMicroseconds)) {
+                await Future<void>.delayed(Duration.zero);
+                workClock.reset();
+              }
             }
           }
           directoryCount++;

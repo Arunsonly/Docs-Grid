@@ -25,6 +25,7 @@ import '../data/grid_recent_history.dart';
 import '../data/phone_recent_history.dart';
 import '../data/phone_pdf_move_service.dart';
 import '../data/phone_pdf_delta.dart';
+import '../data/phone_shared_inventory.dart';
 import '../data/phone_whatsapp_pdf_discovery.dart';
 import '../data/phone_pdf_storage_summary.dart';
 import '../data/phone_refresh_queue.dart';
@@ -146,6 +147,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   // Separate from Recent so switching views preserves each selected source.
   String _starredFilter = 'phone';
   List<Map<String, Object?>> _phoneEntries = [];
+
+  List<Map<String, Object?>> _sharePhoneInventory(
+      List<Map<String, String>> roots, GridStorageBoundary boundary,
+      List<Map<String, Object?>> rows) =>
+      PhoneSharedInventory.forStorage(_phoneStorage).publish(
+        jsonEncode([boundary.signature, roots]), rows,
+      );
 
   // Calculate only when a new index is published, never during widget build.
   void _publishPhonePdfStorage() {
@@ -567,7 +575,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         return;
       }
       final updated = change['entries'] as List<Map<String, Object?>>;
-      final filteredExisting = _gridBoundary.filterEntries(_phoneEntries);
+      final filteredExisting = _phoneEntriesBoundary == _gridBoundary.signature
+          ? _phoneEntries : _gridBoundary.filterEntries(_phoneEntries);
       final patch = PhonePdfDelta.apply(
         existing: filteredExisting,
         updates: _gridBoundary.filterEntries(updated),
@@ -586,7 +595,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       setState(() {
         final priorSummary = _phonePdfStorage;
         final previousLength = _phoneEntries.length;
-        _phoneEntries = patch.entries;
+        _phoneEntries = _sharePhoneInventory(
+          _phoneLastRoots, _gridBoundary, patch.entries,
+        );
         if (_isStartupHome && priorSummary != null && _phoneInventoryComplete &&
             _phoneSummaryBoundary == _gridBoundary.signature &&
             filteredExisting.length == previousLength) {
@@ -920,7 +931,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               .map((entry) => Map<String, Object?>.from(entry)));
       if (!mounted) return false;
       setState(() {
-        _phoneEntries = cached;
+        _phoneEntries = _sharePhoneInventory(roots, boundary, cached);
         _phoneEntriesBoundary = boundary.signature;
         _phoneInventoryComplete = true;
         _phoneScanCompleted = true;
@@ -1048,8 +1059,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         entries.add(folder);
       } else {
         final entry = existing.first;
-        entry['isPending'] = true;
-        entry['trashPdfCount'] = folder['trashPdfCount'];
+        entries[entries.indexOf(entry)] = {...entry,
+          'isPending': true, 'trashPdfCount': folder['trashPdfCount'],
+        };
       }
     }
   }
@@ -1233,7 +1245,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             }
             if (mounted) {
               setState(() {
-              _phoneEntries = List<Map<String, Object?>>.from(entries);
+              // Publish only immutable metadata; the final pass may add
+              // independently verified provider and recycled-folder rows.
+              _phoneEntries = _sharePhoneInventory(roots, boundary, entries);
               _phoneScanCompleted = true;
             });
             }
@@ -1408,8 +1422,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         _phoneFullVerifiedVolumes = Map<String, Object?>.from(mediaStoreVolumes);
         _phoneFullVerifiedBoundary = boundary.signature;
       }
+      final visibleEntries = _sharePhoneInventory(
+        roots, boundary, boundary.filterEntries(entries),
+      );
       setState(() {
-        _phoneEntries=boundary.filterEntries(entries);
+        _phoneEntries = visibleEntries;
         _phoneEntriesBoundary = boundary.signature;
         _phoneInventoryComplete = inventoryComplete;
         _phoneScanCompleted = true;
@@ -1418,7 +1435,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (openBrowser && !widget.phoneOnly) {
         await _showRecursiveStoragePdfs(
             _phoneIOS ? 'Files' : 'Internal Storage',
-            boundary.filterEntries(entries));
+            visibleEntries);
       }
       if(inaccessibleRoots>0 && mounted) _message('$inaccessibleRoots granted location(s) could not be read; they were not marked empty.');
       if (!directDiscoveryComplete && mounted) {
