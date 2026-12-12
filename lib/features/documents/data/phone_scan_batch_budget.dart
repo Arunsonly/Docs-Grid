@@ -4,12 +4,12 @@ class PhoneScanBatchBudget {
   static const int minEntries = 16;
   static const int maxEntries = 128;
   static const int targetMicroseconds = 8000;
-  PhoneScanBatchBudget({int Function()? ceiling}) : _ceiling = ceiling;
-  final int Function()? _ceiling;
+  PhoneScanBatchBudget({this.ceiling});
+  final int Function()? ceiling;
   int _entries = 0;
   int _limit = 64;
 
-  int get _maximum => (_ceiling?.call() ?? maxEntries)
+  int get _maximum => (ceiling?.call() ?? maxEntries)
       .clamp(minEntries, maxEntries).toInt();
   int get limit => _limit.clamp(minEntries, _maximum).toInt();
 
