@@ -419,7 +419,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         !_phoneWatchCoverageIncomplete ||
         (lifecycle != null && lifecycle != AppLifecycleState.resumed)) return;
     _phoneWatchFallbackTimer = Timer(const Duration(minutes: 5), () {
-      if (!mounted || !widget.active) return;
+      final currentLifecycle = WidgetsBinding.instance.lifecycleState;
+      if (!mounted || !widget.active ||
+          (currentLifecycle != null &&
+              currentLifecycle != AppLifecycleState.resumed)) return;
       _schedulePhoneStorageRefresh();
     });
   }
@@ -1102,6 +1105,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
       if (_phoneAndroid && !hasAllFilesAccess) {
+        // An old observer count belongs to the previous permission scope.
+        // Do not keep scheduling whole-volume scans after revocation.
+        _phoneWatchCoverageIncomplete = false;
+        _phoneWatchFallbackTimer?.cancel();
+        await storage.updateLocalPdfWatchDirectories(const []);
         final granted = await storage.accessibleStorageRoots();
         if (granted.isEmpty) {
           if (mounted) {
@@ -1129,6 +1137,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
       if (roots.isEmpty) {
+        _phoneWatchCoverageIncomplete = false;
+        _phoneWatchFallbackTimer?.cancel();
+        if (_phoneAndroid) await storage.updateLocalPdfWatchDirectories(const []);
         if (mounted) {
           setState(() {
           _phoneEntries = [];

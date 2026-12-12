@@ -40,6 +40,25 @@ void main() {
     expect(calls, 2);
   });
 
+  test('watch registration returns the native count and fails closed', () async {
+    final storage = StorageLocationService.forTesting(TargetPlatform.android);
+    final calls = <Object?>[];
+    var fail = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'updateLocalPdfWatchDirectories');
+      calls.add(call.arguments);
+      if (fail) throw PlatformException(code: 'DENIED');
+      return 1;
+    });
+    expect(await storage.updateLocalPdfWatchDirectories(['/a', '/b']), 1);
+    expect(calls.single, {'paths': ['/a', '/b']});
+    fail = true;
+    expect(await storage.updateLocalPdfWatchDirectories(['/a']), 0);
+    final ios = StorageLocationService.forTesting(TargetPlatform.iOS);
+    expect(await ios.updateLocalPdfWatchDirectories(['/a']), 0);
+    expect(calls, hasLength(2));
+  });
+
   test('cached storage metadata fails safely when absent or malformed', () async {
     SharedPreferences.setMockInitialValues({});
     final storage = StorageLocationService.instance;

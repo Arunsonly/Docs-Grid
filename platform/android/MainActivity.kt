@@ -751,10 +751,18 @@ class MainActivity : FlutterActivity() {
                                 child?.isDirectory == true)
                         if (!pdf && !subtree &&
                             (event and (FileObserver.DELETE or FileObserver.MOVED_FROM)) == 0) return
+                        val sourceObserver = this
                         mainHandler.post {
                             if (!storageObservationForeground ||
                                 !storageObserversRegistered || storageChangeSink == null ||
-                                !localPdfFileObservers.containsKey(directory)) return@post
+                                localPdfFileObservers[directory] !== sourceObserver) return@post
+                            // DELETE_SELF/MOVE_SELF invalidates the native watch even
+                            // when a replacement directory immediately reuses the path.
+                            // Remove the dead watch so discovery can register it again.
+                            if (selfChange) {
+                                localPdfFileObservers.remove(directory)
+                                try { sourceObserver.stopWatching() } catch (_: Exception) {}
+                            }
                             val removedWatchedChild = child != null &&
                                 (event and (FileObserver.DELETE or FileObserver.MOVED_FROM)) != 0 &&
                                 localPdfFileObservers.keys.any {
@@ -925,7 +933,7 @@ class MainActivity : FlutterActivity() {
         }
         val entries = found.filterNot { physicalKey(it) in absentPaths }
             .map { item ->
-                val stat = attributes[physicalKey(item)]
+                val stat = physicalKey(item)?.let { attributes[it] }
                 if (stat == null) item else item + mapOf(
                     "sizeBytes" to stat.size(), "sizeKnown" to true,
                     "lastModified" to stat.lastModifiedTime().toMillis()

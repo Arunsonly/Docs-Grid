@@ -63,4 +63,10 @@ void main() {
     expect(watcherCode, isNot(contains('deletePdf(')));
     expect(watcherCode, isNot(contains('FileObserver.ALL_EVENTS')));
   });
+
+  test('self-move and self-delete invalidate dead watches before reconciling', () {
+    expect(source, contains('localPdfFileObservers[directory] !== sourceObserver'));
+    expect(source, contains('if (selfChange) {\n                                localPdfFileObservers.remove(directory)'));
+    expect(source, contains('sourceObserver.stopWatching()'));
+  });
 }
