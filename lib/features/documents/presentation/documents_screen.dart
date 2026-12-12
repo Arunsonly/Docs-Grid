@@ -113,8 +113,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   bool _phoneScanCompleted = false;
   StreamSubscription<StorageChangeNotice>? _storageChangesSubscription;
   Timer? _phoneRefreshDebounce;
-  Timer? _phoneWatchFallbackTimer;
-  bool _phoneWatchCoverageIncomplete = false;
   bool _phoneScanPending = false;
   bool _phonePatchInFlight = false;
   bool _phoneRefreshAfterBusy = false;
@@ -240,7 +238,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   @override
   void didUpdateWidget(covariant DocumentsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.active != widget.active) _armPhoneWatchFallback();
     if (_isStartupHome) StartupTimeline.setHomeVisible(widget.active);
     if (!oldWidget.active && widget.active && !widget.phoneOnly) {
       unawaited(_loadPhoneRecent());
@@ -388,11 +385,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) {
-      _phoneWatchFallbackTimer?.cancel();
-    } else {
-      _armPhoneWatchFallback();
-    }
     if (state == AppLifecycleState.resumed &&
         !widget.favoritesOnly && !widget.recentOnly) {
       _phoneResumeCheckPending = true;
@@ -405,30 +397,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _updatePhoneWatches(PhonePdfDiscoverySnapshot discovery) async {
-    final registered = await _phoneStorage.updateLocalPdfWatchDirectories(
-      discovery.watchDirectories,
-    );
-    if (!mounted) return;
-    _phoneWatchCoverageIncomplete = !discovery.watchCoverageComplete ||
-        registered < discovery.watchDirectories.length;
-    _armPhoneWatchFallback();
-  }
-
-  // A bounded observer budget is not a discovery limit. Reconcile only
-  // in the active foreground tab when native observation is incomplete.
-  void _armPhoneWatchFallback() {
-    _phoneWatchFallbackTimer?.cancel();
-    final lifecycle = WidgetsBinding.instance.lifecycleState;
-    if (!mounted || !widget.active || !_phoneAndroid ||
-        !_phoneWatchCoverageIncomplete ||
-        (lifecycle != null && lifecycle != AppLifecycleState.resumed)) return;
-    _phoneWatchFallbackTimer = Timer(const Duration(minutes: 5), () {
-      final currentLifecycle = WidgetsBinding.instance.lifecycleState;
-      if (!mounted || !widget.active ||
-          (currentLifecycle != null &&
-              currentLifecycle != AppLifecycleState.resumed)) return;
-      _schedulePhoneStorageRefresh();
-    });
+    await _phoneStorage.updateLocalPdfWatchDirectories(discovery.watchDirectories);
   }
 
   void _schedulePhoneStorageRefresh([StorageChangeNotice? notice]) {
@@ -682,7 +651,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     _phoneRecentOpenedSubscription?.cancel();
     _libraryRefreshDebounce?.cancel();
     _phoneRefreshDebounce?.cancel();
-    _phoneWatchFallbackTimer?.cancel();
     _loadGeneration++;
     _searchDebounce?.cancel();
     _search.removeListener(_onSearchChanged);
@@ -1121,8 +1089,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (_phoneAndroid && !hasAllFilesAccess) {
         // An old observer count belongs to the previous permission scope.
         // Do not keep scheduling whole-volume scans after revocation.
-        _phoneWatchCoverageIncomplete = false;
-        _phoneWatchFallbackTimer?.cancel();
         await storage.updateLocalPdfWatchDirectories(const []);
         final granted = await storage.accessibleStorageRoots();
         if (granted.isEmpty) {
@@ -1153,8 +1119,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
       if (roots.isEmpty) {
-        _phoneWatchCoverageIncomplete = false;
-        _phoneWatchFallbackTimer?.cancel();
         if (_phoneAndroid) await storage.updateLocalPdfWatchDirectories(const []);
         if (mounted) {
           setState(() {
@@ -1458,7 +1422,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (_isStartupHome) StartupTimeline.mark('home_phone_scan_finished');
       if (mounted) setState(() => _phoneScanLoading = false);
       if (mounted) {
-        _armPhoneWatchFallback();
         if (_phoneScanPending) {
           _phoneScanPending = false;
           // A second explicit scan request is still a real full refresh.
