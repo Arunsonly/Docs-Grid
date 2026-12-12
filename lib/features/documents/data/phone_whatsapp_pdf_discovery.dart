@@ -187,8 +187,12 @@ class PhoneWhatsAppPdfDiscovery {
     Future<PhonePdfDiscoverySnapshot> run() async {
       try {
         if (previous != null) await previous;
-        if (_scope != scope) await _loadRegistry(scope);
-        final full = !_registryReady || _rediscover;
+        final scopeChanged = _scope != scope;
+        if (scopeChanged) await _loadRegistry(scope);
+        // A persisted registry is a hint, not proof that storage stayed
+        // unchanged while the previous app process was stopped. Revalidate
+        // once on first use of the scope, then retain selective live scans.
+        final full = scopeChanged || !_registryReady || _rediscover;
         final targets = <String>{..._noMediaRoots, ..._newDirectories};
         _newDirectories.clear();
         _rediscover = false;

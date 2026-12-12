@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:docs_grid/core/storage/grid_storage_boundary.dart';
@@ -249,6 +250,29 @@ void main() {
     expect(snapshot.noMediaRoots, ['${root.path}/random']);
     expect(snapshot.watchDirectories, contains(regular.parent.path));
     expect(snapshot.watchDirectories.first, excluded.parent.path);
+  });
+
+  test('cold discovery revalidates a persisted empty registry after offline creation', () async {
+    final boundary = GridStorageBoundary();
+    final roots = [{'uri': root.uri.toString(), 'name': 'Internal'}];
+    final scope = jsonEncode([boundary.signature,
+      for (final entry in roots) [entry['uri'], entry['name']]]);
+    // Represents the previous process's successful empty-storage scan.
+    SharedPreferences.setMockInitialValues({
+      'docsgrid_nomedia_registry_v1': jsonEncode({
+        'scope': scope, 'roots': <String>[], 'watches': <String>[],
+        'complete': true,
+      }),
+    });
+    // A new folder arrives while the app is stopped, so no live hint exists.
+    final added = await pdf('offline/Sent/Private/deep/new.pdf');
+    await File('${root.path}/offline/.nomedia').writeAsString('');
+    final snapshot = await PhoneWhatsAppPdfDiscovery.scanSelective(
+      roots: roots, volumes: const {}, indexed: const [], boundary: boundary,
+    );
+    expect(snapshot.complete, isTrue);
+    expect(snapshot.rows.map((row) => row['uri']), [added.uri.toString()]);
+    expect(snapshot.noMediaRoots, ['${root.path}/offline']);
   });
 
   test('known registry avoids whole-tree search until an explicit hint', () async {
