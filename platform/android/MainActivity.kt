@@ -3,6 +3,9 @@ package com.docsgrid.docs_grid
 import android.app.Activity
 import android.content.Intent
 import android.content.ClipData
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import androidx.core.content.FileProvider
 import android.database.ContentObserver
 import android.database.Cursor
@@ -75,6 +78,17 @@ class MainActivity : FlutterActivity() {
     private var storageChangeRunnable: Runnable? = null
     private val pendingMediaUris = linkedSetOf<String>()
     private val pendingLocalPaths = linkedSetOf<String>()
+    private val pendingDiscoveryPaths = linkedSetOf<String>()
+    private var pendingRediscoverNoMedia = false
+    private var packageReceiverRegistered = false
+    private val packageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_PACKAGE_ADDED &&
+                storageObservationForeground) {
+                scheduleStorageChangeEvent(rediscoverNoMedia = true)
+            }
+        }
+    }
     private var pendingUnscopedChange = false
     // Bounded foreground-only watches, populated from actual discovery.
     // MediaStore and resume reconciliation remain the fallback for unwatched paths.
@@ -637,11 +651,33 @@ class MainActivity : FlutterActivity() {
             }
         }
         storageObserversRegistered = true
+        if (!packageReceiverRegistered) {
+            try {
+                val filter = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
+                    addDataScheme("package")
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    registerReceiver(packageReceiver, filter, Context.RECEIVER_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    registerReceiver(packageReceiver, filter)
+                }
+                packageReceiverRegistered = true
+            } catch (_: Exception) {
+                // Package notifications are hints, not a permission bypass.
+            }
+        }
         startLocalPdfFileObservers()
     }
 
     private fun unregisterStorageChangeObservers() {
         stopLocalPdfFileObservers()
+        if (packageReceiverRegistered) {
+            try { unregisterReceiver(packageReceiver) } catch (_: Exception) {}
+            packageReceiverRegistered = false
+        }
+        pendingDiscoveryPaths.clear()
+        pendingRediscoverNoMedia = false
         storageChangeRunnable?.let { mainHandler.removeCallbacks(it) }
         storageChangeRunnable = null
         pendingMediaUris.clear()
@@ -749,7 +785,10 @@ class MainActivity : FlutterActivity() {
                         val subtree = selfChange || (event and 0x40000000) != 0 ||
                             ((event and (FileObserver.CREATE or FileObserver.MOVED_TO)) != 0 &&
                                 child?.isDirectory == true)
-                        if (!pdf && !subtree &&
+                        val marker = path == ".nomedia" &&
+                            (event and (FileObserver.CREATE or FileObserver.MOVED_TO or
+                                FileObserver.CLOSE_WRITE)) != 0
+                        if (!pdf && !subtree && !marker &&
                             (event and (FileObserver.DELETE or FileObserver.MOVED_FROM)) == 0) return
                         val sourceObserver = this
                         mainHandler.post {
@@ -769,7 +808,10 @@ class MainActivity : FlutterActivity() {
                                     it == child.path || it.startsWith(child.path + java.io.File.separator)
                                 }
                             if (subtree || removedWatchedChild) {
-                                scheduleStorageChangeEvent()
+                                scheduleStorageChangeEvent(discoveryPath =
+                                    if (selfChange) directory else child?.absolutePath ?: directory)
+                            } else if (marker) {
+                                scheduleStorageChangeEvent(discoveryPath = directory)
                             } else if (pdf && child != null) {
                                 scheduleStorageChangeEvent(localPath = child.absolutePath)
                             }
@@ -793,8 +835,16 @@ class MainActivity : FlutterActivity() {
 
     private fun scheduleStorageChangeEvent(
         changedUri: Uri? = null,
-        localPath: String? = null
+        localPath: String? = null,
+        discoveryPath: String? = null,
+        rediscoverNoMedia: Boolean = false
     ) {
+        if (discoveryPath != null) pendingDiscoveryPaths.add(discoveryPath)
+        pendingRediscoverNoMedia = pendingRediscoverNoMedia || rediscoverNoMedia
+        if (pendingDiscoveryPaths.size > maxLocalPdfWatchDirectories) {
+            pendingDiscoveryPaths.clear()
+            pendingRediscoverNoMedia = true
+        }
         // Precise MediaStore item URIs and local paths can be refreshed without
         // querying the entire PDF library. All other events reconcile fully.
         if (!pendingUnscopedChange) {
@@ -824,10 +874,14 @@ class MainActivity : FlutterActivity() {
                 "changedAt" to System.currentTimeMillis(),
                 "mediaUris" to pendingMediaUris.toList(),
                 "paths" to pendingLocalPaths.toList(),
+                "discoveryPaths" to pendingDiscoveryPaths.toList(),
+                "rediscoverNoMedia" to pendingRediscoverNoMedia,
                 "requiresFullRefresh" to pendingUnscopedChange
             ))
             pendingMediaUris.clear()
             pendingLocalPaths.clear()
+            pendingDiscoveryPaths.clear()
+            pendingRediscoverNoMedia = false
             pendingUnscopedChange = false
         }
         storageChangeRunnable = task

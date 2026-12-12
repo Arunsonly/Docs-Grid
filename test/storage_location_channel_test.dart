@@ -1733,4 +1733,17 @@ void main() {
     });
   });
 
+  test('native discovery hints force reconciliation without losing directory paths', () {
+    final notice = StorageChangeNotice.fromPlatform({
+      'paths': ['/storage/a.pdf'],
+      'discoveryPaths': ['/storage/new'],
+      'rediscoverNoMedia': true,
+      'requiresFullRefresh': false,
+    });
+    expect(notice.paths, ['/storage/a.pdf']);
+    expect(notice.discoveryPaths, ['/storage/new']);
+    expect(notice.rediscoverNoMedia, isTrue);
+    expect(notice.requiresFullRefresh, isTrue);
+  });
+
 }

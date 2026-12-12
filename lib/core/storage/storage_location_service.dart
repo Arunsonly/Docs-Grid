@@ -17,11 +17,15 @@ class StorageChangeNotice {
   const StorageChangeNotice({
     this.mediaUris = const [],
     this.paths = const [],
+    this.discoveryPaths = const [],
+    this.rediscoverNoMedia = false,
     this.requiresFullRefresh = true,
   });
 
   final List<String> mediaUris;
   final List<String> paths;
+  final List<String> discoveryPaths;
+  final bool rediscoverNoMedia;
   final bool requiresFullRefresh;
 
   static StorageChangeNotice fromPlatform(Object? raw) {
@@ -35,7 +39,13 @@ class StorageChangeNotice {
     return StorageChangeNotice(
       mediaUris: uris,
       paths: paths,
+      discoveryPaths: raw['discoveryPaths'] is List
+          ? (raw['discoveryPaths'] as List).whereType<String>().toList(growable: false)
+          : const [],
+      rediscoverNoMedia: raw['rediscoverNoMedia'] == true,
       requiresFullRefresh: raw['requiresFullRefresh'] != false ||
+          raw['rediscoverNoMedia'] == true ||
+          (raw['discoveryPaths'] is List && (raw['discoveryPaths'] as List).isNotEmpty) ||
           (uris.isEmpty && paths.isEmpty),
     );
   }

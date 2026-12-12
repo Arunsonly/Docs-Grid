@@ -69,4 +69,13 @@ void main() {
     expect(source, contains('if (selfChange) {\n                                localPdfFileObservers.remove(directory)'));
     expect(source, contains('sourceObserver.stopWatching()'));
   });
+  test('nomedia and directory hints stay distinct from MediaStore notifications', () {
+    expect(source, contains('path == ".nomedia"'));
+    expect(source, contains('scheduleStorageChangeEvent(discoveryPath ='));
+    expect(source, contains('"discoveryPaths" to pendingDiscoveryPaths.toList()'));
+    expect(source, contains('Intent.ACTION_PACKAGE_ADDED'));
+    expect(source, contains('unregisterReceiver(packageReceiver)'));
+    expect(source, contains('scheduleStorageChangeEvent(rediscoverNoMedia = true)'));
+  });
+
 }

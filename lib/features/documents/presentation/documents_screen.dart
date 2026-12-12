@@ -402,6 +402,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   void _schedulePhoneStorageRefresh([StorageChangeNotice? notice]) {
     if (!mounted || widget.favoritesOnly || widget.recentOnly) return;
+    if (notice != null) {
+      PhoneWhatsAppPdfDiscovery.noteDiscoveryHints(
+        directories: notice.discoveryPaths, pdfPaths: notice.paths,
+        rediscover: notice.rediscoverNoMedia,
+      );
+    }
     _phoneChangeQueue.add(notice);
     if (!widget.active) {
       _phoneRefreshPendingWhileHidden = true;
