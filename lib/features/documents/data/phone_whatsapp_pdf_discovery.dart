@@ -55,6 +55,25 @@ class PhoneWhatsAppPdfDiscovery {
     return '$path/${item['name']}';
   }
 
+  /// Retain the last known direct-file rows only in the same authorized
+  /// scope when discovery cannot finish. The caller must not persist this
+  /// merged presentation as a newly verified inventory.
+  static List<Map<String, Object?>> retainUnverifiedDirectRows({
+    required List<Map<String, Object?>> fresh,
+    required Iterable<Map<String, Object?>> previous,
+    required GridStorageBoundary boundary,
+  }) {
+    final result = List<Map<String, Object?>>.of(fresh);
+    final seen = {for (final row in fresh)
+      if (row['isDirectory'] != true) _key(row)};
+    for (final row in previous) {
+      if (row['whatsappDirect'] != true || row['isDirectory'] == true ||
+          boundary.isManagedEntry(row) || !seen.add(_key(row))) continue;
+      result.add({...row, 'isUnverified': true});
+    }
+    return result;
+  }
+
   static int _priority(String path) {
     final name = p.basename(path).toLowerCase();
     if (name == 'sent' || name == 'private' || name.contains('document')) return 0;

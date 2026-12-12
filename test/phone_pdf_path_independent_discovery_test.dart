@@ -190,4 +190,25 @@ void main() {
     expect(snapshot.watchDirectories, hasLength(128));
     expect(snapshot.watchCoverageComplete, isFalse);
   });
+
+  test('partial scan retains missing direct rows without duplicating verified aliases', () {
+    final previous = <Map<String, Object?>>[
+      {'name': 'old.pdf', 'folderPath': 'Internal/Private',
+        'uri': 'file:///root/Private/old.pdf', 'whatsappDirect': true},
+      {'name': 'indexed.pdf', 'folderPath': 'Internal/Private',
+        'uri': 'file:///root/Private/indexed.pdf', 'whatsappDirect': true},
+    ];
+    final fresh = <Map<String, Object?>>[
+      {'name': 'indexed.pdf', 'folderPath': 'Internal/Private',
+        'uri': 'content://media/external_primary/file/1'},
+    ];
+    final merged = PhoneWhatsAppPdfDiscovery.retainUnverifiedDirectRows(
+      fresh: fresh, previous: previous, boundary: GridStorageBoundary(),
+    );
+    expect(merged, hasLength(2));
+    expect(merged.first, fresh.first);
+    expect(merged.last['name'], 'old.pdf');
+    expect(merged.last['isUnverified'], isTrue);
+    expect(previous.first.containsKey('isUnverified'), isFalse);
+  });
 }

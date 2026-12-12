@@ -1146,7 +1146,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (!sameRoots && mounted) setState(() => _phonePdfStorage = null);
       final cacheRestored = sameRoots && _phonePdfStorage != null
           ? true : await _restorePhoneStorageIndexCache(roots, boundary);
+      // Cache is only eligible if its granted roots and Grid boundary
+      // match the live scope. Never carry old rows across a grant change.
+      final previousDirectRows = cacheRestored
+          ? boundary.filterEntries(_phoneEntries)
+          : <Map<String, Object?>>[];
       var mediaStoreComplete = false;
+      var localFallbackUsed = false;
       var directDiscoveryComplete = true;
       var mediaStoreVolumes = <String, Object?>{};
       final entries = <Map<String, Object?>>[];
@@ -1169,10 +1175,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             }
             final direct = discovery.copyRows();
             directDiscoveryComplete = discovery.complete;
-            final verified = [...indexed, ...direct];
+            final verified = <Map<String, Object?>>[...indexed, ...direct];
+            final visible = directDiscoveryComplete ? verified :
+                PhoneWhatsAppPdfDiscovery.retainUnverifiedDirectRows(
+                  fresh: verified, previous: previousDirectRows, boundary: boundary,
+                );
             mediaStoreComplete = true;
             mediaStoreVolumes = volumes;
-            entries.addAll(verified);
+            entries.addAll(visible);
             final completeVolumes = <String, List<Map<String, Object?>>>{
               for (final volume in mediaStoreVolumes.keys)
                 'media:$volume': <Map<String, Object?>>[],
@@ -1261,18 +1271,39 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
 
+      // MediaStore may be unavailable (old Android, provider failure).
+      // The authorized local roots still use the streaming, uncapped walker,
+      // not the bounded SAF traversal intended for opaque provider trees.
+      if (!mediaStoreComplete && _phoneAndroid && hasAllFilesAccess &&
+          roots.any((root) => (root['uri'] ?? '').startsWith('file://'))) {
+        final discovery = await PhoneWhatsAppPdfDiscovery.scan(
+          roots: roots, volumes: const {}, indexed: const [], boundary: boundary,
+        );
+        if (mounted) await _updatePhoneWatches(discovery);
+        localFallbackUsed = true;
+        directDiscoveryComplete = discovery.complete;
+        final fresh = discovery.copyRows();
+        final visible = directDiscoveryComplete ? fresh :
+            PhoneWhatsAppPdfDiscovery.retainUnverifiedDirectRows(
+              fresh: fresh, previous: previousDirectRows, boundary: boundary,
+            );
+        entries.addAll(visible);
+        for (final row in visible) {
+          final uri = row['uri'];
+          if (uri is String) seen.add(uri);
+        }
+      }
+
       var inaccessibleRoots = 0;
+      var providerScanIncomplete = false;
       for (var index = 0; index < roots.length; index++) {
         final root = roots[index];
         final uri = root['uri']!;
         // MediaStore already covers local shared volumes. Keep recursive
         // traversal only for user-granted SAF/cloud roots, or as a fallback
         // when MediaStore could not produce a complete index.
-        if (mediaStoreComplete && uri.startsWith('file://')) continue;
-        if (!mediaStoreComplete && uri.startsWith('file://') &&
-            _phoneAndroid && hasAllFilesAccess) {
-          // Native file-tree recursion is the safe fallback for failed volumes.
-        }
+        if ((mediaStoreComplete || localFallbackUsed) &&
+            uri.startsWith('file://')) continue;
         final label = _phoneAndroid && index == 0
             ? 'Internal' : root['name']!;
         try {
@@ -1285,9 +1316,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           // Only successfully scanned, entirely accessible SAF/file roots
           // may advance the discovery baseline. Otherwise a permission change
           // could make old PDFs look newly added on the following scan.
-          if (!found.any((item) =>
+          final incomplete = found.any((item) =>
               item['isInaccessible'] == true ||
-              item['isInaccessibleSummary'] == true)) {
+              item['isInaccessibleSummary'] == true);
+          if (incomplete) providerScanIncomplete = true;
+          if (!incomplete) {
             completedRootScans['root:$uri'] = found
                 .where((item) => item['isDirectory'] != true)
                 .toList(growable: false);
@@ -1336,7 +1369,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
       // Never replace a previously verified cache with an incomplete
       // local discovery result. A failed directory is not an empty directory.
-      if (directDiscoveryComplete) {
+      if (directDiscoveryComplete && !providerScanIncomplete &&
+          inaccessibleRoots == 0) {
         if (mediaStoreVolumes.isNotEmpty) {
           await _persistPhoneStorageIndexCache(
             roots,
