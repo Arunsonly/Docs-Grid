@@ -175,4 +175,17 @@ void main() {
     expect((await a).rows, hasLength(1));
     expect((await b).rows, isEmpty);
   });
+
+  test('watcher budget does not truncate PDF discovery', () async {
+    for (var i = 0; i < 140; i++) {
+      await pdf('folder_$i/a.pdf');
+    }
+    final snapshot = await PhoneWhatsAppPdfDiscovery.scan(
+      roots: [{'uri': root.uri.toString(), 'name': 'Internal'}],
+      volumes: const {}, indexed: const [], boundary: GridStorageBoundary(),
+    );
+    expect(snapshot.complete, isTrue);
+    expect(snapshot.rows, hasLength(140));
+    expect(snapshot.watchDirectories, hasLength(128));
+  });
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -44,6 +45,7 @@ class PhoneWhatsAppPdfDiscovery {
   ];
   static const maxWatchDirectories = 128;
   static final _pending = <_PendingPhoneDiscovery>[];
+  static Future<void>? _walkTail;
 
   static String _key(Map<String, Object?> item) {
     final folder = (item['folderPath'] as String? ?? '').replaceAll('\\', '/');
@@ -88,12 +90,22 @@ class PhoneWhatsAppPdfDiscovery {
           pending.indexed.containsAll(seen)) return pending.future;
     }
     late final _PendingPhoneDiscovery pending;
-    final future = _walk(
-      roots: roots.map((root) => Map<String, String>.of(root)).toList(),
-      volumes: Map<String, Object?>.of(volumes),
-      seen: Set<String>.of(seen),
-      boundary: boundary,
-    ).whenComplete(() => _pending.remove(pending));
+    final rootSnapshot = roots.map((root) => Map<String, String>.of(root)).toList();
+    final volumeSnapshot = Map<String, Object?>.of(volumes);
+    final previous = _walkTail;
+    final done = Completer<void>();
+    _walkTail = done.future;
+    Future<PhonePdfDiscoverySnapshot> run() async {
+      try {
+        if (previous != null) await previous;
+        return await _walk(roots: rootSnapshot, volumes: volumeSnapshot,
+            seen: seen, boundary: boundary);
+      } finally {
+        if (identical(_walkTail, done.future)) _walkTail = null;
+        done.complete();
+      }
+    }
+    final future = run().whenComplete(() => _pending.remove(pending));
     pending = _PendingPhoneDiscovery(scope, seen, future);
     _pending.add(pending);
     return future;
@@ -111,6 +123,7 @@ class PhoneWhatsAppPdfDiscovery {
     final otherDirectories = <String>{};
     var complete = true;
     var scanned = 0;
+    final discoveredKeys = <String>{};
 
     for (var index = 0; index < roots.length; index++) {
       final raw = roots[index]['uri'] ?? '';
@@ -191,7 +204,7 @@ class PhoneWhatsAppPdfDiscovery {
                   'sizeKnown': true,
                   'lastModified': stat.modified.millisecondsSinceEpoch,
                 });
-                if (seen.add(_key(row))) results.add(row);
+                if (discoveredKeys.add(_key(row))) results.add(row);
               } on FileSystemException {
                 complete = false;
               }
