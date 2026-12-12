@@ -453,9 +453,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       )) {
         return false;
       }
-      // A new WhatsApp download may not increment a MediaStore generation.
-      // Reuse the fast baseline only after checking the authorized folders.
-      final discovery = await PhoneWhatsAppPdfDiscovery.scan(
+      // Only known excluded regions need direct reconciliation.
+      if (PhoneWhatsAppPdfDiscovery.hasDiscoveryHints) return false;
+      final discovery = await PhoneWhatsAppPdfDiscovery.scanSelective(
         roots: roots, volumes: current,
         indexed: _phoneEntries.where((row) => row['whatsappDirect'] != true).toList(),
         boundary: boundary,
@@ -1169,7 +1169,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           final complete = index['complete'] == true;
           if (complete) {
             final volumes = Map<String, Object?>.from(index['volumes'] as Map);
-            final discovery = await PhoneWhatsAppPdfDiscovery.scan(
+            final discovery = await PhoneWhatsAppPdfDiscovery.scanSelective(
               roots: roots, volumes: volumes, indexed: indexed, boundary: boundary,
             );
             if (mounted) {
@@ -3470,7 +3470,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             '|grid:${_gridBoundary.signature}',
         // Keep the last usable index visible while refresh continues silently.
         isLoading: _phoneScanLoading && _phoneEntries.isEmpty,
-        onRefresh: () => _scanPhoneStorage(openBrowser: true),
+        onRefresh: () {
+           PhoneWhatsAppPdfDiscovery.noteDiscoveryHints(rediscover: true);
+           return _scanPhoneStorage(openBrowser: true);
+         },
       );
     }
     return PopScope<void>(

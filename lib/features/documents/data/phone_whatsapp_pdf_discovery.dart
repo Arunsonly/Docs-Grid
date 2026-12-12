@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/storage/grid_storage_boundary.dart';
 import '../../../core/storage/storage_location_service.dart';
@@ -14,6 +15,8 @@ class PhonePdfDiscoverySnapshot {
     required Iterable<String> watchDirectories,
     required this.complete,
     required this.watchCoverageComplete,
+    this.noMediaRoots = const [],
+    this.noMediaWatches = const [],
   }) : rows = List.unmodifiable(rows.map((row) =>
             Map<String, Object?>.unmodifiable(row))),
        watchDirectories = List.unmodifiable(watchDirectories);
@@ -22,6 +25,8 @@ class PhonePdfDiscoverySnapshot {
   final List<String> watchDirectories;
   final bool complete;
   final bool watchCoverageComplete;
+  final List<String> noMediaRoots;
+  final List<String> noMediaWatches;
 
   List<Map<String, Object?>> copyRows() =>
       rows.map((row) => Map<String, Object?>.of(row)).toList();
@@ -35,7 +40,7 @@ class _PendingPhoneDiscovery {
 }
 
 /// Supplements MediaStore with PDFs from OS-authorized local roots only.
-/// The names below influence scan order, never eligibility for discovery.
+/// Healthy MediaStore discovery is restricted to actual .nomedia regions.
 class PhoneWhatsAppPdfDiscovery {
   PhoneWhatsAppPdfDiscovery._();
 
@@ -74,12 +79,164 @@ class PhoneWhatsAppPdfDiscovery {
     return result;
   }
 
-  static int _priority(String path) {
-    final name = p.basename(path).toLowerCase();
-    if (name == 'sent' || name == 'private' || name.contains('document')) return 0;
-    if (name.contains('whatsapp') || name.contains('telegram') ||
-        name.contains('download') || name == 'media' || name == 'android') return 1;
-    return 2;
+  static const _registryKey = 'docsgrid_nomedia_registry_v1';
+  static String? _scope;
+  static bool _registryReady = false;
+  static bool _registryComplete = false;
+  static List<String> _noMediaRoots = const [];
+  static List<String> _watchHints = const [];
+  static final _newDirectories = <String>{};
+  static final _recentFolders = <String>{};
+  static bool _rediscover = false;
+  static Future<void>? _selectiveTail;
+  static _PendingPhoneDiscovery? _selectivePending;
+
+  static bool _within(String parent, String child) =>
+      parent == child || p.isWithin(parent, child);
+
+  static void noteDiscoveryHints({
+    Iterable<String> directories = const [],
+    Iterable<String> pdfPaths = const [],
+    bool rediscover = false,
+  }) {
+    _rediscover = _rediscover || rediscover;
+    _newDirectories.addAll(directories.where(p.isAbsolute));
+    if (_newDirectories.length > maxWatchDirectories) {
+      _newDirectories.clear();
+      _rediscover = true;
+    }
+    for (final path in pdfPaths.where(p.isAbsolute)) {
+      final folder = p.dirname(path);
+      _recentFolders.remove(folder);
+      _recentFolders.add(folder);
+      if (_recentFolders.length > maxWatchDirectories) {
+        _recentFolders.remove(_recentFolders.first);
+      }
+    }
+  }
+
+  static bool get hasDiscoveryHints => _rediscover || _newDirectories.isNotEmpty;
+
+  static Future<void> _loadRegistry(String scope) async {
+    _scope = scope;
+    _registryReady = false;
+    _registryComplete = false;
+    _noMediaRoots = const [];
+    _watchHints = const [];
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final value = jsonDecode(prefs.getString(_registryKey) ?? 'null');
+      if (value is Map && value['scope'] == scope &&
+          value['roots'] is List && value['watches'] is List) {
+        _noMediaRoots = (value['roots'] as List).whereType<String>()
+            .where(p.isAbsolute).toList();
+        _watchHints = (value['watches'] as List).whereType<String>()
+            .where(p.isAbsolute).take(maxWatchDirectories).toList();
+        _registryReady = true;
+        _registryComplete = value['complete'] == true;
+      }
+    } catch (_) {
+      // No valid stored registry: do initial discovery.
+    }
+  }
+
+  static Future<void> _saveRegistry() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final value = jsonEncode({'scope': _scope, 'roots': _noMediaRoots,
+        'watches': _watchHints, 'complete': _registryComplete});
+      if (prefs.getString(_registryKey) != value) {
+        await prefs.setString(_registryKey, value);
+      }
+    } catch (_) {
+      // The in-memory registry remains available.
+    }
+  }
+
+  /// Initial discovery reads directory entries, not ordinary PDF metadata.
+  /// Subsequent passes walk only known .nomedia roots and explicit new paths.
+  static Future<PhonePdfDiscoverySnapshot> scanSelective({
+    required List<Map<String, String>> roots,
+    required Map<String, Object?> volumes,
+    required List<Map<String, Object?>> indexed,
+    required GridStorageBoundary boundary,
+  }) {
+    final seen = {for (final row in indexed)
+      if (row['isDirectory'] != true) _key(row)};
+    final scope = jsonEncode([boundary.signature,
+      for (final root in roots) [root['uri'], root['name']]]);
+    final running = _selectivePending;
+    if (running != null && !hasDiscoveryHints && running.scope == scope &&
+        running.indexed.length == seen.length &&
+        running.indexed.containsAll(seen)) return running.future;
+    final previous = _selectiveTail;
+    final done = Completer<void>();
+    _selectiveTail = done.future;
+    late final _PendingPhoneDiscovery pending;
+    Future<PhonePdfDiscoverySnapshot> run() async {
+      try {
+        if (previous != null) await previous;
+        if (_scope != scope) await _loadRegistry(scope);
+        final full = !_registryReady || _rediscover;
+        final targets = <String>{..._noMediaRoots, ..._newDirectories};
+        _newDirectories.clear();
+        _rediscover = false;
+        final snapshot = await _walk(roots: roots, volumes: volumes,
+            seen: seen, boundary: boundary, onlyNoMedia: true,
+            targets: full ? null : targets);
+        _noMediaRoots = <String>{
+          if (!snapshot.complete) ..._noMediaRoots, ...snapshot.noMediaRoots,
+        }.toList();
+        _registryReady = true;
+        _registryComplete = full ? snapshot.complete :
+            _registryComplete && snapshot.complete;
+        final knownPdfDirs = <String>{};
+        for (var i = 0; i < roots.length; i++) {
+          final uri = Uri.tryParse(roots[i]['uri'] ?? '');
+          if (uri?.scheme != 'file') continue;
+          final rootPath = p.normalize(uri!.toFilePath());
+          final volume = i == 0 ? 'external_primary' :
+              p.basename(rootPath).toLowerCase();
+          final state = volumes[volume];
+          final label = i == 0 ? 'Internal' :
+              (state is Map ? state['label'] as String? : null) ??
+                  roots[i]['name'] ?? '';
+          for (final row in indexed) {
+            if (knownPdfDirs.length >= maxWatchDirectories) break;
+            if (row['volumeName'] != volume || row['isDirectory'] == true) continue;
+            final folder = row['folderPath'];
+            if (folder is! String) continue;
+            final relative = folder == label ? '' :
+                folder.startsWith('$label/') ? folder.substring(label.length + 1) : null;
+            if (relative == null || p.isAbsolute(relative) ||
+                relative.split('/').any((part) => part == '..' || part == '.')) continue;
+            knownPdfDirs.add(p.normalize(p.join(rootPath, relative)));
+          }
+        }
+        final chosen = <String>{
+          ...snapshot.noMediaWatches, ..._noMediaRoots,
+          ..._recentFolders.toList().reversed, ...knownPdfDirs,
+          ...snapshot.watchDirectories, if (!full) ..._watchHints,
+        };
+        _watchHints = chosen.take(maxWatchDirectories).toList();
+        await _saveRegistry();
+        return PhonePdfDiscoverySnapshot(rows: snapshot.rows,
+            watchDirectories: _watchHints, complete: _registryComplete,
+            watchCoverageComplete: snapshot.watchCoverageComplete &&
+                chosen.length <= maxWatchDirectories,
+            noMediaRoots: List.unmodifiable(_noMediaRoots),
+            noMediaWatches: snapshot.noMediaWatches);
+      } finally {
+        if (identical(_selectiveTail, done.future)) _selectiveTail = null;
+        done.complete();
+      }
+    }
+    final future = run().whenComplete(() {
+      if (identical(_selectivePending, pending)) _selectivePending = null;
+    });
+    pending = _PendingPhoneDiscovery(scope, seen, future);
+    _selectivePending = pending;
+    return future;
   }
 
   static Future<List<Map<String, Object?>>> supplement({
@@ -137,8 +294,13 @@ class PhoneWhatsAppPdfDiscovery {
     required Map<String, Object?> volumes,
     required Set<String> seen,
     required GridStorageBoundary boundary,
+    bool onlyNoMedia = false,
+    Set<String>? targets,
   }) async {
     final results = <Map<String, Object?>>[];
+    final noMediaRoots = <String>{};
+    final noMediaPdfDirs = <String>{};
+    final noMediaOtherDirs = <String>{};
     final watchRoots = <String>{};
     final pdfDirectories = <String>{};
     final otherDirectories = <String>{};
@@ -178,10 +340,33 @@ class PhoneWhatsAppPdfDiscovery {
       watchRoots.add(canonicalRoot);
       // Iterative traversal avoids deep recursive async frames. Stream files
       // one by one; retain only pending directories, not all filesystem entries.
-      final pending = <Directory>[Directory(canonicalRoot)];
+      final candidates = targets == null ? [canonicalRoot] :
+          (targets.where((path) => _within(canonicalRoot, path) &&
+              !grantedPaths.any((other) => other != canonicalRoot &&
+                  _within(canonicalRoot, other) && _within(other, path))).toList()
+            ..sort((a, b) => a.length.compareTo(b.length)));
+      final starts = <String>[];
+      for (final path in candidates) {
+        if (starts.any((parent) => _within(parent, path))) continue;
+        if (StorageLocationService.isExcludedStorageDirectoryPath(path) ||
+            boundary.isManagedPath(path, scanRootUri: raw)) continue;
+        final relative = p.relative(path, from: canonicalRoot).toLowerCase();
+        if (Platform.isAndroid && (relative == 'android/data' ||
+            relative.startsWith('android/data/') || relative == 'android/obb' ||
+            relative.startsWith('android/obb/'))) continue;
+        if (targets != null &&
+            await FileSystemEntity.type(path, followLinks: false) ==
+                FileSystemEntityType.notFound) continue;
+        starts.add(path);
+      }
+      final pending = <Directory>[for (final path in starts) Directory(path)];
+      final inherited = <String>{};
       while (pending.isNotEmpty) {
         final directory = pending.removeLast();
         final children = <Directory>[];
+        final pdfs = <File>[];
+        final parentExcluded = inherited.remove(directory.path);
+        var excluded = parentExcluded;
         var containsPdf = false;
         try {
           final canonical = await directory.resolveSymbolicLinks();
@@ -205,8 +390,19 @@ class PhoneWhatsAppPdfDiscovery {
               if (Platform.isAndroid &&
                   (relative == 'android/data' || relative == 'android/obb')) continue;
               children.add(entity);
-            } else if (entity is File && p.extension(entity.path).toLowerCase() == '.pdf') {
-              containsPdf = true;
+            } else if (entity is File) {
+              if (p.basename(entity.path) == '.nomedia') {
+                excluded = true;
+              } else if (p.extension(entity.path).toLowerCase() == '.pdf') {
+                containsPdf = true;
+                pdfs.add(entity);
+              }
+            }
+          }
+          if (excluded && !parentExcluded) noMediaRoots.add(canonical);
+          if (excluded) inherited.addAll(children.map((child) => child.path));
+          if (!onlyNoMedia || excluded) {
+            for (final entity in pdfs) {
               try {
                 final actual = await entity.resolveSymbolicLinks();
                 if (actual != entity.path || !p.isWithin(canonicalRoot, actual)) continue;
@@ -239,21 +435,24 @@ class PhoneWhatsAppPdfDiscovery {
             }
           }
           directoryCount++;
-          final candidates = containsPdf ? pdfDirectories : otherDirectories;
+          final candidates = excluded
+              ? (containsPdf ? noMediaPdfDirs : noMediaOtherDirs)
+              : (containsPdf ? pdfDirectories : otherDirectories);
           if (candidates.length < maxWatchDirectories) candidates.add(canonical);
         } on FileSystemException {
           complete = false;
         }
-        // High-value directory names are visited first, but all other
-        // permitted directories remain queued and are eventually visited.
-        children.sort((a, b) => _priority(a.path).compareTo(_priority(b.path)));
+        // No folder name determines priority.
         pending.addAll(children.reversed);
       }
     }
-    final watch = <String>{...watchRoots, ...pdfDirectories, ...otherDirectories};
+    final noMediaWatches = <String>{...noMediaPdfDirs, ...noMediaOtherDirs};
+    final watch = <String>{...noMediaWatches, ...pdfDirectories, ...watchRoots, ...otherDirectories};
     return PhonePdfDiscoverySnapshot(rows: results,
         watchDirectories: watch.take(maxWatchDirectories), complete: complete,
         watchCoverageComplete: complete && directoryCount <= maxWatchDirectories &&
-            watch.length <= maxWatchDirectories);
+            watch.length <= maxWatchDirectories,
+        noMediaRoots: List.unmodifiable(noMediaRoots),
+        noMediaWatches: List.unmodifiable(noMediaWatches.take(maxWatchDirectories)));
   }
 }

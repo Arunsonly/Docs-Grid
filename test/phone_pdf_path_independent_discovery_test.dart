@@ -3,11 +3,13 @@ import 'dart:io';
 import 'package:docs_grid/core/storage/grid_storage_boundary.dart';
 import 'package:docs_grid/features/documents/data/phone_whatsapp_pdf_discovery.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   late Directory root;
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     root = await Directory.systemTemp.createTemp('docsgrid_discovery_');
     root = Directory(await root.resolveSymbolicLinks());
   });
@@ -137,9 +139,10 @@ void main() {
     await next;
   });
 
-  test('priority changes order without excluding arbitrary directories', () async {
-    final low = await pdf('ordinary/z.pdf');
-    final high = await pdf('Private/a.pdf');
+  test('actual nomedia gets watcher priority without excluding fallback directories', () async {
+    final low = await pdf('Private/z.pdf');
+    final high = await pdf('arbitrary/a.pdf');
+    await File('${high.parent.path}/.nomedia').writeAsString('');
     final snapshot = await PhoneWhatsAppPdfDiscovery.scan(
       roots: [{'uri': root.uri.toString(), 'name': 'Internal'}],
       volumes: const {}, indexed: const [], boundary: GridStorageBoundary(),
@@ -147,7 +150,8 @@ void main() {
     expect(snapshot.complete, isTrue);
     expect(snapshot.watchCoverageComplete, isTrue);
     expect(snapshot.rows.map((row) => row['uri']),
-        [high.uri.toString(), low.uri.toString()]);
+        unorderedEquals([high.uri.toString(), low.uri.toString()]));
+    expect(snapshot.watchDirectories.first, high.parent.path);
     expect(snapshot.watchDirectories, containsAll([root.path, high.parent.path, low.parent.path]));
     expect(snapshot.watchDirectories.length,
         lessThanOrEqualTo(PhoneWhatsAppPdfDiscovery.maxWatchDirectories));
@@ -232,4 +236,43 @@ void main() {
     expect(row['volumeName'], 'sd');
     expect(row['folderPath'], 'Removable/ordinary');
   });
+  test('healthy MediaStore reads PDFs only under actual nomedia markers', () async {
+    final regular = await pdf('normal/a.pdf');
+    final excluded = await pdf('random/deep/b.pdf');
+    await File('${root.path}/random/.nomedia').writeAsString('');
+    await File('${root.path}/normal/.nomedia.txt').writeAsString('');
+    final snapshot = await PhoneWhatsAppPdfDiscovery.scanSelective(
+      roots: [{'uri': root.uri.toString(), 'name': 'Internal'}],
+      volumes: const {}, indexed: const [], boundary: GridStorageBoundary(),
+    );
+    expect(snapshot.rows.map((row) => row['uri']), [excluded.uri.toString()]);
+    expect(snapshot.noMediaRoots, ['${root.path}/random']);
+    expect(snapshot.watchDirectories, contains(regular.parent.path));
+    expect(snapshot.watchDirectories.first, excluded.parent.path);
+  });
+
+  test('known registry avoids whole-tree search until an explicit hint', () async {
+    final boundary = GridStorageBoundary();
+    Future<PhonePdfDiscoverySnapshot> request() =>
+        PhoneWhatsAppPdfDiscovery.scanSelective(
+          roots: [{'uri': root.uri.toString(), 'name': 'Internal'}],
+          volumes: const {}, indexed: const [], boundary: boundary,
+        );
+    final first = await pdf('existing/a.pdf');
+    await File('${first.parent.path}/.nomedia').writeAsString('');
+    expect((await request()).rows.single['uri'], first.uri.toString());
+    final added = await pdf('new_folder/deep/b.pdf');
+    await File('${root.path}/new_folder/.nomedia').writeAsString('');
+    expect((await request()).rows.single['uri'], first.uri.toString());
+    PhoneWhatsAppPdfDiscovery.noteDiscoveryHints(
+        directories: ['${root.path}/new_folder']);
+    expect((await request()).rows.map((row) => row['uri']),
+        unorderedEquals([first.uri.toString(), added.uri.toString()]));
+    final next = await pdf('installation/c.pdf');
+    await File('${next.parent.path}/.nomedia').writeAsString('');
+    PhoneWhatsAppPdfDiscovery.noteDiscoveryHints(rediscover: true);
+    expect((await request()).rows.map((row) => row['uri']),
+        unorderedEquals([first.uri.toString(), added.uri.toString(), next.uri.toString()]));
+  });
+
 }
