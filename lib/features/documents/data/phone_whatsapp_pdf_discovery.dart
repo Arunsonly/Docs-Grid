@@ -146,23 +146,28 @@ class PhoneWhatsAppPdfDiscovery {
     var scanned = 0;
     var directoryCount = 0;
     final discoveredKeys = <String>{};
-
+    final canonicalRoots = <int, String>{};
     for (var index = 0; index < roots.length; index++) {
-      final raw = roots[index]['uri'] ?? '';
-      final uri = Uri.tryParse(raw);
+      final uri = Uri.tryParse(roots[index]['uri'] ?? '');
       if (uri?.scheme != 'file') continue;
-      final root = Directory(uri!.toFilePath());
-      String canonicalRoot;
       try {
+        final root = Directory(uri!.toFilePath());
         if (!await root.exists()) {
           complete = false;
           continue;
         }
-        canonicalRoot = await root.resolveSymbolicLinks();
+        canonicalRoots[index] = await root.resolveSymbolicLinks();
       } on FileSystemException {
         complete = false;
-        continue;
       }
+    }
+    final grantedPaths = canonicalRoots.values.toSet();
+    final visitedRoots = <String>{};
+
+    for (var index = 0; index < roots.length; index++) {
+      final raw = roots[index]['uri'] ?? '';
+      final canonicalRoot = canonicalRoots[index];
+      if (canonicalRoot == null || !visitedRoots.add(canonicalRoot)) continue;
       final volume = index == 0 ? 'external_primary' :
           p.basename(canonicalRoot).toLowerCase();
       final volumeState = volumes[volume];
@@ -192,6 +197,7 @@ class PhoneWhatsAppPdfDiscovery {
               continue;
             }
             if (entity is Directory) {
+              if (grantedPaths.contains(entity.path)) continue;
               // Android's other-app sandbox/OBB locations are not ordinary
               // shared-storage directories. Never try to bypass OS protection.
               final relative = p.relative(entity.path, from: canonicalRoot)

@@ -211,4 +211,25 @@ void main() {
     expect(merged.last['isUnverified'], isTrue);
     expect(previous.first.containsKey('isUnverified'), isFalse);
   });
+
+  test('overlapping granted roots retain a single physical PDF and correct volume', () async {
+    final internal = await pdf('ordinary/a.pdf');
+    final removable = await pdf('sd/ordinary/a.pdf');
+    final sd = Directory('${root.path}/sd');
+    final snapshot = await PhoneWhatsAppPdfDiscovery.scan(
+      roots: [
+        {'uri': root.uri.toString(), 'name': 'Internal'},
+        {'uri': sd.uri.toString(), 'name': 'Removable'},
+        {'uri': sd.uri.toString(), 'name': 'Duplicate grant'},
+      ],
+      volumes: {'sd': {'label': 'Removable'}},
+      indexed: const [], boundary: GridStorageBoundary(),
+    );
+    expect(snapshot.complete, isTrue);
+    expect(snapshot.rows.map((r) => r['uri']),
+        unorderedEquals([internal.uri.toString(), removable.uri.toString()]));
+    final row = snapshot.rows.singleWhere((r) => r['uri'] == removable.uri.toString());
+    expect(row['volumeName'], 'sd');
+    expect(row['folderPath'], 'Removable/ordinary');
+  });
 }

@@ -482,12 +482,19 @@ void main() {
       final folder=PhoneWhatsAppPdfDiscovery.documentFolders.first;
       final managed=write('$folder/Managed/Private.pdf','%PDF-1.4 managed');
       final visible=write('$folder/Visible.pdf','%PDF-1.4 visible');
-      final outside=write('Unrelated/Outside.pdf','%PDF-1.4 outside');
+      // The non-granted fixture must actually be outside the granted root.
+      // An arbitrary folder INSIDE that root must now be discovered.
+      final external = await Directory.systemTemp.createTemp('docsgrid_ungranted_');
+      addTearDown(() => external.delete(recursive: true));
+      final outside = File('${external.path}/Outside.pdf')
+        ..writeAsStringSync('%PDF-1.4 outside');
+      final ordinary = write('Unrelated/Inside.pdf','%PDF-1.4 ordinary');
       Link('${visible.parent.path}/Alias.pdf').createSync(outside.path);
       Link('${visible.parent.path}/AliasDirectory').createSync(outside.parent.path);
       final result=await scan(boundary:GridStorageBoundary(activeRootUri:managed.parent.uri.toString()),
         roots:[{'uri':root.uri.toString(),'name':'Internal'}, {'uri':'content://fixture/whatsapp','name':'SAF'}]);
-      expect(result.single['uri'],visible.uri.toString());
+      expect(result.map((r) => r['uri']),
+        unorderedEquals([visible.uri.toString(), ordinary.uri.toString()]));
       expect(managed.existsSync(),isTrue);
       expect(outside.existsSync(),isTrue);
     });
