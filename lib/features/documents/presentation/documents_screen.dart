@@ -1392,7 +1392,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
       // Scoped updates verify direct paths and replace later MediaStore
       // aliases, so direct rows no longer disable the incremental engine.
-      _phoneMediaStoreReady = mediaStoreComplete && directDiscoveryComplete;
+      // An incomplete optional direct registry must not disable normal scoped MediaStore updates.
+      _phoneMediaStoreReady = mediaStoreComplete;
       _phoneLastMediaVolumes = mediaStoreVolumes;
       _phoneLastRoots = roots;
       if (_phoneMediaStoreReady && inaccessibleRoots == 0 &&

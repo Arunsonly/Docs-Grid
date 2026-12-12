@@ -275,4 +275,27 @@ void main() {
         unorderedEquals([first.uri.toString(), added.uri.toString(), next.uri.toString()]));
   });
 
+  test('precise normal PDF event survives an unscoped index refresh', () async {
+    final boundary = GridStorageBoundary();
+    Future<PhonePdfDiscoverySnapshot> request({
+      List<Map<String, Object?>> indexed = const [],
+    }) => PhoneWhatsAppPdfDiscovery.scanSelective(
+      roots: [{'uri': root.uri.toString(), 'name': 'Internal'}],
+      volumes: const {}, indexed: indexed, boundary: boundary,
+    );
+    await pdf('ordinary/unobserved.pdf');
+    expect((await request()).rows, isEmpty);
+    final observed = await pdf('ordinary/observed.pdf');
+    PhoneWhatsAppPdfDiscovery.noteDiscoveryHints(pdfPaths: [observed.path]);
+    final snapshot = await request();
+    expect(snapshot.rows.single['uri'], observed.uri.toString());
+    expect(snapshot.rows.single['sizeBytes'], await observed.length());
+    expect((await request(indexed: [{
+      ...snapshot.rows.single, 'uri': 'content://media/external_primary/file/42',
+      'whatsappDirect': false,
+    }])).rows, isEmpty);
+    await observed.delete();
+    expect((await request()).rows, isEmpty);
+  });
+
 }

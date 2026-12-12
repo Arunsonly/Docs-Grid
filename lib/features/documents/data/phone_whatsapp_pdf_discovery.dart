@@ -87,6 +87,7 @@ class PhoneWhatsAppPdfDiscovery {
   static List<String> _watchHints = const [];
   static final _newDirectories = <String>{};
   static final _recentFolders = <String>{};
+  static final _observedPdfPaths = <String>{};
   static bool _rediscover = false;
   static Future<void>? _selectiveTail;
   static _PendingPhoneDiscovery? _selectivePending;
@@ -106,6 +107,12 @@ class PhoneWhatsAppPdfDiscovery {
       _rediscover = true;
     }
     for (final path in pdfPaths.where(p.isAbsolute)) {
+      if (p.extension(path).toLowerCase() != '.pdf') continue;
+      _observedPdfPaths.remove(path);
+      _observedPdfPaths.add(path);
+      if (_observedPdfPaths.length > maxWatchDirectories) {
+        _observedPdfPaths.remove(_observedPdfPaths.first);
+      }
       final folder = p.dirname(path);
       _recentFolders.remove(folder);
       _recentFolders.add(folder);
@@ -183,7 +190,8 @@ class PhoneWhatsAppPdfDiscovery {
         _rediscover = false;
         final snapshot = await _walk(roots: roots, volumes: volumes,
             seen: seen, boundary: boundary, onlyNoMedia: true,
-            targets: full ? null : targets);
+            targets: full ? null : targets,
+            observedPdfPaths: Set<String>.of(_observedPdfPaths));
         _noMediaRoots = <String>{
           if (!snapshot.complete) ..._noMediaRoots, ...snapshot.noMediaRoots,
         }.toList();
@@ -296,6 +304,7 @@ class PhoneWhatsAppPdfDiscovery {
     required GridStorageBoundary boundary,
     bool onlyNoMedia = false,
     Set<String>? targets,
+    Set<String> observedPdfPaths = const {},
   }) async {
     final results = <Map<String, Object?>>[];
     final noMediaRoots = <String>{};
@@ -338,6 +347,41 @@ class PhoneWhatsAppPdfDiscovery {
               roots[index]['name'] ?? 'External storage $index';
       if (boundary.isManagedPath(canonicalRoot, scanRootUri: raw)) continue;
       watchRoots.add(canonicalRoot);
+      Future<void> readPdf(File entity, {bool fromEvent = false}) async {
+        final relative = p.relative(entity.parent.path, from: canonicalRoot);
+        final row = <String, Object?>{
+          'name': p.basename(entity.path),
+          'uri': entity.uri.toString(),
+          'folderPath': relative == '.' ? label : '$label/$relative',
+          'volumeName': volume,
+          'isDirectory': false,
+          'whatsappDirect': true,
+        };
+        final key = _key(row);
+        // Exact known indexed rows are not read again.
+        if (seen.contains(key) || discoveredKeys.contains(key) ||
+            boundary.isManagedPath(entity.path, scanRootUri: raw) ||
+            boundary.isManagedEntry(row, scanRootUri: raw, rootLabel: label)) return;
+        try {
+          // A deletion event may legitimately refer to an absent file.
+          if (fromEvent && await FileSystemEntity.type(entity.path,
+              followLinks: false) != FileSystemEntityType.file) return;
+          final actual = await entity.resolveSymbolicLinks();
+          if (actual != entity.path || !p.isWithin(canonicalRoot, actual)) return;
+          final stat = await entity.stat();
+          if (stat.type != FileSystemEntityType.file) {
+            if (!fromEvent) complete = false;
+            return;
+          }
+          row.addAll({
+            'sizeBytes': stat.size, 'sizeKnown': true,
+            'lastModified': stat.modified.millisecondsSinceEpoch,
+          });
+          if (discoveredKeys.add(key)) results.add(row);
+        } on FileSystemException {
+          complete = false;
+        }
+      }
       // Iterative traversal avoids deep recursive async frames. Stream files
       // one by one; retain only pending directories, not all filesystem entries.
       final candidates = targets == null ? [canonicalRoot] :
@@ -403,35 +447,7 @@ class PhoneWhatsAppPdfDiscovery {
           if (excluded) inherited.addAll(children.map((child) => child.path));
           if (!onlyNoMedia || excluded) {
             for (final entity in pdfs) {
-              try {
-                final actual = await entity.resolveSymbolicLinks();
-                if (actual != entity.path || !p.isWithin(canonicalRoot, actual)) continue;
-                final relative = p.relative(directory.path, from: canonicalRoot);
-                final row = <String, Object?>{
-                  'name': p.basename(entity.path),
-                  'uri': entity.uri.toString(),
-                  'folderPath': relative == '.' ? label : '$label/$relative',
-                  'volumeName': volume,
-                  'isDirectory': false,
-                  'whatsappDirect': true,
-                };
-                // MediaStore already has this physical path; avoid extra stat IO.
-                if (seen.contains(_key(row)) ||
-                    boundary.isManagedEntry(row, scanRootUri: raw, rootLabel: label)) continue;
-                final stat = await entity.stat();
-                if (stat.type != FileSystemEntityType.file) {
-                  complete = false;
-                  continue;
-                }
-                row.addAll({
-                  'sizeBytes': stat.size,
-                  'sizeKnown': true,
-                  'lastModified': stat.modified.millisecondsSinceEpoch,
-                });
-                if (discoveredKeys.add(_key(row))) results.add(row);
-              } on FileSystemException {
-                complete = false;
-              }
+              await readPdf(entity);
             }
           }
           directoryCount++;
@@ -444,6 +460,18 @@ class PhoneWhatsAppPdfDiscovery {
         }
         // No folder name determines priority.
         pending.addAll(children.reversed);
+      }
+      // A precise FileObserver hint is useful even if an unscoped MediaStore
+      // event arrived in the same burst. Do not search its containing folder.
+      for (final path in observedPdfPaths) {
+        if (!p.isWithin(canonicalRoot, path) ||
+            grantedPaths.any((other) => other != canonicalRoot &&
+                p.isWithin(canonicalRoot, other) && _within(other, path)) ||
+            StorageLocationService.isExcludedStorageDirectoryPath(path)) continue;
+        final relative = p.relative(path, from: canonicalRoot).toLowerCase();
+        if (Platform.isAndroid && (relative.startsWith('android/data/') ||
+            relative.startsWith('android/obb/'))) continue;
+        await readPdf(File(path), fromEvent: true);
       }
     }
     final noMediaWatches = <String>{...noMediaPdfDirs, ...noMediaOtherDirs};
