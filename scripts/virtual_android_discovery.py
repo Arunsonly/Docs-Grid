@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Disposable emulator PDF discovery, resource and live-change acceptance.
+
+No physical-device certification. Never run on a personal phone.
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import statistics
+import tarfile
+import tempfile
+import threading
+import time
+
+from benchmark_android_cold_launch import adb, PACKAGE, ACTIVITY, file_sha256
+from profile_android_resources import sample, select
+from smoke_android_fresh_grid import nodes, label, tap
+from smoke_android_upgrade import fixture_pdf, home_ready, wait_node
+from quality_release_evidence import MAX_PSS_KIB, MAX_PSS_DELTA_KIB
+
+ROOT = "/sdcard/Download/DocsGridVirtualFixture"
+PDF_COUNT = 10000
+TEXT_COUNT = 40001
+PREFIX = "vgpdf"
+COUNT = re.compile(r"^\d+ folders · (\d+) PDFs$")
+LIVE = "vglive"
+TIMEOUT = 180
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def fixture_archive(path):
+    """Create actual PDFs and non-PDFs, not mock MediaStore rows."""
+    pdf = fixture_pdf()
+    with tarfile.open(path, "w") as tar:
+        def add(name, data):
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            item.mode = 0o644
+            tar.addfile(item, io.BytesIO(data))
+        add(".nomedia", b"")
+        for i in range(PDF_COUNT):
+            folder = f"arbitrary_{i // 100:03d}/Sent/Private/nested"
+            add(f"{folder}/{PREFIX}{i:05d}.pdf", pdf)
+        for i in range(TEXT_COUNT):
+            add(f"noise_{i // 1000:03d}/entry{i:05d}.txt", b"x")
+    return hashlib.sha256(pdf).hexdigest()
+
+
+def count_from_labels(labels):
+    values = [int(m.group(1)) for item in labels if (m := COUNT.fullmatch(item))]
+    return values[0] if len(values) == 1 else None
+
+
+def current_labels():
+    return [" ".join(label(n).split()) for n in nodes() if n.get("package") == PACKAGE]
+
+
+def wait_count(expected, *, timeout=TIMEOUT):
+    started = time.monotonic()
+    last = []
+    while time.monotonic() - started < timeout:
+        last = current_labels()
+        if count_from_labels(last) == expected:
+            return round((time.monotonic() - started) * 1000)
+        time.sleep(.5)
+    raise RuntimeError(f"Expected {expected} visible PDF rows; last labels: {last}")
+
+
+def search(text):
+    current = nodes()
+    clear = [n for n in current if label(n) == "Clear search"]
+    if clear:
+        require(len(clear) == 1, "Ambiguous clear-search control")
+        tap(clear[0])
+    fields = [n for n in nodes() if n.get("package") == PACKAGE
+              and n.get("class") == "android.widget.EditText"]
+    require(len(fields) == 1, "Expected unique Phone search field")
+    tap(fields[0])
+    adb("shell", "input", "text", text)
+    # Back closes IME; do not send it when the IME is already hidden.
+    if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+
+
+def verify_resources(active, idle):
+    require(len(active) >= 3 and len(idle) >= 3, "Missing resource samples")
+    for seq in (active, idle):
+        require(all(type(x.get("pss_kib")) is int and x["pss_kib"] > 0 for x in seq),
+                "Invalid PSS samples")
+        require(any(type(x.get("cpu_percent_sample")) in (int, float)
+                    and 0 <= x["cpu_percent_sample"] < float("inf") for x in seq),
+                "No measured CPU in workload")
+    peak = max(x["pss_kib"] for x in active + idle)
+    delta = idle[-1]["pss_kib"] - active[0]["pss_kib"]
+    require(peak <= MAX_PSS_KIB, f"Loaded-workload PSS peak {peak} exceeds {MAX_PSS_KIB} KiB")
+    require(delta <= MAX_PSS_DELTA_KIB, f"Loaded-workload PSS delta {delta} exceeds {MAX_PSS_DELTA_KIB} KiB")
+    return {"peak_pss_kib": peak, "retained_pss_delta_kib": delta,
+            "active_cpu_median": statistics.median(x["cpu_percent_sample"] for x in active if x["cpu_percent_sample"] is not None),
+            "idle_cpu_median": statistics.median(x["cpu_percent_sample"] for x in idle if x["cpu_percent_sample"] is not None)}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--apk", required=True, type=Path)
+    p.add_argument("--output", required=True, type=Path)
+    p.add_argument("--api", required=True, type=int)
+    a = p.parse_args()
+    a.output.parent.mkdir(parents=True, exist_ok=True)
+    report = {"status": "incomplete", "scope": "Android virtual device only",
+              "commit": os.environ.get("GITHUB_SHA"), "apk_sha256": file_sha256(a.apk),
+              "physical_battery_and_heat": "NOT_TESTED", "checks": {}}
+    checks = report["checks"]
+    stop = threading.Event()
+    active = []
+    errors = []
+    worker = None
+    try:
+        require(adb("shell", "getprop", "ro.kernel.qemu") == "1", "Disposable emulator required")
+        require(adb("shell", "getprop", "ro.build.version.sdk") == str(a.api), "Wrong Android API")
+        report["api"] = a.api
+        report["model"] = adb("shell", "getprop", "ro.product.model")
+        report["memory_info"] = adb("shell", "head", "-n", "1", "/proc/meminfo")
+        report["cpu_count"] = adb("shell", "getconf", "_NPROCESSORS_ONLN")
+        require(re.fullmatch(r"[0-9a-f]{40}", report["commit"] or "") is not None, "Missing commit")
+        installed = adb("shell", "pm", "path", PACKAGE).splitlines()
+        require(len(installed) == 1 and installed[0].startswith("package:"), "Expected installed single APK")
+        require(adb("shell", "sha256sum", installed[0][8:]).split()[0] == report["apk_sha256"], "Installed APK differs")
+        require(adb("shell", f"test ! -e {ROOT} && echo clean") == "clean", "Fixture already exists")
+        adb("shell", "am", "force-stop", PACKAGE)
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "fixture.tar"
+            checks["fixture_pdf_sha256"] = fixture_archive(archive)
+            adb("push", str(archive), "/data/local/tmp/docsgrid-virtual.tar", timeout=240)
+            adb("shell", "mkdir", "-p", ROOT)
+            adb("shell", "tar", "-xf", "/data/local/tmp/docsgrid-virtual.tar", "-C", ROOT, timeout=240)
+            adb("shell", "rm", "/data/local/tmp/docsgrid-virtual.tar")
+        pdfs = int(adb("shell", f"find {ROOT} -type f -name '*.pdf' | wc -l", timeout=120))
+        total = int(adb("shell", f"find {ROOT} -type f | wc -l", timeout=120))
+        require(pdfs == PDF_COUNT and total == PDF_COUNT + TEXT_COUNT + 1, "Incomplete on-device fixture")
+        checks["fixture_files"] = total
+        checks["fixture_pdfs"] = pdfs
+        # Begin measuring after launch, while discovery and UI interaction are active.
+        start = time.monotonic()
+        adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+        def collect():
+            while not stop.is_set():
+                try:
+                    active.append(sample())
+                except Exception as error:
+                    errors.append(str(error))
+                stop.wait(1)
+        worker = threading.Thread(target=collect, daemon=True)
+        worker.start()
+        home_ready(no_recovery_prompt=True)
+        select("Phone", 1)
+        search(PREFIX)
+        wait_count(PDF_COUNT)
+        checks["cold_loaded_scan_ms"] = round((time.monotonic() - start) * 1000)
+        # The precise count proves every distinct fixture PDF is indexed once.
+        checks["initial_pdf_count"] = PDF_COUNT
+        search(PREFIX + "09999")
+        wait_count(1)
+        checks["last_fixture_visible"] = True
+        # Create, rename, move and delete in an already discovered .nomedia tree.
+        search(LIVE)
+        wait_count(0)
+        source = ROOT + "/arbitrary_000/Sent/Private/nested/" + PREFIX + "00000.pdf"
+        live = ROOT + "/arbitrary_000/Sent/Private/nested/" + LIVE + ".pdf"
+        renamed = ROOT + "/arbitrary_000/Sent/Private/nested/" + LIVE + "renamed.pdf"
+        moved = ROOT + "/arbitrary_099/Sent/Private/nested/" + LIVE + "renamed.pdf"
+        start = time.monotonic()
+        adb("shell", "cp", source, live)
+        wait_count(1)
+        checks["live_create_ms"] = round((time.monotonic() - start) * 1000)
+        adb("shell", "mv", live, renamed)
+        search(LIVE + "renamed")
+        wait_count(1)
+        checks["rename_visible"] = True
+        adb("shell", "mv", renamed, moved)
+        wait_count(1)
+        require(adb("shell", f"test ! -e {renamed} && test -f {moved} && echo moved") == "moved", "Move failed")
+        checks["move_filesystem_and_unique_row"] = True
+        adb("shell", "rm", moved)
+        wait_count(0)
+        checks["delete_visible"] = True
+        search(PREFIX)
+        wait_count(PDF_COUNT)
+        # Keep the large dataset loaded across repeated UI transitions.
+        for _ in range(10):
+            select("Home", 2)
+            select("Grid", 3)
+            select("Phone", 1)
+            time.sleep(1)
+        checks["navigation_cycles"] = 10
+        stop.set()
+        worker.join(timeout=30)
+        require(not worker.is_alive(), "Resource sampler did not finish")
+        require(not errors, f"Resource sampling failed: {errors}")
+        # The same process is retained across background and foreground.
+        pid = adb("shell", "pidof", PACKAGE)
+        require(bool(pid), "App process missing")
+        adb("shell", "input", "keyevent", "KEYCODE_HOME")
+        time.sleep(5)
+        start = time.monotonic()
+        adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+        home_ready(no_recovery_prompt=True)
+        require(adb("shell", "pidof", PACKAGE) == pid, "Process restarted during resume")
+        checks["foreground_resume_ms"] = round((time.monotonic() - start) * 1000)
+        select("Home", 2)
+        idle = []
+        time.sleep(5)
+        for _ in range(3):
+            idle.append(sample())
+            time.sleep(2)
+        report["active_samples"] = active
+        report["idle_samples"] = idle
+        report["resources"] = verify_resources(active, idle)
+        # Diagnostic only; no conversion to physical energy or temperature.
+        report["battery_diagnostics"] = adb("shell", "dumpsys", "batterystats", PACKAGE)
+        report["thermal_diagnostics"] = adb("shell", "dumpsys", "thermalservice")
+        report["frame_diagnostics"] = adb("shell", "dumpsys", "gfxinfo", PACKAGE)
+        require(all(report[k].strip() for k in ("battery_diagnostics", "thermal_diagnostics", "frame_diagnostics")),
+                "Missing emulator diagnostics")
+        adb("shell", "am", "force-stop", PACKAGE)
+        adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+        home_ready(no_recovery_prompt=True)
+        select("Phone", 1)
+        search(PREFIX)
+        wait_count(PDF_COUNT)
+        checks["restart_pdf_count"] = PDF_COUNT
+        require(adb("shell", "sha256sum", source).split()[0] == checks["fixture_pdf_sha256"], "Original PDF modified")
+        checks["original_pdf_preserved"] = True
+        report["status"] = "passed"
+    except Exception as exc:
+        report["error"] = str(exc)
+        raise
+    finally:
+        stop.set()
+        if worker is not None:
+            worker.join(timeout=30)
+        report.setdefault("active_samples", active)
+        report["sampling_errors"] = errors
+        a.output.write_text(json.dumps(report, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()
