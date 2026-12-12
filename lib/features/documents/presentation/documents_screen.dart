@@ -26,6 +26,7 @@ import '../data/phone_recent_history.dart';
 import '../data/phone_pdf_move_service.dart';
 import '../data/phone_pdf_delta.dart';
 import '../data/phone_shared_inventory.dart';
+import '../data/phone_scan_coordinator.dart';
 import '../data/phone_whatsapp_pdf_discovery.dart';
 import '../data/phone_pdf_storage_summary.dart';
 import '../data/phone_refresh_queue.dart';
@@ -72,6 +73,23 @@ class DocumentsScreen extends StatefulWidget {
   State<DocumentsScreen> createState() => _DocumentsScreenState();
 }
 
+/// Completed shared scan output. Never retains a screen, widget or callback.
+class _PhoneFullScanResult {
+  const _PhoneFullScanResult({
+    required this.entries, required this.volumes,
+    required this.mediaStoreComplete, required this.inventoryComplete,
+    required this.directDiscoveryComplete, required this.inaccessibleRoots,
+    required this.verifiedAt,
+  });
+  final List<Map<String, Object?>> entries;
+  final Map<String, Object?> volumes;
+  final bool mediaStoreComplete;
+  final bool inventoryComplete;
+  final bool directDiscoveryComplete;
+  final int inaccessibleRoots;
+  final DateTime verifiedAt;
+}
+
 class _DocumentsScreenState extends State<DocumentsScreen>
     with WidgetsBindingObserver {
   bool get _isStartupHome =>
@@ -84,6 +102,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       ? Platform.isIOS : widget.phonePlatformForTesting == TargetPlatform.iOS;
   StorageLocationService get _phoneStorage =>
       widget.phoneStorageForTesting ?? StorageLocationService.instance;
+  late final PhoneScanCoordinator _phoneCoordinator =
+      PhoneScanCoordinator.forStorage(_phoneStorage);
   final _repository = DocumentRepository();
   final _homeCache = HomeDashboardCache();
   GridStorageBoundary _gridBoundary = GridStorageBoundary();
@@ -204,6 +224,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       });
     }
     WidgetsBinding.instance.addObserver(this);
+    _phoneCoordinator.attach();
     unawaited(_loadPhoneStarred());
     _storageChangesSubscription =
         (widget.phoneChangesForTesting ?? _phoneStorage.storageChanges).listen(
@@ -236,9 +257,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (_isStartupHome) StartupTimeline.mark('home_first_frame');
       if (widget.phoneOnly) {
         // Show the Phone tab in place; do not push a second page after scanning.
-        _scanPhoneStorage(openBrowser: false);
+        _scanPhoneStorage(openBrowser: false, reuseCurrent: true);
       } else if (!widget.favoritesOnly && !widget.recentOnly) {
-        _scanPhoneStorage(openBrowser: false);
+        _scanPhoneStorage(openBrowser: false, reuseCurrent: true);
       }
     });
   }
@@ -395,6 +416,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed &&
         !widget.favoritesOnly && !widget.recentOnly) {
+      _phoneCoordinator.invalidate();
       _phoneResumeCheckPending = true;
       if (!widget.active) {
         _phoneRefreshPendingWhileHidden = true;
@@ -410,6 +432,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   void _schedulePhoneStorageRefresh([StorageChangeNotice? notice]) {
     if (!mounted || widget.favoritesOnly || widget.recentOnly) return;
+    _phoneCoordinator.invalidate();
     if (notice != null) {
       PhoneWhatsAppPdfDiscovery.noteDiscoveryHints(
         directories: notice.discoveryPaths, pdfPaths: notice.paths,
@@ -516,7 +539,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     final requiresFull = batch.requiresFullRefresh || !_phoneMediaStoreReady ||
         !_phoneScanCompleted || _phoneLastRoots.isEmpty;
     if (requiresFull) {
-      await _scanPhoneStorage(openBrowser: false);
+      await _scanPhoneStorage(openBrowser: false, reuseCurrent: true);
       return;
     }
     final changedUris = batch.mediaUris;
@@ -554,10 +577,22 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         await _scanPhoneStorage(openBrowser: false);
         return;
       }
-      final change = await storage.queryPhonePdfChanges(
-        mediaUris: changedUris,
-        paths: changedPaths.toList(growable: false),
+      final deltaKey = jsonEncode(['delta', _gridBoundary.signature,
+        _phoneLastRoots, changedUris.toList()..sort(),
+        changedPaths.toList()..sort()]);
+      final deltaReceipt = await _phoneCoordinator.run(
+        key: deltaKey,
+        work: () => storage.queryPhonePdfChanges(
+          mediaUris: changedUris,
+          paths: changedPaths.toList(growable: false),
+        ),
       );
+      if (!mounted) return;
+      if (!_phoneCoordinator.isLatest(deltaReceipt.sequence)) {
+        _phoneChangeQueue.add(null);
+        return;
+      }
+      final change = deltaReceipt.value;
       if (change['complete'] != true) {
         await _scanPhoneStorage(openBrowser: false);
         return;
@@ -665,6 +700,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       StartupTimeline.setHomeVisible(false);
     }
     WidgetsBinding.instance.removeObserver(this);
+    _phoneCoordinator.detach();
     _storageChangesSubscription?.cancel();
     _libraryChangesSubscription?.cancel();
     _phoneRecentOpenedSubscription?.cancel();
@@ -1066,8 +1102,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
-  Future<void> _scanPhoneStorage({required bool openBrowser}) async {
+  Future<void> _scanPhoneStorage({required bool openBrowser,
+      bool reuseCurrent = false}) async {
     final storage = _phoneStorage;
+    if (!reuseCurrent) _phoneCoordinator.invalidate();
     if (_phoneScanLoading) {
       _phoneScanPending = true;
       return;
@@ -1107,6 +1145,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
       if (_phoneAndroid && !hasAllFilesAccess) {
+        _phoneCoordinator.invalidate();
         // An old observer count belongs to the previous permission scope.
         // Do not keep scheduling whole-volume scans after revocation.
         await storage.updateLocalPdfWatchDirectories(const []);
@@ -1139,6 +1178,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
       if (roots.isEmpty) {
+        _phoneCoordinator.invalidate();
         if (_phoneAndroid) await storage.updateLocalPdfWatchDirectories(const []);
         if (mounted) {
           setState(() {
@@ -1173,243 +1213,300 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       final previousDirectRows = cacheRestored
           ? boundary.filterEntries(_phoneEntries)
           : <Map<String, Object?>>[];
-      var mediaStoreComplete = false;
-      var localFallbackUsed = false;
-      var directDiscoveryComplete = true;
-      var mediaStoreVolumes = <String, Object?>{};
-      final entries = <Map<String, Object?>>[];
-      final seen = <String>{};
-      final completedRootScans = <String, List<Map<String, Object?>>>{};
+      // Capture platform and service while the requesting widget is mounted.
+      // The shared scan may outlive that widget if another tab still needs it.
+      final android = _phoneAndroid;
+      final ios = _phoneIOS;
+      final scopeKey = jsonEncode(['full', boundary.signature, roots,
+        android, ios, hasAllFilesAccess]);
+      final receipt = await _phoneCoordinator.run(
+        key: scopeKey,
+        reuseCurrent: reuseCurrent && android && hasAllFilesAccess &&
+            !PhoneWhatsAppPdfDiscovery.hasDiscoveryHints,
+        retain: (_PhoneFullScanResult result) => result.inventoryComplete &&
+            result.mediaStoreComplete,
+        work: () async {
+          var mediaStoreComplete = false;
+          var localFallbackUsed = false;
+          var directDiscoveryComplete = true;
+          var mediaStoreVolumes = <String, Object?>{};
+          final entries = <Map<String, Object?>>[];
+          final seen = <String>{};
+          final completedRootScans = <String, List<Map<String, Object?>>>{};
 
-      if (_phoneAndroid && hasAllFilesAccess) {
-        try {
-          final index = await storage.queryPhonePdfIndex(
-              scope: boundary.signature, sharedReadOnly: true,
-            );
-          final indexed = boundary.filterEntries(
-              index['entries'] as List<Map<String, Object?>>);
-          final complete = index['complete'] == true;
-          if (complete) {
-            final volumes = Map<String, Object?>.from(index['volumes'] as Map);
-            final discovery = await PhoneWhatsAppPdfDiscovery.scanSelective(
-              roots: roots, volumes: volumes, indexed: indexed, boundary: boundary,
-            );
-            if (mounted) {
-              await _updatePhoneWatches(discovery);
-            }
-            final direct = discovery.rows;
-            directDiscoveryComplete = discovery.complete;
-            final verified = <Map<String, Object?>>[...indexed, ...direct];
-            final visible = directDiscoveryComplete ? verified :
-                PhoneWhatsAppPdfDiscovery.retainUnverifiedDirectRows(
-                  fresh: verified, previous: previousDirectRows, boundary: boundary,
-                );
-            mediaStoreComplete = true;
-            mediaStoreVolumes = volumes;
-            entries.addAll(visible);
-            final completeVolumes = <String, List<Map<String, Object?>>>{
-              for (final volume in mediaStoreVolumes.keys)
-                'media:$volume': <Map<String, Object?>>[],
-            };
-            for (final item in verified) {
-              final uri = item['uri'] as String? ?? '';
-              if (uri.isNotEmpty) seen.add(uri);
-              final volume = item['volumeName'] as String?;
-              if (volume != null) {
-                completeVolumes['media:$volume']?.add(item);
-              }
-            }
-            // Baseline the first complete scan; later scans add newly seen
-            // external PDFs to Phone Recent, without importing their bytes.
+          if (android && hasAllFilesAccess) {
             try {
-              if (directDiscoveryComplete) {
-                await PhoneRecentHistory.observeCompletedScans(completeVolumes);
+              final index = await storage.queryPhonePdfIndex(
+                  scope: boundary.signature, sharedReadOnly: true,
+                );
+              final indexed = boundary.filterEntries(
+                  index['entries'] as List<Map<String, Object?>>);
+              final complete = index['complete'] == true;
+              if (complete) {
+                final volumes = Map<String, Object?>.from(index['volumes'] as Map);
+                final discovery = await PhoneWhatsAppPdfDiscovery.scanSelective(
+                  roots: roots, volumes: volumes, indexed: indexed, boundary: boundary,
+                );
+                await storage.updateLocalPdfWatchDirectories(discovery.watchDirectories);
+                final direct = discovery.rows;
+                directDiscoveryComplete = discovery.complete;
+                final verified = <Map<String, Object?>>[...indexed, ...direct];
+                final visible = directDiscoveryComplete ? verified :
+                    PhoneWhatsAppPdfDiscovery.retainUnverifiedDirectRows(
+                      fresh: verified, previous: previousDirectRows, boundary: boundary,
+                    );
+                mediaStoreComplete = true;
+                mediaStoreVolumes = volumes;
+                entries.addAll(visible);
+                final completeVolumes = <String, List<Map<String, Object?>>>{
+                  for (final volume in mediaStoreVolumes.keys)
+                    'media:$volume': <Map<String, Object?>>[],
+                };
+                for (final item in verified) {
+                  final uri = item['uri'] as String? ?? '';
+                  if (uri.isNotEmpty) seen.add(uri);
+                  final volume = item['volumeName'] as String?;
+                  if (volume != null) {
+                    completeVolumes['media:$volume']?.add(item);
+                  }
+                }
+                // Baseline the first complete scan; later scans add newly seen
+                // external PDFs to Phone Recent, without importing their bytes.
+                try {
+                  if (directDiscoveryComplete) {
+                    await PhoneRecentHistory.observeCompletedScans(completeVolumes);
+                  }
+                  // Another mounted Phone tab may have recorded this scan first.
+                  // Always refresh the Home panel after a completed scan.
+                  if (mounted && !widget.phoneOnly) {
+                    await _loadRecentDocuments();
+                  }
+                } catch (_) {
+                  // An optional Recent-list failure never interrupts Phone browsing.
+                }
+                // Only a complete, permission-authorized MediaStore index can
+                // prove a media URI is absent. Never prune on partial scans.
+                try {
+                  final removed = await PhoneRecentHistory.pruneAbsentMediaStoreUris(
+                    seen, scannedVolumes: mediaStoreVolumes.keys.toSet(),
+                  );
+                  if (removed > 0 && mounted) await _loadRecentDocuments();
+                } catch (_) {
+                  // Recent metadata is optional; user PDFs and scan remain intact.
+                }
+                if (mounted) {
+                  setState(() {
+                  // Publish only immutable metadata; the final pass may add
+                  // independently verified provider and recycled-folder rows.
+                  _phoneEntries = _sharePhoneInventory(roots, boundary, entries);
+                  _phoneScanCompleted = true;
+                });
+                }
               }
-              // Another mounted Phone tab may have recorded this scan first.
-              // Always refresh the Home panel after a completed scan.
+            } catch (_) {
+              // Unsupported provider/API falls back to the bounded SAF/file scan.
+            }
+          }
+
+          if (!mediaStoreComplete) {
+            // First-run provisional view: only root-level PDFs, never unverified
+            // parent directories which may contain documents only in descendants.
+            final firstLevelEntries = <Map<String, Object?>>[];
+            for (var index = 0; index < roots.length; index++) {
+              final root = roots[index];
+              final label = android && index == 0
+                  ? 'Internal' : root['name']!;
+              try {
+                final children = await storage.listDirectory(root['uri']!);
+                for (final child in children) {
+                  final name = child['name'] as String;
+                  if (child['isDirectory'] != true &&
+                      name.toLowerCase().endsWith('.pdf')) {
+                    firstLevelEntries.add({
+                      ...child,
+                      'path': label,
+                      'folderPath': label,
+                    });
+                  }
+                }
+              } catch (error) {
+                firstLevelEntries.add({
+                  'name': label,
+                  'uri': root['uri']!,
+                  'folderPath': '',
+                  'path': label,
+                  'isDirectory': true,
+                  'isInaccessible': true,
+                  'accessError': error.toString(),
+                });
+              }
+            }
+            if (mounted && !cacheRestored) {
+              setState(() => _phoneEntries =
+                  boundary.filterEntries(firstLevelEntries));
+            }
+          }
+
+          // MediaStore may be unavailable (old Android, provider failure).
+          // The authorized local roots still use the streaming, uncapped walker,
+          // not the bounded SAF traversal intended for opaque provider trees.
+          if (!mediaStoreComplete && android && hasAllFilesAccess &&
+              roots.any((root) => (root['uri'] ?? '').startsWith('file://'))) {
+            final discovery = await PhoneWhatsAppPdfDiscovery.scan(
+              roots: roots, volumes: const {}, indexed: const [], boundary: boundary,
+            );
+            await storage.updateLocalPdfWatchDirectories(discovery.watchDirectories);
+            localFallbackUsed = true;
+            directDiscoveryComplete = discovery.complete;
+            final fresh = discovery.rows;
+            final visible = directDiscoveryComplete ? fresh :
+                PhoneWhatsAppPdfDiscovery.retainUnverifiedDirectRows(
+                  fresh: fresh, previous: previousDirectRows, boundary: boundary,
+                );
+            entries.addAll(visible);
+            for (final row in visible) {
+              final uri = row['uri'];
+              if (uri is String) seen.add(uri);
+            }
+          }
+
+          var inaccessibleRoots = 0;
+          var providerScanIncomplete = false;
+          for (var index = 0; index < roots.length; index++) {
+            final root = roots[index];
+            final uri = root['uri']!;
+            // MediaStore already covers local shared volumes. Keep recursive
+            // traversal only for user-granted SAF/cloud roots, or as a fallback
+            // when MediaStore could not produce a complete index.
+            if ((mediaStoreComplete || localFallbackUsed) &&
+                uri.startsWith('file://')) {
+              continue;
+            }
+            final label = android && index == 0
+                ? 'Internal' : root['name']!;
+            try {
+              final found = await storage.listStorageTreeRecursively(
+                uri,
+                rootLabel: label,
+                includeEmptyFolders: false,
+                excludeGrid: boundary,
+              );
+              // Only successfully scanned, entirely accessible SAF/file roots
+              // may advance the discovery baseline. Otherwise a permission change
+              // could make old PDFs look newly added on the following scan.
+              final incomplete = found.any((item) =>
+                  item['isInaccessible'] == true ||
+                  item['isInaccessibleSummary'] == true);
+              if (incomplete) providerScanIncomplete = true;
+              if (!incomplete) {
+                completedRootScans['root:$uri'] = found
+                    .where((item) => item['isDirectory'] != true)
+                    .toList(growable: false);
+              }
+              for (final item in found) {
+                if (boundary.isManagedEntry(item,
+                    scanRootUri: uri, rootLabel: label)) {
+                  continue;
+                }
+                final itemUri = item['uri'] as String? ?? '';
+                if (item['isDirectory'] != true &&
+                    itemUri.isNotEmpty &&
+                    !seen.add(itemUri)) {
+                  continue;
+                }
+                entries.add(item);
+              }
+            } catch (error) {
+              inaccessibleRoots++;
+              entries.add({
+                'name': label,
+                'uri': uri,
+                'folderPath': '',
+                'path': label,
+                'isDirectory': true,
+                'isInaccessible': true,
+                'accessError': error.toString(),
+              });
+            }
+          }
+          if (completedRootScans.isNotEmpty) {
+            try {
+              await PhoneRecentHistory.observeCompletedScans(completedRootScans);
               if (mounted && !widget.phoneOnly) {
                 await _loadRecentDocuments();
               }
             } catch (_) {
-              // An optional Recent-list failure never interrupts Phone browsing.
+              // Optional Phone Recent must never interfere with file browsing.
             }
-            // Only a complete, permission-authorized MediaStore index can
-            // prove a media URI is absent. Never prune on partial scans.
-            try {
-              final removed = await PhoneRecentHistory.pruneAbsentMediaStoreUris(
-                seen, scannedVolumes: mediaStoreVolumes.keys.toSet(),
+          }
+          // Ordinary scans intentionally suppress PDF-empty folders. Recycle Bin
+          // placeholders keep the original location visible while archived.
+          try { await _includeRecycledPhoneFolders(entries); } catch (_) {
+            // Live Phone browsing must survive optional metadata failures.
+          }
+          // Never replace a previously verified cache with an incomplete
+          // local discovery result. A failed directory is not an empty directory.
+          final inventoryComplete = directDiscoveryComplete && !providerScanIncomplete &&
+              inaccessibleRoots == 0;
+          if (inventoryComplete && mounted) {
+            if (mediaStoreVolumes.isNotEmpty) {
+              await _persistPhoneStorageIndexCache(
+                roots,
+                entries,
+                mediaStoreVolumes: mediaStoreVolumes,
               );
-              if (removed > 0 && mounted) await _loadRecentDocuments();
-            } catch (_) {
-              // Recent metadata is optional; user PDFs and scan remain intact.
-            }
-            if (mounted) {
-              setState(() {
-              // Publish only immutable metadata; the final pass may add
-              // independently verified provider and recycled-folder rows.
-              _phoneEntries = _sharePhoneInventory(roots, boundary, entries);
-              _phoneScanCompleted = true;
-            });
+            } else {
+              await _persistPhoneStorageIndexCache(roots, entries);
             }
           }
-        } catch (_) {
-          // Unsupported provider/API falls back to the bounded SAF/file scan.
-        }
-      }
 
-      if (!mediaStoreComplete) {
-        // First-run provisional view: only root-level PDFs, never unverified
-        // parent directories which may contain documents only in descendants.
-        final firstLevelEntries = <Map<String, Object?>>[];
-        for (var index = 0; index < roots.length; index++) {
-          final root = roots[index];
-          final label = _phoneAndroid && index == 0
-              ? 'Internal' : root['name']!;
-          try {
-            final children = await storage.listDirectory(root['uri']!);
-            for (final child in children) {
-              final name = child['name'] as String;
-              if (child['isDirectory'] != true &&
-                  name.toLowerCase().endsWith('.pdf')) {
-                firstLevelEntries.add({
-                  ...child,
-                  'path': label,
-                  'folderPath': label,
-                });
-              }
-            }
-          } catch (error) {
-            firstLevelEntries.add({
-              'name': label,
-              'uri': root['uri']!,
-              'folderPath': '',
-              'path': label,
-              'isDirectory': true,
-              'isInaccessible': true,
-              'accessError': error.toString(),
-            });
-          }
-        }
-        if (!mounted) return;
-        if (!cacheRestored) {
-          setState(() => _phoneEntries =
-              boundary.filterEntries(firstLevelEntries));
-        }
-      }
-
-      // MediaStore may be unavailable (old Android, provider failure).
-      // The authorized local roots still use the streaming, uncapped walker,
-      // not the bounded SAF traversal intended for opaque provider trees.
-      if (!mediaStoreComplete && _phoneAndroid && hasAllFilesAccess &&
-          roots.any((root) => (root['uri'] ?? '').startsWith('file://'))) {
-        final discovery = await PhoneWhatsAppPdfDiscovery.scan(
-          roots: roots, volumes: const {}, indexed: const [], boundary: boundary,
-        );
-        if (mounted) await _updatePhoneWatches(discovery);
-        localFallbackUsed = true;
-        directDiscoveryComplete = discovery.complete;
-        final fresh = discovery.rows;
-        final visible = directDiscoveryComplete ? fresh :
-            PhoneWhatsAppPdfDiscovery.retainUnverifiedDirectRows(
-              fresh: fresh, previous: previousDirectRows, boundary: boundary,
-            );
-        entries.addAll(visible);
-        for (final row in visible) {
-          final uri = row['uri'];
-          if (uri is String) seen.add(uri);
-        }
-      }
-
-      var inaccessibleRoots = 0;
-      var providerScanIncomplete = false;
-      for (var index = 0; index < roots.length; index++) {
-        final root = roots[index];
-        final uri = root['uri']!;
-        // MediaStore already covers local shared volumes. Keep recursive
-        // traversal only for user-granted SAF/cloud roots, or as a fallback
-        // when MediaStore could not produce a complete index.
-        if ((mediaStoreComplete || localFallbackUsed) &&
-            uri.startsWith('file://')) {
-          continue;
-        }
-        final label = _phoneAndroid && index == 0
-            ? 'Internal' : root['name']!;
-        try {
-          final found = await storage.listStorageTreeRecursively(
-            uri,
-            rootLabel: label,
-            includeEmptyFolders: false,
-            excludeGrid: boundary,
+          return _PhoneFullScanResult(
+            entries: PhoneSharedInventory.forStorage(storage).publish(
+              jsonEncode([boundary.signature, roots]),
+              boundary.filterEntries(entries)),
+            volumes: Map<String, Object?>.unmodifiable(mediaStoreVolumes),
+            mediaStoreComplete: mediaStoreComplete,
+            inventoryComplete: inventoryComplete,
+            directDiscoveryComplete: directDiscoveryComplete,
+            inaccessibleRoots: inaccessibleRoots,
+            verifiedAt: DateTime.now(),
           );
-          // Only successfully scanned, entirely accessible SAF/file roots
-          // may advance the discovery baseline. Otherwise a permission change
-          // could make old PDFs look newly added on the following scan.
-          final incomplete = found.any((item) =>
-              item['isInaccessible'] == true ||
-              item['isInaccessibleSummary'] == true);
-          if (incomplete) providerScanIncomplete = true;
-          if (!incomplete) {
-            completedRootScans['root:$uri'] = found
-                .where((item) => item['isDirectory'] != true)
-                .toList(growable: false);
-          }
-          for (final item in found) {
-            if (boundary.isManagedEntry(item,
-                scanRootUri: uri, rootLabel: label)) {
-              continue;
-            }
-            final itemUri = item['uri'] as String? ?? '';
-            if (item['isDirectory'] != true &&
-                itemUri.isNotEmpty &&
-                !seen.add(itemUri)) {
-              continue;
-            }
-            entries.add(item);
-          }
-        } catch (error) {
-          inaccessibleRoots++;
-          entries.add({
-            'name': label,
-            'uri': uri,
-            'folderPath': '',
-            'path': label,
-            'isDirectory': true,
-            'isInaccessible': true,
-            'accessError': error.toString(),
-          });
-        }
-      }
+        },
+      );
       if (!mounted) return;
-      if (completedRootScans.isNotEmpty) {
-        try {
-          await PhoneRecentHistory.observeCompletedScans(completedRootScans);
-          if (mounted && !widget.phoneOnly) {
-            await _loadRecentDocuments();
-          }
-        } catch (_) {
-          // Optional Phone Recent must never interfere with file browsing.
-        }
+      // Grant and boundary checks are cheap relative to the shared scan.
+      // A follower must not inherit a result for a revoked/remounted scope.
+      final currentBoundary = await storage.gridStorageBoundary();
+      final currentRoots = await storage.accessibleStorageRoots();
+      final currentPermission = _phoneAndroid
+          ? await storage.hasAllFilesAccess() : false;
+      if (!mounted) return;
+      if (currentBoundary.signature != boundary.signature ||
+          jsonEncode(currentRoots) != jsonEncode(roots) ||
+          currentPermission != hasAllFilesAccess) {
+        _phoneCoordinator.invalidate();
+        setState(() {
+          _phoneEntries = [];
+          _phoneEntriesBoundary = null;
+          _phoneInventoryComplete = false;
+          _phoneScanCompleted = false;
+          _phonePdfStorage = null;
+          if (_phoneAndroid) _phoneHasAllFilesAccess = currentPermission;
+        });
+        _phoneChangeQueue.add(null);
+        return;
       }
-      // Ordinary scans intentionally suppress PDF-empty folders. Recycle Bin
-      // placeholders keep the original location visible while archived.
-      try { await _includeRecycledPhoneFolders(entries); } catch (_) {
-        // Live Phone browsing must survive optional metadata failures.
+      if (!_phoneCoordinator.isLatest(receipt.sequence)) {
+        _phoneChangeQueue.add(null);
+        return;
       }
-      // Never replace a previously verified cache with an incomplete
-      // local discovery result. A failed directory is not an empty directory.
-      final inventoryComplete = directDiscoveryComplete && !providerScanIncomplete &&
-          inaccessibleRoots == 0;
-      if (inventoryComplete) {
-        if (mediaStoreVolumes.isNotEmpty) {
-          await _persistPhoneStorageIndexCache(
-            roots,
-            entries,
-            mediaStoreVolumes: mediaStoreVolumes,
-          );
-        } else {
-          await _persistPhoneStorageIndexCache(roots, entries);
-        }
-      }
+      final result = receipt.value;
+      final visibleEntries = result.entries;
+      final mediaStoreComplete = result.mediaStoreComplete;
+      final mediaStoreVolumes = result.volumes;
+      final inaccessibleRoots = result.inaccessibleRoots;
+      final inventoryComplete = result.inventoryComplete;
+      final directDiscoveryComplete = result.directDiscoveryComplete;
       // Scoped updates verify direct paths and replace later MediaStore
       // aliases, so direct rows no longer disable the incremental engine.
       // An incomplete optional direct registry must not disable normal scoped MediaStore updates.
@@ -1418,13 +1515,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       _phoneLastRoots = roots;
       if (_phoneMediaStoreReady && inaccessibleRoots == 0 &&
           roots.every((root) => (root['uri'] ?? '').startsWith('file://'))) {
-        _phoneFullVerifiedAt = DateTime.now();
+        _phoneFullVerifiedAt = result.verifiedAt;
         _phoneFullVerifiedVolumes = Map<String, Object?>.from(mediaStoreVolumes);
         _phoneFullVerifiedBoundary = boundary.signature;
       }
-      final visibleEntries = _sharePhoneInventory(
-        roots, boundary, boundary.filterEntries(entries),
-      );
       setState(() {
         _phoneEntries = visibleEntries;
         _phoneEntriesBoundary = boundary.signature;
@@ -1432,6 +1526,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         _phoneScanCompleted = true;
         _publishPhonePdfStorage();
       });
+      if (!widget.phoneOnly) {
+        // A Phone-owned shared job still updates Home's Recent view.
+        unawaited(_loadRecentDocuments());
+      }
       if (openBrowser && !widget.phoneOnly) {
         await _showRecursiveStoragePdfs(
             _phoneIOS ? 'Files' : 'Internal Storage',
