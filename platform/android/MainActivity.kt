@@ -76,11 +76,13 @@ class MainActivity : FlutterActivity() {
     private val pendingMediaUris = linkedSetOf<String>()
     private val pendingLocalPaths = linkedSetOf<String>()
     private var pendingUnscopedChange = false
-    // FileObserver complements MediaStore/SAF ContentObservers: a bounded,
-    // non-recursive, foreground-only watch on common local PDF locations.
-    private val localPdfFileObservers = mutableListOf<FileObserver>()
+    // Bounded foreground-only watches, populated from actual discovery.
+    // MediaStore and resume reconciliation remain the fallback for unwatched paths.
+    private val localPdfFileObservers = linkedMapOf<String, FileObserver>()
+    private val maxLocalPdfWatchDirectories = 128
     private val localPdfWatchEvents = FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or
-        FileObserver.MOVED_FROM or FileObserver.DELETE
+        FileObserver.MOVED_FROM or FileObserver.DELETE or FileObserver.CREATE or
+        FileObserver.DELETE_SELF or FileObserver.MOVE_SELF
 
     @Volatile private var gridWatchSink: EventChannel.EventSink? = null
     private val gridWatchLock = Any()
@@ -654,80 +656,126 @@ class MainActivity : FlutterActivity() {
 
     private fun startLocalPdfFileObservers() {
         if (localPdfFileObservers.isNotEmpty()) return
-        // Do not request any additional permission. Without access, the
-        // existing ContentObservers and resume refresh remain authoritative.
         if (android.os.Build.VERSION.SDK_INT >= 30 &&
             !Environment.isExternalStorageManager()) return
 
+        // Start with the shared-volume root until the Dart discovery pass
+        // supplies actual nested directories. No fixed path is required.
         val root = try {
             Environment.getExternalStorageDirectory().canonicalFile
         } catch (_: Exception) {
             return
         }
         if (!root.isDirectory || !root.canRead()) return
+        reconcileLocalPdfFileObservers(listOf(root.path))
+    }
 
-        // Android FileObserver does not watch subdirectories recursively.
-        // Restrict its scope to known, high-value PDF download locations;
-        // MediaStore/SAF and resume reconciliation still cover other paths.
-        // Never monitor DocsGrid's own portable data or backup directories.
-        val relativeDirectories = listOf(
-            "", "Download", "Downloads", "Documents", "Bluetooth",
-            "DCIM", "Pictures",
-            "WhatsApp/Media/WhatsApp Documents",
-            "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents",
-            "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Documents",
-            "Telegram/Telegram Documents",
-            "Android/media/org.telegram.messenger/Telegram/Telegram Documents"
-        )
-        val rootPrefix = root.path + java.io.File.separator
-        val seen = hashSetOf<String>()
-        for (relative in relativeDirectories) {
-            if (localPdfFileObservers.size >= 16) break
-            val directory = try {
-                java.io.File(root, relative).canonicalFile
-            } catch (_: Exception) {
-                continue
+    // Called on the storage executor. Revalidate the Dart hints against the
+    // currently mounted, authorized roots and the managed Grid boundary.
+    private fun validateLocalPdfWatchDirectories(paths: List<String>): List<String> {
+        if (android.os.Build.VERSION.SDK_INT >= 30 &&
+            !Environment.isExternalStorageManager()) return emptyList()
+        val roots = linkedSetOf<java.io.File>()
+        runCatching { roots.add(Environment.getExternalStorageDirectory().canonicalFile) }
+        getExternalFilesDirs(null).filterNotNull().forEach { appDirectory ->
+            runCatching {
+                val path = appDirectory.canonicalPath
+                val marker = "/Android/data/$packageName"
+                val index = path.indexOf(marker)
+                if (index >= 0) roots.add(java.io.File(path.substring(0, index)).canonicalFile)
             }
-            if ((directory != root && !directory.path.startsWith(rootPrefix)) ||
-                !directory.isDirectory || !directory.canRead() ||
-                !seen.add(directory.path)) continue
+        }
+        val saved = getSharedPreferences("docsgrid_storage", MODE_PRIVATE)
+            .getString("docsgrid_uri", null)
+        val managed = saved?.let { value ->
+            runCatching {
+                val uri = Uri.parse(value)
+                if (uri.scheme == "file") uri.path?.let { java.io.File(it).canonicalFile }
+                else null
+            }.getOrNull()
+        }
+        fun inside(file: java.io.File, root: java.io.File): Boolean =
+            file == root || file.path.startsWith(root.path + java.io.File.separator)
+
+        val accepted = linkedSetOf<String>()
+        for (raw in paths.take(maxLocalPdfWatchDirectories)) {
+            val directory = try { java.io.File(raw).canonicalFile }
+                catch (_: Exception) { continue }
+            val root = roots.firstOrNull { inside(directory, it) } ?: continue
+            if (directory.path != raw || !directory.isDirectory || !directory.canRead()) continue
+            if (managed != null && inside(directory, managed)) continue
+            val relative = directory.path.removePrefix(root.path).trimStart('/')
+                .lowercase(java.util.Locale.ROOT)
+            val excluded = listOf("android/data", "android/obb",
+                "android/media/com.docsgrid.mobile", "android/media/com.docsgrid",
+                "android/media/docsgrid")
+            if (excluded.any { relative == it || relative.startsWith("$it/") } ||
+                relative.split('/').any { it == ".trash" || it == ".trashed" }) continue
+            accepted.add(directory.path)
+        }
+        return accepted.toList()
+    }
+
+    // Main-thread-only lifecycle and watcher mutation; no directory traversal.
+    private fun reconcileLocalPdfFileObservers(paths: List<String>) {
+        if (!storageObservationForeground || !storageObserversRegistered ||
+            storageChangeSink == null) return
+        if (android.os.Build.VERSION.SDK_INT >= 30 &&
+            !Environment.isExternalStorageManager()) {
+            stopLocalPdfFileObservers()
+            return
+        }
+        val wanted = paths.take(maxLocalPdfWatchDirectories).toSet()
+        for (old in localPdfFileObservers.keys.toList()) {
+            if (old !in wanted) {
+                try { localPdfFileObservers.remove(old)?.stopWatching() } catch (_: Exception) {}
+            }
+        }
+        for (directory in wanted) {
+            if (localPdfFileObservers.containsKey(directory)) continue
             try {
-                // String constructor remains available on older Android
-                // releases; FileObserver(File, mask) requires API 29.
                 @Suppress("DEPRECATION")
-                val observer = object : FileObserver(directory.path, localPdfWatchEvents) {
+                val observer = object : FileObserver(directory, localPdfWatchEvents) {
                     override fun onEvent(event: Int, path: String?) {
-                        if (path == null || !path.endsWith(".pdf", ignoreCase = true) ||
-                            (event and localPdfWatchEvents) == 0) return
-                        // Callbacks arrive off the UI thread. Reuse the
-                        // existing 650 ms ContentObserver debounce, never
-                        // perform a file scan or filesystem write here.
+                        if ((event and localPdfWatchEvents) == 0) return
+                        val selfChange = (event and
+                            (FileObserver.DELETE_SELF or FileObserver.MOVE_SELF)) != 0
+                        val child = path?.let { java.io.File(directory, it) }
+                        val pdf = path?.endsWith(".pdf", ignoreCase = true) == true
+                        // Inotify directory bit is not exposed as a public
+                        // FileObserver constant. Check existing new directories
+                        // too, and reconcile ambiguous subtree removals safely.
+                        val subtree = selfChange || (event and 0x40000000) != 0 ||
+                            (child?.isDirectory == true)
+                        if (!pdf && !subtree && path == null) return
                         mainHandler.post {
-                            if (storageObservationForeground &&
-                                storageObserversRegistered &&
-                                storageChangeSink != null) {
-                                scheduleStorageChangeEvent(
-                                    localPath = java.io.File(directory, path).absolutePath
-                                )
+                            if (!storageObservationForeground ||
+                                !storageObserversRegistered || storageChangeSink == null ||
+                                !localPdfFileObservers.containsKey(directory)) return@post
+                            val removedWatchedChild = child != null &&
+                                (event and (FileObserver.DELETE or FileObserver.MOVED_FROM)) != 0 &&
+                                localPdfFileObservers.keys.any {
+                                    it == child.path || it.startsWith(child.path + java.io.File.separator)
+                                }
+                            if (subtree || removedWatchedChild) {
+                                scheduleStorageChangeEvent()
+                            } else if (pdf && child != null) {
+                                scheduleStorageChangeEvent(localPath = child.absolutePath)
                             }
                         }
                     }
                 }
                 observer.startWatching()
-                localPdfFileObservers.add(observer) // strong ref until stopWatching
+                localPdfFileObservers[directory] = observer
             } catch (_: Exception) {
-                // An inaccessible/OEM-specific directory must not break the app.
+                // Resume reconciliation still covers an unavailable watch.
             }
         }
     }
 
     private fun stopLocalPdfFileObservers() {
-        for (observer in localPdfFileObservers) {
-            try {
-                observer.stopWatching()
-            } catch (_: Exception) {
-                // Failure to stop a single watch must not interrupt lifecycle.
-            }
+        for (observer in localPdfFileObservers.values) {
+            try { observer.stopWatching() } catch (_: Exception) {}
         }
         localPdfFileObservers.clear()
     }
@@ -1374,6 +1422,14 @@ class MainActivity : FlutterActivity() {
                                 result.success(selected?.let {
                                     mapOf("uri" to it, "name" to if (hasAllFiles) "Internal storage" else "DocsGrid/Folders")
                                 })
+                            }
+                            "updateLocalPdfWatchDirectories" -> {
+                                val candidates = call.argument<List<String>>("paths") ?: emptyList()
+                                val accepted = validateLocalPdfWatchDirectories(candidates)
+                                mainHandler.post {
+                                    reconcileLocalPdfFileObservers(accepted)
+                                    result.success(localPdfFileObservers.size)
+                                }
                             }
                             "phonePdfVolumeSnapshot" -> result.success(phonePdfVolumeSnapshot())
                             "queryPhonePdfIndex" -> result.success(queryPhonePdfIndex())

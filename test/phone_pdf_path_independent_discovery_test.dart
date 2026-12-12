@@ -132,7 +132,9 @@ void main() {
     final b = request();
     expect(identical(a, b), isTrue);
     expect((await a).rows, hasLength(1));
-    expect(identical(a, request()), isFalse);
+    final next = request();
+    expect(identical(a, next), isFalse);
+    await next;
   });
 
   test('priority changes order without excluding arbitrary directories', () async {

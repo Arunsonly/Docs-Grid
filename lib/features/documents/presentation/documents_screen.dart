@@ -447,11 +447,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
       // A new WhatsApp download may not increment a MediaStore generation.
       // Reuse the fast baseline only after checking the authorized folders.
-      final missing = await PhoneWhatsAppPdfDiscovery.supplement(
+      final discovery = await PhoneWhatsAppPdfDiscovery.scan(
         roots: roots, volumes: current, indexed: _phoneEntries,
         boundary: boundary,
       );
-      return mounted && missing.isEmpty;
+      if (mounted) {
+        await storage.updateLocalPdfWatchDirectories(discovery.watchDirectories);
+      }
+      return mounted && discovery.complete && discovery.rows.isEmpty;
     } catch (_) {
       return false;
     }
@@ -1087,6 +1090,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           ? true : await _restorePhoneStorageIndexCache(roots, boundary);
       var mediaStoreComplete = false;
       var hasDirectWhatsAppRows = false;
+      var directDiscoveryComplete = true;
       var mediaStoreVolumes = <String, Object?>{};
       final entries = <Map<String, Object?>>[];
       final seen = <String>{};
@@ -1100,9 +1104,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           final complete = index['complete'] == true;
           if (complete) {
             final volumes = Map<String, Object?>.from(index['volumes'] as Map);
-            final direct = await PhoneWhatsAppPdfDiscovery.supplement(
+            final discovery = await PhoneWhatsAppPdfDiscovery.scan(
               roots: roots, volumes: volumes, indexed: indexed, boundary: boundary,
             );
+            if (mounted) {
+              await storage.updateLocalPdfWatchDirectories(discovery.watchDirectories);
+            }
+            final direct = discovery.copyRows();
+            directDiscoveryComplete = discovery.complete;
             hasDirectWhatsAppRows = direct.isNotEmpty;
             final verified = [...indexed, ...direct];
             mediaStoreComplete = true;
@@ -1123,7 +1132,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             // Baseline the first complete scan; later scans add newly seen
             // external PDFs to Phone Recent, without importing their bytes.
             try {
-              await PhoneRecentHistory.observeCompletedScans(completeVolumes);
+              if (directDiscoveryComplete) {
+                await PhoneRecentHistory.observeCompletedScans(completeVolumes);
+              }
               // Another mounted Phone tab may have recorded this scan first.
               // Always refresh the Home panel after a completed scan.
               if (mounted && !widget.phoneOnly) {
@@ -1267,18 +1278,23 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       try { await _includeRecycledPhoneFolders(entries); } catch (_) {
         // Live Phone browsing must survive optional metadata failures.
       }
-      if (mediaStoreVolumes.isNotEmpty) {
-        await _persistPhoneStorageIndexCache(
-          roots,
-          entries,
-          mediaStoreVolumes: mediaStoreVolumes,
-        );
-      } else {
-        await _persistPhoneStorageIndexCache(roots, entries);
+      // Never replace a previously verified cache with an incomplete
+      // local discovery result. A failed directory is not an empty directory.
+      if (directDiscoveryComplete) {
+        if (mediaStoreVolumes.isNotEmpty) {
+          await _persistPhoneStorageIndexCache(
+            roots,
+            entries,
+            mediaStoreVolumes: mediaStoreVolumes,
+          );
+        } else {
+          await _persistPhoneStorageIndexCache(roots, entries);
+        }
       }
       // A direct row may appear in MediaStore later with a different URI.
       // Reconcile the complete listing instead of risking duplicate aliases.
-      _phoneMediaStoreReady = mediaStoreComplete && !hasDirectWhatsAppRows;
+      _phoneMediaStoreReady = mediaStoreComplete && directDiscoveryComplete &&
+          !hasDirectWhatsAppRows;
       _phoneLastMediaVolumes = mediaStoreVolumes;
       _phoneLastRoots = roots;
       if (_phoneMediaStoreReady && inaccessibleRoots == 0 &&
@@ -1298,6 +1314,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             boundary.filterEntries(entries));
       }
       if(inaccessibleRoots>0 && mounted) _message('$inaccessibleRoots granted location(s) could not be read; they were not marked empty.');
+      if (!directDiscoveryComplete && mounted) {
+        _message('Some local folders could not be verified. The previous verified cache was kept.');
+      }
     } catch(error) {
       if (mounted) {
         // An index-refresh failure must not erase the last usable listing.

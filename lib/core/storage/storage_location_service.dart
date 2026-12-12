@@ -272,6 +272,20 @@ class StorageLocationService {
     }
   }
 
+  /// Replace foreground FileObserver hints with verified discovery paths.
+  /// Native code rechecks permissions and containment. Unsupported platforms
+  /// and providers continue to use the existing reconciliation path.
+  Future<void> updateLocalPdfWatchDirectories(List<String> paths) async {
+    if (!_isAndroid) return;
+    try {
+      await _channel.invokeMethod<int>('updateLocalPdfWatchDirectories', {
+        'paths': paths,
+      });
+    } catch (_) {
+      // A failed observer is not proof that a document does not exist.
+    }
+  }
+
   /// Read only MediaStore version/generation tokens, never PDF rows.
   Future<Map<String, Object?>> phonePdfVolumeSnapshot() async {
     if (!_isAndroid) return const {};
