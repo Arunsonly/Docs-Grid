@@ -523,7 +523,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         final touched = changedUris.toSet();
         for (final row in _phoneEntries) {
           if (!touched.contains(row['uri']) ||
-              row['volumeName'] != 'external_primary') continue;
+              row['volumeName'] != 'external_primary') {
+            continue;
+          }
           final name = row['name'];
           final folder = row['folderPath'] as String? ?? '';
           if (name is! String || name.contains('/') || name.isEmpty) continue;
@@ -1313,7 +1315,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         // traversal only for user-granted SAF/cloud roots, or as a fallback
         // when MediaStore could not produce a complete index.
         if ((mediaStoreComplete || localFallbackUsed) &&
-            uri.startsWith('file://')) continue;
+            uri.startsWith('file://')) {
+          continue;
+        }
         final label = _phoneAndroid && index == 0
             ? 'Internal' : root['name']!;
         try {

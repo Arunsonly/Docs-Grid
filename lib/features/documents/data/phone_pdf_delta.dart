@@ -102,7 +102,9 @@ class PhonePdfDelta {
       count++;
       final prior = old['${row['volumeName']}:${row['folderPath']}/${row['name']}'];
       if (prior == null || prior['sizeBytes'] != row['sizeBytes'] ||
-          prior['lastModified'] != row['lastModified']) return false;
+          prior['lastModified'] != row['lastModified']) {
+        return false;
+      }
     }
     return count == old.length;
   }

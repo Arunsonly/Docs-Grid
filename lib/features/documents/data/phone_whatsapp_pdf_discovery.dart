@@ -73,7 +73,9 @@ class PhoneWhatsAppPdfDiscovery {
       if (row['isDirectory'] != true) _key(row)};
     for (final row in previous) {
       if (row['whatsappDirect'] != true || row['isDirectory'] == true ||
-          boundary.isManagedEntry(row) || !seen.add(_key(row))) continue;
+          boundary.isManagedEntry(row) || !seen.add(_key(row))) {
+        continue;
+      }
       result.add({...row, 'isUnverified': true});
     }
     return result;
@@ -175,7 +177,9 @@ class PhoneWhatsAppPdfDiscovery {
     final running = _selectivePending;
     if (running != null && !hasDiscoveryHints && running.scope == scope &&
         running.indexed.length == seen.length &&
-        running.indexed.containsAll(seen)) return running.future;
+        running.indexed.containsAll(seen)) {
+      return running.future;
+    }
     final previous = _selectiveTail;
     final done = Completer<void>();
     _selectiveTail = done.future;
@@ -217,7 +221,9 @@ class PhoneWhatsAppPdfDiscovery {
             final relative = folder == label ? '' :
                 folder.startsWith('$label/') ? folder.substring(label.length + 1) : null;
             if (relative == null || p.isAbsolute(relative) ||
-                relative.split('/').any((part) => part == '..' || part == '.')) continue;
+                relative.split('/').any((part) => part == '..' || part == '.')) {
+              continue;
+            }
             knownPdfDirs.add(p.normalize(p.join(rootPath, relative)));
           }
         }
@@ -273,7 +279,9 @@ class PhoneWhatsAppPdfDiscovery {
     ]);
     for (final pending in _pending) {
       if (pending.scope == scope && pending.indexed.length == seen.length &&
-          pending.indexed.containsAll(seen)) return pending.future;
+          pending.indexed.containsAll(seen)) {
+        return pending.future;
+      }
     }
     late final _PendingPhoneDiscovery pending;
     final rootSnapshot = roots.map((root) => Map<String, String>.of(root)).toList();
@@ -361,11 +369,15 @@ class PhoneWhatsAppPdfDiscovery {
         // Exact known indexed rows are not read again.
         if (seen.contains(key) || discoveredKeys.contains(key) ||
             boundary.isManagedPath(entity.path, scanRootUri: raw) ||
-            boundary.isManagedEntry(row, scanRootUri: raw, rootLabel: label)) return;
+            boundary.isManagedEntry(row, scanRootUri: raw, rootLabel: label)) {
+          return;
+        }
         try {
           // A deletion event may legitimately refer to an absent file.
           if (fromEvent && await FileSystemEntity.type(entity.path,
-              followLinks: false) != FileSystemEntityType.file) return;
+              followLinks: false) != FileSystemEntityType.file) {
+            return;
+          }
           final actual = await entity.resolveSymbolicLinks();
           if (actual != entity.path || !p.isWithin(canonicalRoot, actual)) return;
           final stat = await entity.stat();
@@ -393,14 +405,20 @@ class PhoneWhatsAppPdfDiscovery {
       for (final path in candidates) {
         if (starts.any((parent) => _within(parent, path))) continue;
         if (StorageLocationService.isExcludedStorageDirectoryPath(path) ||
-            boundary.isManagedPath(path, scanRootUri: raw)) continue;
+            boundary.isManagedPath(path, scanRootUri: raw)) {
+          continue;
+        }
         final relative = p.relative(path, from: canonicalRoot).toLowerCase();
         if (Platform.isAndroid && (relative == 'android/data' ||
             relative.startsWith('android/data/') || relative == 'android/obb' ||
-            relative.startsWith('android/obb/'))) continue;
+            relative.startsWith('android/obb/'))) {
+          continue;
+        }
         if (targets != null &&
             await FileSystemEntity.type(path, followLinks: false) ==
-                FileSystemEntityType.notFound) continue;
+                FileSystemEntityType.notFound) {
+          continue;
+        }
         starts.add(path);
       }
       final pending = <Directory>[for (final path in starts) Directory(path)];
@@ -416,7 +434,9 @@ class PhoneWhatsAppPdfDiscovery {
           final canonical = await directory.resolveSymbolicLinks();
           if (canonical != directory.path ||
               (canonical != canonicalRoot && !p.isWithin(canonicalRoot, canonical)) ||
-              boundary.isManagedPath(canonical, scanRootUri: raw)) continue;
+              boundary.isManagedPath(canonical, scanRootUri: raw)) {
+            continue;
+          }
           await for (final entity in directory.list(followLinks: false)) {
             if (++scanned % 128 == 0) {
               await Future<void>.delayed(Duration.zero);
@@ -432,7 +452,9 @@ class PhoneWhatsAppPdfDiscovery {
               final relative = p.relative(entity.path, from: canonicalRoot)
                   .replaceAll('\\', '/').toLowerCase();
               if (Platform.isAndroid &&
-                  (relative == 'android/data' || relative == 'android/obb')) continue;
+                  (relative == 'android/data' || relative == 'android/obb')) {
+                continue;
+              }
               children.add(entity);
             } else if (entity is File) {
               if (p.basename(entity.path) == '.nomedia') {
@@ -467,10 +489,14 @@ class PhoneWhatsAppPdfDiscovery {
         if (!p.isWithin(canonicalRoot, path) ||
             grantedPaths.any((other) => other != canonicalRoot &&
                 p.isWithin(canonicalRoot, other) && _within(other, path)) ||
-            StorageLocationService.isExcludedStorageDirectoryPath(path)) continue;
+            StorageLocationService.isExcludedStorageDirectoryPath(path)) {
+          continue;
+        }
         final relative = p.relative(path, from: canonicalRoot).toLowerCase();
         if (Platform.isAndroid && (relative.startsWith('android/data/') ||
-            relative.startsWith('android/obb/'))) continue;
+            relative.startsWith('android/obb/'))) {
+          continue;
+        }
         await readPdf(File(path), fromEvent: true);
       }
     }
