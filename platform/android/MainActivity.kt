@@ -83,9 +83,12 @@ class MainActivity : FlutterActivity() {
     private var packageReceiverRegistered = false
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_PACKAGE_ADDED &&
-                storageObservationForeground) {
-                scheduleStorageChangeEvent(rediscoverNoMedia = true)
+            if (intent?.action == Intent.ACTION_PACKAGE_ADDED) {
+                // Record the hint even while paused; never scan in background.
+                pendingRediscoverNoMedia = true
+                if (storageObservationForeground && storageObserversRegistered) {
+                    scheduleStorageChangeEvent(rediscoverNoMedia = true)
+                }
             }
         }
     }
@@ -599,6 +602,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        registerPackageDiscoveryReceiver()
         storageObservationForeground = true
         registerStorageChangeObservers()
     }
@@ -607,6 +611,26 @@ class MainActivity : FlutterActivity() {
         storageObservationForeground = false
         unregisterStorageChangeObservers()
         super.onPause()
+    }
+
+    // Lifecycle-owned package hint receiver; no polling or storage work.
+    private fun registerPackageDiscoveryReceiver() {
+        if (!packageReceiverRegistered) {
+            try {
+                val filter = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
+                    addDataScheme("package")
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    registerReceiver(packageReceiver, filter, Context.RECEIVER_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    registerReceiver(packageReceiver, filter)
+                }
+                packageReceiverRegistered = true
+            } catch (_: Exception) {
+                // Package notifications are hints, not a permission bypass.
+            }
+        }
     }
 
     private fun registerStorageChangeObservers() {
@@ -651,33 +675,15 @@ class MainActivity : FlutterActivity() {
             }
         }
         storageObserversRegistered = true
-        if (!packageReceiverRegistered) {
-            try {
-                val filter = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
-                    addDataScheme("package")
-                }
-                if (android.os.Build.VERSION.SDK_INT >= 33) {
-                    registerReceiver(packageReceiver, filter, Context.RECEIVER_EXPORTED)
-                } else {
-                    @Suppress("DEPRECATION")
-                    registerReceiver(packageReceiver, filter)
-                }
-                packageReceiverRegistered = true
-            } catch (_: Exception) {
-                // Package notifications are hints, not a permission bypass.
-            }
-        }
         startLocalPdfFileObservers()
+        if (pendingRediscoverNoMedia || pendingDiscoveryPaths.isNotEmpty()) {
+            scheduleStorageChangeEvent(rediscoverNoMedia = pendingRediscoverNoMedia)
+        }
     }
 
     private fun unregisterStorageChangeObservers() {
         stopLocalPdfFileObservers()
-        if (packageReceiverRegistered) {
-            try { unregisterReceiver(packageReceiver) } catch (_: Exception) {}
-            packageReceiverRegistered = false
-        }
-        pendingDiscoveryPaths.clear()
-        pendingRediscoverNoMedia = false
+        // Keep unconsumed discovery hints through pause and deliver on resume.
         storageChangeRunnable?.let { mainHandler.removeCallbacks(it) }
         storageChangeRunnable = null
         pendingMediaUris.clear()
@@ -1993,6 +1999,12 @@ class MainActivity : FlutterActivity() {
         stopGridWatches()
         storageObservationForeground = false
         unregisterStorageChangeObservers()
+        if (packageReceiverRegistered) {
+            try { unregisterReceiver(packageReceiver) } catch (_: Exception) {}
+            packageReceiverRegistered = false
+        }
+        pendingDiscoveryPaths.clear()
+        pendingRediscoverNoMedia = false
         gridDirectoryExecutor.shutdown()
         duplicateExecutor.shutdownNow()
         storageExecutor.shutdown()
