@@ -495,7 +495,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
   void _queuePhoneChangeRefresh() {
     if (!mounted || !widget.active || _phoneScanLoading || _phonePatchInFlight ||
-        (!_phoneChangeQueue.hasPending && !_phoneResumeCheckPending)) return;
+        (!_phoneChangeQueue.hasPending && !_phoneResumeCheckPending)) {
+      return;
+    }
     _phoneRefreshDebounce?.cancel();
     _phoneRefreshDebounce = Timer(const Duration(milliseconds: 450), () {
       if (mounted) unawaited(_refreshPhoneStorageFromChanges());
@@ -1212,7 +1214,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       List<Map<String, String>> roots, String boundary, int sequence,
       int revision) {
     if (!_sharedAndroidRefresh || !result.inventoryComplete ||
-        !result.mediaStoreComplete || _phoneHasAllFilesAccess != true) return;
+        !result.mediaStoreComplete || _phoneHasAllFilesAccess != true) {
+      return;
+    }
     final published = _phoneCoordinator.publish(_PhoneInventoryPublication(
       owner: _phonePublicationOwner, roots: roots,
       boundary: boundary, result: result,
