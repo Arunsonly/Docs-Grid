@@ -119,4 +119,58 @@ void main() {
     }
   }, skip: Platform.isWindows ? 'POSIX symlink fixture' : false);
 
+
+  test('identical concurrent requests join one discovery pass', () async {
+    await pdf('arbitrary/a.pdf');
+    final boundary = GridStorageBoundary();
+    Future<PhonePdfDiscoverySnapshot> request() =>
+        PhoneWhatsAppPdfDiscovery.scan(
+          roots: [{'uri': root.uri.toString(), 'name': 'Internal'}],
+          volumes: const {}, indexed: const [], boundary: boundary,
+        );
+    final a = request();
+    final b = request();
+    expect(identical(a, b), isTrue);
+    expect((await a).rows, hasLength(1));
+    expect(identical(a, request()), isFalse);
+  });
+
+  test('priority changes order without excluding arbitrary directories', () async {
+    final low = await pdf('ordinary/z.pdf');
+    final high = await pdf('Private/a.pdf');
+    final snapshot = await PhoneWhatsAppPdfDiscovery.scan(
+      roots: [{'uri': root.uri.toString(), 'name': 'Internal'}],
+      volumes: const {}, indexed: const [], boundary: GridStorageBoundary(),
+    );
+    expect(snapshot.complete, isTrue);
+    expect(snapshot.rows.map((row) => row['uri']),
+        [high.uri.toString(), low.uri.toString()]);
+    expect(snapshot.watchDirectories, containsAll([root.path, high.parent.path, low.parent.path]));
+    expect(snapshot.watchDirectories.length,
+        lessThanOrEqualTo(PhoneWhatsAppPdfDiscovery.maxWatchDirectories));
+  });
+
+  test('missing granted root marks the pass incomplete', () async {
+    final snapshot = await PhoneWhatsAppPdfDiscovery.scan(
+      roots: [{'uri': Directory('${root.path}/missing').uri.toString()}],
+      volumes: const {}, indexed: const [], boundary: GridStorageBoundary(),
+    );
+    expect(snapshot.complete, isFalse);
+    expect(snapshot.rows, isEmpty);
+  });
+
+  test('different index sets never share a discovery pass', () async {
+    await pdf('a.pdf');
+    final boundary = GridStorageBoundary();
+    Future<PhonePdfDiscoverySnapshot> request(List<Map<String, Object?>> rows) =>
+        PhoneWhatsAppPdfDiscovery.scan(
+          roots: [{'uri': root.uri.toString(), 'name': 'Internal'}],
+          volumes: const {}, indexed: rows, boundary: boundary,
+        );
+    final a = request([]);
+    final b = request([{'name': 'a.pdf', 'folderPath': 'Internal'}]);
+    expect(identical(a, b), isFalse);
+    expect((await a).rows, hasLength(1));
+    expect((await b).rows, isEmpty);
+  });
 }

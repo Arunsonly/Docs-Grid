@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -5,9 +6,33 @@ import 'package:path/path.dart' as p;
 import '../../../core/storage/grid_storage_boundary.dart';
 import '../../../core/storage/storage_location_service.dart';
 
-/// Supplements MediaStore with read-only discovery of PDFs not registered
-/// by the media scanner.
-/// Call only for OS-authorized local volume roots, never for a SAF URI.
+/// A read-only discovery pass. An inaccessible branch is not proof of deletion.
+class PhonePdfDiscoverySnapshot {
+  PhonePdfDiscoverySnapshot({
+    required Iterable<Map<String, Object?>> rows,
+    required Iterable<String> watchDirectories,
+    required this.complete,
+  }) : rows = List.unmodifiable(rows.map((row) =>
+            Map<String, Object?>.unmodifiable(row))),
+       watchDirectories = List.unmodifiable(watchDirectories);
+
+  final List<Map<String, Object?>> rows;
+  final List<String> watchDirectories;
+  final bool complete;
+
+  List<Map<String, Object?>> copyRows() =>
+      rows.map((row) => Map<String, Object?>.of(row)).toList();
+}
+
+class _PendingPhoneDiscovery {
+  _PendingPhoneDiscovery(this.scope, this.indexed, this.future);
+  final String scope;
+  final Set<String> indexed;
+  final Future<PhonePdfDiscoverySnapshot> future;
+}
+
+/// Supplements MediaStore with PDFs from OS-authorized local roots only.
+/// The names below influence scan order, never eligibility for discovery.
 class PhoneWhatsAppPdfDiscovery {
   PhoneWhatsAppPdfDiscovery._();
 
@@ -17,6 +42,8 @@ class PhoneWhatsAppPdfDiscovery {
     'Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents',
     'Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Documents',
   ];
+  static const maxWatchDirectories = 128;
+  static final _pending = <_PendingPhoneDiscovery>[];
 
   static String _key(Map<String, Object?> item) {
     final folder = (item['folderPath'] as String? ?? '').replaceAll('\\', '/');
@@ -24,15 +51,67 @@ class PhoneWhatsAppPdfDiscovery {
     return '$path/${item['name']}';
   }
 
+  static int _priority(String path) {
+    final name = p.basename(path).toLowerCase();
+    if (name == 'sent' || name == 'private' || name.contains('document')) return 0;
+    if (name.contains('whatsapp') || name.contains('telegram') ||
+        name.contains('download') || name == 'media' || name == 'android') return 1;
+    return 2;
+  }
+
   static Future<List<Map<String, Object?>>> supplement({
     required List<Map<String, String>> roots,
     required Map<String, Object?> volumes,
     required List<Map<String, Object?>> indexed,
     required GridStorageBoundary boundary,
-  }) async {
-    final results = <Map<String, Object?>>[];
+  }) async => (await scan(roots: roots, volumes: volumes,
+      indexed: indexed, boundary: boundary)).copyRows();
+
+  /// Home and Phone can join an identical in-flight discovery pass. Never
+  /// reuse completed results: a non-MediaStore PDF can change at any time.
+  static Future<PhonePdfDiscoverySnapshot> scan({
+    required List<Map<String, String>> roots,
+    required Map<String, Object?> volumes,
+    required List<Map<String, Object?>> indexed,
+    required GridStorageBoundary boundary,
+  }) {
     final seen = {for (final row in indexed)
       if (row['isDirectory'] != true) _key(row)};
+    final scope = jsonEncode([
+      boundary.signature,
+      for (final root in roots) [root['uri'], root['name']],
+      for (final key in (volumes.keys.toList()..sort()))
+        [key, volumes[key] is Map ? (volumes[key] as Map)['label'] : null],
+    ]);
+    for (final pending in _pending) {
+      if (pending.scope == scope && pending.indexed.length == seen.length &&
+          pending.indexed.containsAll(seen)) return pending.future;
+    }
+    late final _PendingPhoneDiscovery pending;
+    final future = _walk(
+      roots: roots.map((root) => Map<String, String>.of(root)).toList(),
+      volumes: Map<String, Object?>.of(volumes),
+      seen: Set<String>.of(seen),
+      boundary: boundary,
+    ).whenComplete(() => _pending.remove(pending));
+    pending = _PendingPhoneDiscovery(scope, seen, future);
+    _pending.add(pending);
+    return future;
+  }
+
+  static Future<PhonePdfDiscoverySnapshot> _walk({
+    required List<Map<String, String>> roots,
+    required Map<String, Object?> volumes,
+    required Set<String> seen,
+    required GridStorageBoundary boundary,
+  }) async {
+    final results = <Map<String, Object?>>[];
+    final watchRoots = <String>{};
+    final pdfDirectories = <String>{};
+    final otherDirectories = <String>{};
+    var complete = true;
+    var scanned = 0;
+
     for (var index = 0; index < roots.length; index++) {
       final raw = roots[index]['uri'] ?? '';
       final uri = Uri.tryParse(raw);
@@ -40,9 +119,13 @@ class PhoneWhatsAppPdfDiscovery {
       final root = Directory(uri!.toFilePath());
       String canonicalRoot;
       try {
-        if (!await root.exists()) continue;
+        if (!await root.exists()) {
+          complete = false;
+          continue;
+        }
         canonicalRoot = await root.resolveSymbolicLinks();
       } on FileSystemException {
+        complete = false;
         continue;
       }
       final volume = index == 0 ? 'external_primary' :
@@ -51,13 +134,20 @@ class PhoneWhatsAppPdfDiscovery {
       final label = index == 0 ? 'Internal' :
           (volumeState is Map ? volumeState['label'] as String? : null) ??
               roots[index]['name'] ?? 'External storage $index';
-      var scanned = 0;
-      Future<void> walk(Directory directory) async {
+      if (boundary.isManagedPath(canonicalRoot, scanRootUri: raw)) continue;
+      watchRoots.add(canonicalRoot);
+      // Iterative traversal avoids deep recursive async frames. Stream files
+      // one by one; retain only pending directories, not all filesystem entries.
+      final pending = <Directory>[Directory(canonicalRoot)];
+      while (pending.isNotEmpty) {
+        final directory = pending.removeLast();
+        final children = <Directory>[];
+        var containsPdf = false;
         try {
           final canonical = await directory.resolveSymbolicLinks();
           if (canonical != directory.path ||
               (canonical != canonicalRoot && !p.isWithin(canonicalRoot, canonical)) ||
-              boundary.isManagedPath(canonical, scanRootUri: raw)) return;
+              boundary.isManagedPath(canonical, scanRootUri: raw)) continue;
           await for (final entity in directory.list(followLinks: false)) {
             if (++scanned % 128 == 0) {
               await Future<void>.delayed(Duration.zero);
@@ -67,13 +157,12 @@ class PhoneWhatsAppPdfDiscovery {
               continue;
             }
             if (entity is Directory) {
-              await walk(entity);
+              children.add(entity);
             } else if (entity is File && p.extension(entity.path).toLowerCase() == '.pdf') {
+              containsPdf = true;
               try {
                 final actual = await entity.resolveSymbolicLinks();
                 if (actual != entity.path || !p.isWithin(canonicalRoot, actual)) continue;
-                final stat = await entity.stat();
-                if (stat.type != FileSystemEntityType.file) continue;
                 final relative = p.relative(directory.path, from: canonicalRoot);
                 final row = <String, Object?>{
                   'name': p.basename(entity.path),
@@ -81,27 +170,40 @@ class PhoneWhatsAppPdfDiscovery {
                   'folderPath': relative == '.' ? label : '$label/$relative',
                   'volumeName': volume,
                   'isDirectory': false,
+                  'whatsappDirect': true,
+                };
+                // MediaStore already has this physical path; avoid extra stat IO.
+                if (seen.contains(_key(row)) ||
+                    boundary.isManagedEntry(row, scanRootUri: raw, rootLabel: label)) continue;
+                final stat = await entity.stat();
+                if (stat.type != FileSystemEntityType.file) {
+                  complete = false;
+                  continue;
+                }
+                row.addAll({
                   'sizeBytes': stat.size,
                   'sizeKnown': true,
                   'lastModified': stat.modified.millisecondsSinceEpoch,
-                  'whatsappDirect': true,
-                };
-                if (!boundary.isManagedEntry(row, scanRootUri: raw, rootLabel: label) &&
-                    seen.add(_key(row))) {
-                  results.add(row);
-                }
+                });
+                if (seen.add(_key(row))) results.add(row);
               } on FileSystemException {
-                continue;
+                complete = false;
               }
             }
           }
+          final candidates = containsPdf ? pdfDirectories : otherDirectories;
+          if (candidates.length < maxWatchDirectories) candidates.add(canonical);
         } on FileSystemException {
-          // Inaccessible directories must not abort discovery of siblings.
-          return;
+          complete = false;
         }
+        // High-value directory names are visited first, but all other
+        // permitted directories remain queued and are eventually visited.
+        children.sort((a, b) => _priority(a.path).compareTo(_priority(b.path)));
+        pending.addAll(children.reversed);
       }
-      await walk(Directory(canonicalRoot));
     }
-    return results;
+    final watch = <String>{...watchRoots, ...pdfDirectories, ...otherDirectories};
+    return PhonePdfDiscoverySnapshot(rows: results,
+        watchDirectories: watch.take(maxWatchDirectories), complete: complete);
   }
 }
