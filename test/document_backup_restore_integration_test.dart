@@ -268,8 +268,9 @@ void main() {
             await f.copy(target.path);
             return target.uri.toString();
           }
-          if (call.method == 'sha256Pdf')
+          if (call.method == 'sha256Pdf') {
             return sha256.convert(target.readAsBytesSync()).toString();
+          }
           if (call.method == 'samePhysicalPdf') return false;
           return null;
         },
