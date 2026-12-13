@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'phone_portable_state.dart';
+import 'phone_shortcut_metadata.dart';
+import 'phone_star_repository.dart';
 
 /// The Phone Recent panel tracks external URI *references*, not file copies.
 /// A successful Phone -> Grid move invalidates the source URI; never keep a
@@ -205,6 +207,8 @@ class PhoneRecentHistory {
     final discovered = <Map<String, Object?>>[];
     final discoveredUris = <String>{};
     final saved = prefs.getStringList(storageKey) ?? const <String>[];
+    final stars = prefs.getStringList(PhoneStarRepository.storageKey) ?? const <String>[];
+    final metadata = PhoneShortcutMetadata(saved.followedBy(stars));
     var previousRecent = saved;
 
     for (final entry in scannedScopes.entries) {
@@ -236,6 +240,7 @@ class PhoneRecentHistory {
           continue;
         }
         available.add(uri);
+        metadata.observe(uri, file);
         if (scope == 'media:external_primary' && saved.isNotEmpty) {
           validFiles.add(file);
         }
@@ -254,6 +259,7 @@ class PhoneRecentHistory {
 
     // Save the inventory even if no new file exists, so subsequent scans can
     // detect new PDFs. Limit the displayed Recent list, NOT the inventory.
+    previousRecent = metadata.refresh(previousRecent);
     var nextRecent = previousRecent;
     if (discovered.isNotEmpty) {
       discovered.sort((a, b) {
@@ -325,6 +331,9 @@ class PhoneRecentHistory {
     };
     if (!await prefs.setString(observedFilesKey, jsonEncode(encoded))) {
       throw StateError('Could not save Phone storage scan baseline.');
+    }
+    if (stars.isNotEmpty) {
+      await PhoneStarRepository.refreshMetadata(prefs, metadata);
     }
     return discovered.length;
   }

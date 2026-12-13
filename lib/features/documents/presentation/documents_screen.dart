@@ -178,6 +178,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   StreamSubscription<void>? _phoneRefreshReleasedSubscription;
   StreamSubscription<void>? _libraryChangesSubscription;
   StreamSubscription<void>? _phoneRecentOpenedSubscription;
+  StreamSubscription<void>? _starMetadataSubscription;
+  int _starLoadGeneration = 0;
   Timer? _libraryRefreshDebounce;
   bool _libraryRefreshPendingWhileHidden = false;
   bool _phoneRefreshPendingWhileHidden = false;
@@ -281,6 +283,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         if (mounted && widget.active) _queuePhoneChangeRefresh();
       });
     }
+    _starMetadataSubscription = PhoneStarRepository.metadataChanges.listen((_) {
+      if (mounted) unawaited(_loadPhoneStarred());
+    });
     unawaited(_loadPhoneStarred());
     _storageChangesSubscription =
         (widget.phoneChangesForTesting ?? _phoneStorage.storageChanges).listen(
@@ -842,6 +847,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     _storageChangesSubscription?.cancel();
     _libraryChangesSubscription?.cancel();
     _phoneRecentOpenedSubscription?.cancel();
+    _starMetadataSubscription?.cancel();
     _libraryRefreshDebounce?.cancel();
     _phoneRefreshDebounce?.cancel();
     _loadGeneration++;
@@ -1797,11 +1803,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _loadPhoneStarred() async {
+    final generation = ++_starLoadGeneration;
     try {
       final boundary =
           await StorageLocationService.instance.gridStorageBoundary();
       final items = boundary.filterEntries(await PhoneStarRepository.list());
-      if (mounted) {
+      if (mounted && generation == _starLoadGeneration) {
         setState(() {
           _phoneStarred = items;
           // Keep the same Set reference: an independently pushed Phone

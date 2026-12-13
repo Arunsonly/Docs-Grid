@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'phone_portable_state.dart';
+import 'phone_shortcut_metadata.dart';
 
 /// Stars on Phone PDFs are URI references, not imported Grid document copies.
 /// Changing Star cannot move, delete, or otherwise alter a source file.
@@ -11,6 +12,22 @@ class PhoneStarRepository {
 
   static const storageKey = 'docsgrid_phone_starred_pdfs_v1';
   static Future<void>? _tail;
+  static final _metadataChanges = StreamController<void>.broadcast();
+  static Stream<void> get metadataChanges => _metadataChanges.stream;
+
+  // Re-read under the toggle/remove lock so a scan cannot restore a removed star.
+  static Future<void> refreshMetadata(
+    SharedPreferences prefs,
+    PhoneShortcutMetadata metadata,
+  ) => _exclusive(() async {
+    final saved = prefs.getStringList(storageKey) ?? const <String>[];
+    final next = metadata.refresh(saved);
+    if (identical(next, saved)) return;
+    if (!await prefs.setStringList(storageKey, next)) {
+      throw StateError('Could not refresh Phone Star metadata.');
+    }
+    _metadataChanges.add(null);
+  });
 
   static Future<T> _exclusive<T>(Future<T> Function() action) async {
     final previous = _tail;
