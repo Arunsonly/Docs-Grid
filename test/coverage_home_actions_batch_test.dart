@@ -1649,7 +1649,8 @@ void main() {
       await bulkTap(tester, find.text('Destination'));
       await bulkTap(tester, find.text('Move here'));
       await ready(tester, () => !source.existsSync() &&
-          find.textContaining('1 Phone PDFs were kept in their original folders.').evaluate().isNotEmpty);
+          find.textContaining('Move incomplete for 1 PDF.').evaluate().isNotEmpty);
+      expect(find.textContaining('NOT_FOUND'), findsOneWidget);
       expect(providerFiles[movedUri]!.readAsBytesSync(), bytes);
       expect(phoneRow(two), findsOneWidget);
       expect(phoneRow(one), findsNothing);
