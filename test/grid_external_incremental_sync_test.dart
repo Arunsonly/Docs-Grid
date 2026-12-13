@@ -6,6 +6,8 @@ import 'package:docs_grid/core/storage/grid_external_index.dart';
 import 'package:docs_grid/core/storage/portable_snapshot_events.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
 import 'package:docs_grid/features/folders/data/folder_repository.dart';
+import 'package:docs_grid/features/documents/data/smart_collection_selection.dart';
+import 'package:docs_grid/features/documents/data/home_organization_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -67,6 +69,95 @@ void main() {
       return hashes[path] ?? hash;
     },
   );
+
+  test('missing Grid row consistent across all views', () async {
+    await add('one', oldPath);
+    expect((await documents.dashboardSummary()).documentCount, 1);
+    states[oldPath] = 'missing';
+    await apply([oldPath]);
+    expect(
+      [
+        await documents.countInFolder(folder),
+        (await documents.list(query: 'Policy')).length,
+        (await documents.recentActivity()).length,
+        (await documents.listAllStarred()).length,
+        (await documents.list()).length,
+        (await documents.listPage()).items.length,
+        (await documents.listPage(favoritesOnly: true)).items.length,
+        (await documents.dashboardSummary()).documentCount,
+      ],
+      [0, 0, 0, 0, 0, 0, 0, 0],
+    );
+    states[oldPath] = 'available';
+    await apply([oldPath]);
+    final summary = await documents.dashboardSummary();
+    expect(summary.documentCount, 1);
+    expect(summary.totalBytes, 100);
+    expect(summary.favoriteCount, 1);
+  });
+
+  test('Missing PDFs disappear from collections, previews and selection totals', () async {
+    await add('original', oldPath);
+    final home = HomeOrganizationRepository(database: AppDatabase.forTesting(() async => db));
+    const group = OrganizationGroup('all-pdfs', 'All PDFs', collection: {});
+    final collection = SmartCollectionSelection({});
+    final manual = SmartCollectionSelection({
+      'selection_mode': 'manual_v2', 'included_ids_json': '["original"]',
+    });
+    for (final available in [true, false, true]) {
+      states[oldPath] = available ? 'available' : 'missing';
+      await apply([oldPath]);
+      final count = available ? 1 : 0;
+      expect(await collection.count(db), count);
+      expect(await manual.results(db), hasLength(count));
+      expect(await home.count(OrganizationSection.collections, group), count);
+      expect(await home.preview(OrganizationSection.collections, group), hasLength(count));
+      final details = await folders.selectionDetails({folder});
+      expect(details.pdfCount, count);
+      expect(details.totalPdfSizeBytes, count * 100);
+    }
+  });
+
+  test('Directory reconciliation repairs size only after the hash matches', () async {
+    await add('one', oldPath);
+    await index.reconcileDirectory(
+      directory: Uri.file(File(oldPath).parent.path).toString(),
+      folderId: folder,
+      snapshot: (_, _) async => {
+        'complete': true, 'stamp': 'size-changed',
+        'entries': [
+          {'uri': Uri.file(oldPath).toString(), 'name': 'old.pdf',
+           'size': 9000, 'sizeKnown': true, 'lastModified': 43},
+        ],
+      },
+      digest: (path) async {
+        hashed.add(path);
+        return hash;
+      },
+    );
+    expect(hashed, [oldPath]);
+    expect((await documents.dashboardSummary()).totalBytes, 9000);
+    expect((await documents.list()).single.sizeBytes, 9000);
+  });
+  test('size change in place picked up or flagged by Grid index', () async {
+    await add('one', oldPath);
+    await index.applyPaths(
+      [oldPath],
+      probe: (path) async => {
+        'state': 'available',
+        'uri': Uri.file(path).toString(),
+        'size': 9000,
+        'modified': 1234567,
+      },
+      digest: (_) async => 'b' * 64,
+    );
+    final rows = await documents.list(query: 'Policy');
+    expect(rows, isEmpty);
+    expect((await documents.getById('one'))!.sha256, hash);
+    states[oldPath] = 'available';
+    await apply([oldPath]);
+    expect(await documents.list(query: 'Policy'), hasLength(1));
+  });
 
   test('delete changes only derived visibility; restore preserves identity and metadata', () async {
     await add('original', oldPath);

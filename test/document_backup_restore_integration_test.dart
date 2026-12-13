@@ -1,3 +1,5 @@
+import 'package:docs_grid/features/categories/data/category_repository.dart';
+import 'package:docs_grid/features/reminders/data/reminder_repository.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -228,6 +230,107 @@ void main() {
     if (await temp.exists()) await temp.delete(recursive: true);
   });
 
+
+  test('Grid rename keeps dotted policy year', () async {
+    await _insertExistingDocument(db, pdfFile: await _makeExistingPdf(temp));
+    final repo = DocumentRepository(
+      database: AppDatabase.forTesting(() async => db),
+    );
+    await repo.rename((await repo.getById('document-1'))!, 'Policy.2026');
+    expect((await repo.getById('document-1'))!.name, 'Policy.2026');
+  });
+  test(
+    'completed reminder cannot be enabled yet excluded from scheduling',
+    () async {
+      List<Map<String, Object?>> queue = [];
+      final repo = ReminderRepository(
+        database: AppDatabase.forTesting(() async => db),
+        reconcileNotifications: (r) async {
+          queue = r;
+        },
+      );
+      await repo.create(
+        title: 'Renew',
+        note: null,
+        remindAt: DateTime.now().add(const Duration(days: 2)),
+      );
+      final before = (await repo.list()).single;
+      await repo.complete(before.id);
+      await repo.setEnabled(before, true);
+      expect((await db.query('reminders')).single['enabled'], 0);
+      await repo.setEnabled((await repo.list()).single, true);
+      await repo.rescheduleEnabled();
+      final row = (await repo.list()).single;
+      expect([row.enabled, row.status, queue.length], [false, 'completed', 0]);
+    },
+  );
+  test('snoozed reminder display date follows new alert', () async {
+    final repo = ReminderRepository(
+      database: AppDatabase.forTesting(() async => db),
+    );
+    await repo.create(
+      title: 'Renew',
+      note: null,
+      remindAt: DateTime.now().add(const Duration(days: 5)),
+    );
+    await repo.snooze((await repo.list()).single);
+    final row = (await repo.list()).single;
+    expect(row.remindAt, row.snoozedUntil);
+  });
+
+  test('one tag containing a comma remains a single tag', () async {
+    await _insertExistingDocument(db, pdfFile: await _makeExistingPdf(temp));
+    final database = AppDatabase.forTesting(() async => db);
+    final tags = CategoryRepository(database: database);
+    final tag = await tags.createTag('Jaipur, Rajasthan');
+    await tags.setDocumentTags('document-1', [tag.id]);
+    expect(await tags.tagsForDocument('document-1'), hasLength(1));
+    final repo = DocumentRepository(database: database);
+    expect((await repo.getById('document-1'))!.tagNames, ['Jaipur, Rajasthan']);
+    final literal = await tags.createTag('100%2C, नाम');
+    await tags.setDocumentTags('document-1', [tag.id, literal.id]);
+    expect((await repo.listPage()).items.single.tagNames,
+        unorderedEquals(['Jaipur, Rajasthan', '100%2C, नाम']));
+  });
+  test('Re-import retains a replacement with a different hash', () async {
+    final f = await _makeExistingPdf(temp);
+    await _insertExistingDocument(db, pdfFile: f);
+    final incoming = await f.copy('${temp.path}/incoming.pdf');
+    const changed = '%PDF-1.7 replacement';
+    await f.writeAsString(changed);
+    final repo = DocumentRepository(database: AppDatabase.forTesting(() async => db));
+    final added = await repo.importScannedPdf(incoming, displayName: 'Policy.pdf');
+    expect(added.added, 1);
+    expect(await f.readAsString(), changed);
+    final again = await repo.importScannedPdf(incoming, displayName: 'Policy.pdf');
+    expect(again.duplicates, 1);
+    expect((await repo.list()).single.id, isNot('document-1'));
+  });
+
+  test(
+    'missing original cannot be reported as an available duplicate',
+    () async {
+      final f = await _makeExistingPdf(temp);
+      await _insertExistingDocument(db, pdfFile: f);
+      final incoming = await f.copy('${temp.path}/incoming.pdf');
+      await f.delete();
+      final repo = DocumentRepository(
+        database: AppDatabase.forTesting(() async => db),
+      );
+      final result = await repo.importScannedPdf(
+        incoming,
+        displayName: 'Policy.pdf',
+        sourceType: 'share',
+      );
+      expect(result.added, 1);
+      expect((await repo.list()).single.id, isNot('document-1'));
+      expect(
+        result.duplicates,
+        0,
+        reason: 'Existing record points to missing file',
+      );
+    },
+  );
 
   test(
     'permanent delete preserves a replacement at the recycled path',

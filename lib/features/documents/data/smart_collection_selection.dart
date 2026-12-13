@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../../../core/storage/grid_external_index.dart';
 import 'package:sqflite/sqflite.dart';
 
 class SmartCollectionSelection {
@@ -41,9 +42,10 @@ class SmartCollectionSelection {
   }
 
   Future<List<Map<String,Object?>>> candidates(Database db) async {
+    await GridExternalIndex.ensureSchema(db);
     final p = predicate;
     return db.rawQuery(
-      'SELECT d.id, d.name, d.size_bytes, d.storage_uri, d.is_favorite, CASE WHEN (${p.sql}) THEN 1 ELSE 0 END AS rule_match FROM documents d WHERE d.deleted_at IS NULL ORDER BY d.name COLLATE NOCASE,d.id',
+      'SELECT d.id, d.name, d.size_bytes, d.storage_uri, d.is_favorite, CASE WHEN (${p.sql}) THEN 1 ELSE 0 END AS rule_match FROM documents d WHERE d.deleted_at IS NULL AND ${GridExternalIndex.visible('d')} ORDER BY d.name COLLATE NOCASE,d.id',
       p.args);
   }
 
@@ -66,16 +68,18 @@ class SmartCollectionSelection {
       final chosen = chosenIds(rows);
       return rows.where((doc) => chosen.contains(doc['id'])).toList();
     }
+    await GridExternalIndex.ensureSchema(db);
     final p = predicate;
     return db.rawQuery(
-      'SELECT d.id, d.name, d.size_bytes, d.is_favorite, d.storage_uri FROM documents d WHERE d.deleted_at IS NULL AND (${p.sql}) ORDER BY d.name COLLATE NOCASE, d.id',
+      'SELECT d.id, d.name, d.size_bytes, d.is_favorite, d.storage_uri FROM documents d WHERE d.deleted_at IS NULL AND ${GridExternalIndex.visible('d')} AND (${p.sql}) ORDER BY d.name COLLATE NOCASE, d.id',
       p.args);
   }
 
   Future<int> count(Database db) async {
     if (mode == 'manual_v2' || mode == 'hybrid_v2') return (await results(db)).length;
+    await GridExternalIndex.ensureSchema(db);
     final p = predicate;
-    final rows = await db.rawQuery('SELECT COUNT(*) AS total FROM documents d WHERE d.deleted_at IS NULL AND (${p.sql})', p.args);
+    final rows = await db.rawQuery('SELECT COUNT(*) AS total FROM documents d WHERE d.deleted_at IS NULL AND ${GridExternalIndex.visible('d')} AND (${p.sql})', p.args);
     return (rows.single['total'] as num).toInt();
   }
 

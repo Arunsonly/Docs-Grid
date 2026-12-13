@@ -18,10 +18,11 @@ class PhoneStarRepository {
   // Re-read under the toggle/remove lock so a scan cannot restore a removed star.
   static Future<void> refreshMetadata(
     SharedPreferences prefs,
-    PhoneShortcutMetadata metadata,
-  ) => _exclusive(() async {
+    PhoneShortcutMetadata metadata, {
+    Future<List<String>> Function(List<String>)? reconcile,
+  }) => _exclusive(() async {
     final saved = prefs.getStringList(storageKey) ?? const <String>[];
-    final next = metadata.refresh(saved);
+    final next = metadata.refresh(reconcile == null ? saved : await reconcile(saved));
     if (identical(next, saved)) return;
     if (!await prefs.setStringList(storageKey, next)) {
       throw StateError('Could not refresh Phone Star metadata.');

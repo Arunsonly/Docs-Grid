@@ -24,6 +24,8 @@ class GridExternalIndex {
     if (pending != null) return pending;
     final creation = db.transaction((txn) async {
       final columns = (await txn.rawQuery('PRAGMA table_info(documents)')).map((row) => row['name']).toSet();
+      final hasSummary = (await txn.rawQuery(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_summary_state'")).isNotEmpty;
       final batch = txn.batch();
       if (columns.contains('storage_uri')) {
         batch.execute('CREATE INDEX IF NOT EXISTS idx_grid_storage_uri ON documents(storage_uri)');
@@ -35,10 +37,34 @@ class GridExternalIndex {
       final locatorChange = columns.contains('storage_uri') ? 'OLD.storage_uri IS NOT NEW.storage_uri OR ' : '';
       batch.execute('CREATE TRIGGER IF NOT EXISTS grid_external_clear_update AFTER UPDATE OF $fields ON documents WHEN ${locatorChange}OLD.deleted_at IS NOT NEW.deleted_at BEGIN DELETE FROM $_table WHERE document_id = NEW.id; END');
       batch.execute('CREATE TRIGGER IF NOT EXISTS grid_external_clear_delete AFTER DELETE ON documents BEGIN DELETE FROM $_table WHERE document_id = OLD.id; END');
+      if (hasSummary) {
+        for (final event in ['INSERT', 'DELETE']) {
+          batch.execute('CREATE TRIGGER IF NOT EXISTS grid_visibility_$event AFTER $event ON $_table '
+              'BEGIN UPDATE document_summary_state SET revision = revision + 1 WHERE id = 1; END');
+        }
+      }
       await batch.commit(noResult: true);
     });
     _schema[db] = creation;
     try { await creation; } catch (_) { _schema[db] = null; rethrow; }
+  }
+
+  // A failed import probe can only affect the exact version that was checked.
+  static Future<void> recordAvailability(Database db, Map<String, Object?> row,
+      {required bool available}) async {
+    await ensureSchema(db);
+    await db.transaction((txn) async {
+      final live = await txn.query('documents', columns: ['id'],
+          where: 'id = ? AND storage_uri = ? AND sha256 = ? AND deleted_at IS NULL',
+          whereArgs: [row['id'], row['storage_uri'], row['sha256']], limit: 1);
+      if (live.isEmpty) return;
+      if (available) {
+        await txn.delete(_table, where: 'document_id = ?', whereArgs: [row['id']]);
+      } else {
+        await txn.insert(_table, {'document_id': row['id'], 'storage_uri': row['storage_uri']},
+            conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+    });
   }
 
   static String visible(String alias) =>
@@ -138,7 +164,9 @@ class GridExternalIndex {
         final row = exact.single;
         final hidden = await db.query(_table, where: 'document_id = ? AND storage_uri = ?', whereArgs: [row['id'], row['storage_uri']], limit: 1);
         final changedName = item.value['previousName'] is String && item.value['name'] is String && item.value['previousName'] != item.value['name'];
-        if (hidden.isEmpty && !changedName) continue;
+        final size = item.value['size'];
+        final changedSize = size is int && size >= 0 && size != row['size_bytes'];
+        if (hidden.isEmpty && !changedName && !changedSize) continue;
         candidate = row;
       } else {
         if ((await db.query(_table, columns: ['document_id'], limit: 1)).isEmpty) continue;
@@ -156,22 +184,36 @@ class GridExternalIndex {
         candidate = sameFolder.single;
       }
       final row = candidate;
-      if (row['sha256'] != hash) continue;
+      final sameBytes = row['sha256'] == hash;
       final previous = locator(row['storage_uri'] as String?);
       if (previous == null || scope(previous) != scope(item.key)) continue;
       final moved = previous != item.key;
       final renamedInPlace = !moved && item.value['previousName'] is String &&
           item.value['name'] is String && item.value['previousName'] != item.value['name'];
       final isRename = moved || renamedInPlace;
+      if (moved && !sameBytes) continue;
       if (moved && (await _safeProbe(previous, probe))['state'] != 'missing') continue;
       final latest = await _safeProbe(item.key, probe);
       if (latest['state'] != 'available' || latest['size'] != item.value['size'] || latest['modified'] != item.value['modified']) continue;
       await db.transaction((txn) async {
         if (await _busy(txn, row)) return;
-        final live = await txn.query('documents', where: 'id = ? AND deleted_at IS NULL AND storage_uri = ? AND sha256 = ?', whereArgs: [row['id'], row['storage_uri'], hash], limit: 1);
+        final live = await txn.query('documents', where: 'id = ? AND deleted_at IS NULL AND storage_uri = ? AND sha256 = ?', whereArgs: [row['id'], row['storage_uri'], row['sha256']], limit: 1);
         if (live.isEmpty) return;
         final hidden = await txn.query(_table, where: 'document_id = ? AND storage_uri = ?', whereArgs: [row['id'], row['storage_uri']], limit: 1);
-        if (hidden.isEmpty && !renamedInPlace) return;
+        if (!sameBytes) {
+          // Keep the old metadata private until the original bytes return.
+          if (hidden.isNotEmpty) return;
+          await txn.insert(_table, {'document_id': row['id'], 'storage_uri': row['storage_uri']});
+          await _affected(txn, live.single['folder_id'] as String?, affected);
+          return;
+        }
+        final size = latest['size'];
+        if (size is int && size >= 0 && size != live.single['size_bytes']) {
+          await txn.update('documents', {'size_bytes': size},
+              where: 'id = ?', whereArgs: [row['id']]);
+        } else if (hidden.isEmpty && !renamedInPlace) {
+          return;
+        }
         if (isRename) {
           if (moved && (await _at(txn, item.key, nativeUri)).isNotEmpty) return;
           final observedName = item.value['name'] as String?;
@@ -281,6 +323,7 @@ class GridExternalIndex {
         final size = item.value['size_bytes'] as int? ?? 0;
         missingSizes.add(size);
       } else if (hidden.contains(item.value['id']) ||
+          (entry['sizeKnown'] == true && entry['size'] != item.value['size_bytes']) ||
           (previousNames[item.key] != null && previousNames[item.key] != entry['name'])) {
         changed.add(item.key);
       }
@@ -326,7 +369,7 @@ class GridExternalIndex {
         probe: (key) async {
           final item = verified[key];
           if (item == null) return expected.containsKey(key) ? {'state': 'missing', 'uri': expected[key]!['storage_uri']} : {'state': 'unknown'};
-          return {'state': 'available', 'uri': item['uri'], 'size': item['size'],
+          return {'state': 'available', 'uri': item['uri'], 'size': item['sizeKnown'] == true ? item['size'] : null,
             'modified': item['lastModified'], 'name': item['name'], 'previousName': previousNames[key]};
         }, digest: digest);
       // A changed pass deliberately leaves the stamp invalid so a later

@@ -71,7 +71,9 @@ class DocumentRecord {
       categoryName: row['category_name'] as String?,
       tagNames: ((row['tag_names'] as String?) ?? '').isEmpty
           ? const []
-          : (row['tag_names'] as String).split(', '),
+          : (row['tag_names'] as String).split(', ')
+              .map((name) => name.replaceAll('%2C', ',').replaceAll('%25', '%'))
+              .toList(growable: false),
       folderId: row['folder_id'] as String?,
       lastOpenedAt: row['last_opened_at'] is String
           ? DateTime.tryParse(row['last_opened_at'] as String)
@@ -214,12 +216,17 @@ class DocumentRepository {
   // Tests may inject grants without weakening production permission checks.
   final Future<List<Map<String, String>>> Function()? _phoneRootsForTesting;
   static const _uuid = Uuid();
+  // Escape percent first to distinguish literal %2C from embedded commas.
+  // Works on older Android SQLite builds without JSON aggregate functions.
+  static const _tagNames = '''(SELECT GROUP_CONCAT(REPLACE(REPLACE(t.name, '%', '%25'), ',', '%2C'), ', ') FROM document_tags dt
+          INNER JOIN tags t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tag_names''';
   DocumentLibrarySummary? _summaryCache;
   int? _summaryCacheRevision;
 
   /// Returns compact dashboard metrics without materializing document rows.
   Future<DocumentLibrarySummary> dashboardSummary() async {
     final db = await _database.database;
+    await GridExternalIndex.ensureSchema(db);
     final revisionRows = await db.query(
       'document_summary_state',
       columns: ['revision'],
@@ -234,8 +241,8 @@ class DocumentRepository {
       SELECT COUNT(*) AS document_count,
              COALESCE(SUM(size_bytes), 0) AS total_bytes,
              COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0) AS favorite_count
-      FROM documents
-      WHERE deleted_at IS NULL
+      FROM documents d
+      WHERE d.deleted_at IS NULL AND ${GridExternalIndex.visible('d')}
     ''');
     final row = rows.single;
     final summary = DocumentLibrarySummary(
@@ -258,8 +265,7 @@ class DocumentRepository {
     await GridExternalIndex.ensureSchema(db);
     final rows = await db.rawQuery('''
       SELECT d.*, c.name AS category_name,
-        (SELECT GROUP_CONCAT(t.name, ', ') FROM document_tags dt
-          INNER JOIN tags t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tag_names
+        $_tagNames
       FROM documents d
       LEFT JOIN categories c ON c.id = d.category_id
       WHERE d.deleted_at IS NULL AND ${GridExternalIndex.visible('d')}
@@ -286,13 +292,10 @@ class DocumentRepository {
       throw ArgumentError.value(pageSize, 'pageSize', 'Must be between 1 and 100.');
     }
     final db = await _database.database;
-    final where = <String>['d.deleted_at IS NULL'];
+    await GridExternalIndex.ensureSchema(db);
+    final where = <String>['d.deleted_at IS NULL', GridExternalIndex.visible('d')];
     final args = <Object?>[];
-    if (recentOnly) {
-      await GridExternalIndex.ensureSchema(db);
-      where.add('d.last_opened_at IS NOT NULL');
-      where.add(GridExternalIndex.visible('d'));
-    }
+    if (recentOnly) where.add('d.last_opened_at IS NOT NULL');
     if (favoritesOnly) where.add('d.is_favorite = 1');
     final normalizedQuery = query.trim();
     if (normalizedQuery.isNotEmpty) {
@@ -336,8 +339,7 @@ class DocumentRepository {
     }
     final rows = await db.rawQuery('''
       SELECT d.*, c.name AS category_name,
-        (SELECT GROUP_CONCAT(t.name, ', ') FROM document_tags dt
-          INNER JOIN tags t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tag_names
+        $_tagNames
       FROM documents d
       LEFT JOIN categories c ON c.id = d.category_id
       LEFT JOIN folders f ON f.id = d.folder_id
@@ -366,10 +368,10 @@ class DocumentRepository {
   Future<List<DocumentRecord>> list({String query = '', bool favoritesOnly = false, bool recentOnly = false}) async {
     final db = await _database.database;
     final normalizedQuery = query.trim();
-    if (normalizedQuery.isNotEmpty || recentOnly) await GridExternalIndex.ensureSchema(db);
+    await GridExternalIndex.ensureSchema(db);
     final where = <String>[
       'd.deleted_at IS NULL',
-      if (normalizedQuery.isNotEmpty || recentOnly) GridExternalIndex.visible('d'),
+      GridExternalIndex.visible('d'),
       if (recentOnly) 'd.last_opened_at IS NOT NULL',
     ];
     final args = <Object?>[];
@@ -392,8 +394,7 @@ class DocumentRepository {
     final rows = await db.rawQuery(
       '''
       SELECT d.*, c.name AS category_name,
-        (SELECT GROUP_CONCAT(t.name, ', ') FROM document_tags dt
-          INNER JOIN tags t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tag_names
+        $_tagNames
       FROM documents d
       LEFT JOIN categories c ON c.id = d.category_id
       LEFT JOIN folders f ON f.id = d.folder_id
@@ -442,8 +443,7 @@ class DocumentRepository {
     final rows = await db.rawQuery(
       '''
       SELECT d.*, c.name AS category_name,
-        (SELECT GROUP_CONCAT(t.name, ', ') FROM document_tags dt
-          INNER JOIN tags t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tag_names
+        $_tagNames
       FROM documents d
       LEFT JOIN categories c ON c.id = d.category_id
       WHERE ${where.join(' AND ')}
@@ -482,8 +482,7 @@ class DocumentRepository {
     final rows = await db.rawQuery(
       '''
       SELECT d.*, c.name AS category_name,
-        (SELECT GROUP_CONCAT(t.name, ', ') FROM document_tags dt
-          INNER JOIN tags t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tag_names
+        $_tagNames
       FROM documents d
       LEFT JOIN categories c ON c.id = d.category_id
       WHERE d.deleted_at IS NULL AND ${GridExternalIndex.visible('d')} AND ${folderId == null ? 'd.folder_id IS NULL' : 'd.folder_id = ?'}
@@ -1305,6 +1304,40 @@ class DocumentRepository {
     }
   }
 
+  // Check actual bytes outside SQLite's write transaction. A missing or
+  // replaced file must not block re-import of a verified PDF.
+  Future<bool> _hasUsableDuplicate(Database db, String digest) async {
+    await GridExternalIndex.ensureSchema(db);
+    final candidates = await db.query('documents',
+        columns: ['id', 'storage_uri', 'sha256'],
+        where: 'sha256 = ? AND deleted_at IS NULL', whereArgs: [digest]);
+    for (final row in candidates) {
+      final uri = row['storage_uri'] as String?;
+      if (uri == null || uri.isEmpty) continue;
+      bool matches;
+      try {
+        final actual = uri.startsWith('content://')
+            ? await StorageLocationService.instance.sha256Pdf(uri)
+            : (await sha256.bind(File(uri.startsWith('file://')
+                ? Uri.parse(uri).toFilePath() : uri).openRead()).first).toString();
+        matches = actual.toLowerCase() == digest;
+      } catch (error) {
+        if (!(error is PathNotFoundException || StorageLocationService.isNotFoundError(error))) {
+          rethrow;
+        }
+        matches = false;
+      }
+      await GridExternalIndex.recordAvailability(db, row, available: matches);
+      if (matches) return true;
+    }
+    return false;
+  }
+
+  Future<bool> _concurrentDuplicate(Transaction txn, String digest) async =>
+      (await txn.rawQuery('SELECT 1 FROM documents d WHERE d.sha256 = ? '
+          'AND d.deleted_at IS NULL AND d.storage_uri IS NOT NULL AND d.storage_uri != ? '
+          "AND ${GridExternalIndex.visible('d')} LIMIT 1", [digest, ''])).isNotEmpty;
+
   Future<ImportSummary> importScannedPdf(File source, {String? displayName, String? targetFolderUri, String? targetFolderId, String sourceType = 'scanner', void Function(String)? onImportedDocumentId, String? shareImportId}) async {
     if (shareImportId != null && (sourceType != 'share' ||
         !RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(shareImportId))) {
@@ -1327,13 +1360,8 @@ class DocumentRepository {
     // even when the same bytes already belong to an ACTIVE Grid document.
     // Normal import, scanner and Phone -> Grid duplicate prevention is unchanged.
     final archivingPhoneOriginal = sourceType == 'phone_storage_recycle_bin';
-    if (!archivingPhoneOriginal) {
-      final duplicate = await db.query('documents',
-        columns: ['id'], where: 'sha256 = ? AND deleted_at IS NULL',
-        whereArgs: [digest], limit: 1);
-      if (duplicate.isNotEmpty) {
-        return const ImportSummary(added: 0, duplicates: 1, failed: 0);
-      }
+    if (!archivingPhoneOriginal && await _hasUsableDuplicate(db, digest)) {
+      return const ImportSummary(added: 0, duplicates: 1, failed: 0);
     }
 
     final storage = StorageLocationService.instance;
@@ -1399,9 +1427,7 @@ class DocumentRepository {
                 txn, id: shareImportId, sha256: digest)) {
           throw _DuplicatePdfException();
         }
-        final existingNow = await txn.query('documents', columns: ['id'],
-          where: 'sha256 = ? AND deleted_at IS NULL', whereArgs: [digest], limit: 1);
-        if (existingNow.isNotEmpty && !archivingPhoneOriginal) {
+        if (!archivingPhoneOriginal && await _concurrentDuplicate(txn, digest)) {
           throw _DuplicatePdfException();
         }
         if (targetFolderId != null) {
@@ -1718,14 +1744,7 @@ class DocumentRepository {
         }
         final digest = (await sha256.bind(sourceFile.openRead()).first).toString();
         final sizeBytes = await sourceFile.length();
-        final existing = await db.query(
-          'documents',
-          columns: ['id'],
-          where: 'sha256 = ? AND deleted_at IS NULL',
-          whereArgs: [digest],
-          limit: 1,
-        );
-        if (existing.isNotEmpty) {
+        if (await _hasUsableDuplicate(db, digest)) {
           duplicates++;
           continue;
         }
@@ -1796,9 +1815,7 @@ class DocumentRepository {
         final now = DateTime.now().toUtc().toIso8601String();
         final documentId = _uuid.v4();
         await db.transaction((txn) async {
-          final existingNow = await txn.query('documents', columns: ['id'],
-            where: 'sha256 = ? AND deleted_at IS NULL', whereArgs: [digest], limit: 1);
-          if (existingNow.isNotEmpty) throw _DuplicatePdfException();
+          if (await _concurrentDuplicate(txn, digest)) throw _DuplicatePdfException();
           if (effectiveTargetFolderId != null) {
             final activeFolder = await txn.query('folders', columns: ['id'],
               where: 'id = ? AND deleted_at IS NULL', whereArgs: [effectiveTargetFolderId], limit: 1);
@@ -2014,8 +2031,7 @@ class DocumentRepository {
     final db = await _database.database;
     final rows = await db.rawQuery('''
       SELECT d.*, c.name AS category_name,
-        (SELECT GROUP_CONCAT(t.name, ', ') FROM document_tags dt
-          INNER JOIN tags t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tag_names
+        $_tagNames
       FROM documents d
       LEFT JOIN categories c ON c.id = d.category_id
       WHERE d.id = ? AND d.deleted_at IS NULL
@@ -2027,13 +2043,13 @@ class DocumentRepository {
 
   Future<List<DocumentRecord>> listAllStarred() async {
     final db = await _database.database;
+    await GridExternalIndex.ensureSchema(db);
     final rows = await db.rawQuery('''
       SELECT d.*, c.name AS category_name,
-        (SELECT GROUP_CONCAT(t.name, ', ') FROM document_tags dt
-          INNER JOIN tags t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tag_names
+        $_tagNames
       FROM documents d
       LEFT JOIN categories c ON c.id = d.category_id
-      WHERE d.deleted_at IS NULL AND d.is_favorite = 1
+      WHERE d.deleted_at IS NULL AND d.is_favorite = 1 AND ${GridExternalIndex.visible('d')}
       ORDER BY COALESCE(d.last_opened_at, d.created_at) DESC,
                d.name COLLATE NOCASE ASC, d.id ASC
     ''');
@@ -2562,7 +2578,7 @@ class DocumentRepository {
     await StorageMigrationGate.waitUntilReady();
     final cleaned = newName.trim();
     if (cleaned.isEmpty) throw ArgumentError('Name cannot be empty.');
-    final rawBase = p.basenameWithoutExtension(cleaned)
+    final rawBase = cleaned.replaceFirst(RegExp(r'\.pdf$', caseSensitive: false), '')
         .replaceAll(RegExp(r'[<>:"/\\|?*]'), '_')
         .trim();
     final safeBase = String.fromCharCodes(rawBase.runes.take(120));

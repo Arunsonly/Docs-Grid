@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../../../core/storage/grid_external_index.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/database/document_defaults.dart';
 import 'smart_collection_selection.dart';
@@ -81,7 +82,7 @@ class HomeOrganizationRepository {
   // evaluation. Missing storage references are not shown as openable PDFs.
   ({String where, List<Object?> args, SmartCollectionSelection? manual})
       _filter(OrganizationSection section, OrganizationGroup group, String search) {
-    final clauses = <String>["d.deleted_at IS NULL",
+    final clauses = <String>["d.deleted_at IS NULL", GridExternalIndex.visible('d'),
       "d.storage_uri IS NOT NULL", "d.storage_uri <> ''"];
     final args = <Object?>[];
     SmartCollectionSelection? manual;
@@ -122,6 +123,7 @@ class HomeOrganizationRepository {
 
   Future<int> count(OrganizationSection section, OrganizationGroup group) async {
     final db = await _database.database;
+    await GridExternalIndex.ensureSchema(db);
     final filter = _filter(section, group, '');
     if (filter.manual == null &&
         !(section == OrganizationSection.collections && group.id.isEmpty)) {
@@ -179,6 +181,7 @@ class HomeOrganizationRepository {
       return sorted.take(limit).toList(growable: false);
     }
     final db = await _database.database;
+    await GridExternalIndex.ensureSchema(db);
     final filter = _filter(section, group, search);
     final selection = filter.manual;
     final predicate = selection?.predicate;

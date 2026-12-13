@@ -291,6 +291,7 @@ class FolderRepository {
       );
     }
     final db = await _database.database;
+    await GridExternalIndex.ensureSchema(db);
     final selectedIds = folderIds.toList(growable: false);
     final placeholders = List.filled(selectedIds.length, '?').join(', ');
     final rows = await db.rawQuery('''
@@ -306,12 +307,12 @@ class FolderRepository {
         (SELECT COUNT(*) FROM selected_tree) AS folder_count,
         (SELECT COUNT(*) FROM documents d
            WHERE d.folder_id IN (SELECT id FROM selected_tree)
-             AND d.deleted_at IS NULL) AS pdf_count,
+             AND d.deleted_at IS NULL AND ${GridExternalIndex.visible('d')}) AS pdf_count,
         (SELECT COALESCE(SUM(
             CASE WHEN d.size_bytes > 0 THEN d.size_bytes ELSE 0 END
           ), 0) FROM documents d
            WHERE d.folder_id IN (SELECT id FROM selected_tree)
-             AND d.deleted_at IS NULL) AS total_size_bytes
+             AND d.deleted_at IS NULL AND ${GridExternalIndex.visible('d')}) AS total_size_bytes
     ''', selectedIds);
     final row = rows.single;
     final folderCount = (row['folder_count'] as num).toInt();

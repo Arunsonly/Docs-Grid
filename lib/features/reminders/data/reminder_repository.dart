@@ -10,19 +10,27 @@ class ReminderRecord {
     required this.id,
     required this.title,
     required this.note,
-    required this.remindAt,
+    required DateTime remindAt,
     required this.enabled,
     required this.status,
     required this.documentId,
     required this.documentName,
     required this.recurrenceRule,
     this.snoozedUntil,
-  });
+  }) : scheduledAt = remindAt;
 
   final String id;
   final String title;
   final String? note;
-  final DateTime remindAt;
+  final DateTime scheduledAt;
+  // Snoozing changes the displayed occurrence, never the recurrence anchor.
+  DateTime get remindAt {
+    final until = snoozedUntil;
+    if (until == null) return scheduledAt;
+    if (recurrenceRule == null || until.isAfter(DateTime.now())) return until;
+    return ReminderNotifications.nextScheduledOccurrence(
+        at: scheduledAt, now: DateTime.now(), recurrence: recurrenceRule) ?? scheduledAt;
+  }
   final bool enabled;
   final String status;
   final String? documentId;
@@ -35,7 +43,8 @@ class ReminderRecord {
     title: row['title'] as String,
     note: row['note'] as String?,
     remindAt: DateTime.parse(row['remind_at_utc'] as String).toLocal(),
-    enabled: (row['enabled'] as int) == 1,
+    enabled: (row['enabled'] as int) == 1 &&
+        row['status'] != 'completed' && row['status'] != 'cancelled',
     status: row['status'] as String,
     documentId: row['document_id'] as String?,
     documentName: row['document_name'] as String?,
@@ -76,7 +85,7 @@ class ReminderRepository {
       SELECT r.*, d.name AS document_name
       FROM reminders r LEFT JOIN documents d ON d.id = r.document_id
       WHERE r.document_id IS NULL OR d.deleted_at IS NULL
-      ORDER BY r.remind_at_utc ASC
+      ORDER BY COALESCE(r.snoozed_until, r.remind_at_utc) ASC
     ''');
     return rows.map(ReminderRecord.fromMap).toList();
   }
@@ -89,7 +98,7 @@ class ReminderRepository {
       SELECT r.*, d.name AS document_name
       FROM reminders r JOIN documents d ON d.id = r.document_id
       WHERE r.document_id = ? AND r.title = ? AND d.deleted_at IS NULL
-      ORDER BY r.remind_at_utc ASC, r.id ASC LIMIT 1
+      ORDER BY COALESCE(r.snoozed_until, r.remind_at_utc) ASC, r.id ASC LIMIT 1
     ''', [documentId, title]);
     return rows.isEmpty ? null : ReminderRecord.fromMap(rows.first);
   }
@@ -106,7 +115,7 @@ class ReminderRepository {
         WHERE r.enabled = 1
           AND r.status NOT IN (?, ?)
           AND (r.document_id IS NULL OR d.deleted_at IS NULL)
-        ORDER BY r.remind_at_utc ASC
+        ORDER BY COALESCE(r.snoozed_until, r.remind_at_utc) ASC
       ''', ['completed', 'cancelled']);
       final now = DateTime.now();
       final scheduleRows = <Map<String, Object?>>[];
@@ -295,8 +304,8 @@ class ReminderRepository {
   Future<void> duplicate(ReminderRecord reminder) => create(
     title: '${reminder.title} (copy)',
     note: reminder.note,
-    remindAt: reminder.remindAt.isAfter(DateTime.now())
-      ? reminder.remindAt : DateTime.now().add(const Duration(days: 1)),
+    remindAt: reminder.scheduledAt.isAfter(DateTime.now())
+      ? reminder.scheduledAt : DateTime.now().add(const Duration(days: 1)),
     recurrenceRule: reminder.recurrenceRule,
     documentId: reminder.documentId,
   );
@@ -307,12 +316,12 @@ class ReminderRepository {
     final updated = await db.update('reminders', {
       'enabled': enabled ? 1 : 0,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
-    }, where: 'id = ?', whereArgs: [reminder.id]);
-    if (updated > 0) {
-      await ActivityLog.record(_database,
-          enabled ? 'reminder_enabled' : 'reminder_disabled',
-          name: reminder.title, details: {'reminder_id': reminder.id});
-    }
+    }, where: enabled ? "id = ? AND status NOT IN ('completed', 'cancelled')" : 'id = ?',
+        whereArgs: [reminder.id]);
+    if (updated == 0) return;
+    await ActivityLog.record(_database,
+        enabled ? 'reminder_enabled' : 'reminder_disabled',
+        name: reminder.title, details: {'reminder_id': reminder.id});
     _refreshPortableSnapshot();
     try {
       if (enabled) {

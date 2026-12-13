@@ -52,7 +52,9 @@ class PhoneReferenceIdentity {
 
   /// One serialized read/write for a batch of discovered PDFs, instead of
   /// repeatedly parsing and persisting the entire identity map.
-  static Future<Map<String, String>> idsForUris(Iterable<String> uris) =>
+  static Future<Map<String, String>> idsForUris(Iterable<String> uris, {
+    Map<String, String> previousUris = const {},
+  }) =>
       _serialized(() async {
     final requested = uris.toSet();
     if (requested.any((uri) => uri.isEmpty)) {
@@ -64,7 +66,11 @@ class PhoneReferenceIdentity {
     var changed = false;
     for (final uri in requested) {
       if (!current.containsKey(uri)) {
-        current[uri] = _uuid.v4();
+        // Only the verified local/MediaStore transition supplies an old URI.
+        final previous = previousUris[uri];
+        final priorId = previous != null && !requested.contains(previous)
+            ? current.remove(previous) : null;
+        current[uri] = priorId ?? _uuid.v4();
         changed = true;
       }
     }
@@ -159,11 +165,14 @@ class PhonePortableState {
   static Future<Map<String, Object?>> capture() async {
     final prefs = await SharedPreferences.getInstance();
 
+    final unresolved = _readRecords(prefs.getStringList(pendingKey));
     Future<List<Map<String, Object?>>> withIds(String key) async {
       final records = _readRecords(prefs.getStringList(key));
       var updated = false;
+      final ids = await PhoneReferenceIdentity.idsForUris(
+          records.map((record) => record['uri'] as String));
       for (final record in records) {
-        final id = await PhoneReferenceIdentity.idForUri(record['uri'] as String);
+        final id = ids[record['uri']]!;
         if (record['referenceId'] != id) {
           record['referenceId'] = id;
           updated = true;
@@ -172,6 +181,20 @@ class PhonePortableState {
       if (updated &&
           !await prefs.setStringList(key, records.map(jsonEncode).toList())) {
         throw StateError('Could not persist Phone logical references');
+      }
+      // Export unresolved choices without making their old URIs live here.
+      final seen = records.map((row) => row['referenceId']).toSet();
+      final flag = key == starKey ? 'wasStarred' : 'wasRecent';
+      for (final row in unresolved) {
+        if (row[flag] != true || row['originalUri'] is! String ||
+            row['referenceId'] is! String || !seen.add(row['referenceId'])) {
+          continue;
+        }
+        records.add({...row, 'uri': row['originalUri']}
+          ..remove('originalUri')
+          ..remove('needsRelinking')
+          ..remove('wasStarred')
+          ..remove('wasRecent'));
       }
       return records;
     }
@@ -255,6 +278,8 @@ class PhonePortableState {
     final stars = (saved['stars'] as List).cast<Map<String, Object?>>();
     final recent = (saved['recent'] as List).cast<Map<String, Object?>>();
     final staged = <String, Map<String, Object?>>{};
+    final starredIds = stars.map((row) => row['referenceId']).toSet();
+    final recentIds = recent.map((row) => row['referenceId']).toSet();
     for (final record in [...stars, ...recent]) {
       final id = record['referenceId'] as String;
       final entry = staged.putIfAbsent(id, () => {
@@ -265,8 +290,11 @@ class PhonePortableState {
         'wasStarred': false,
         'wasRecent': false,
       });
-      if (stars.any((s) => s['referenceId'] == id)) entry['wasStarred'] = true;
-      if (recent.any((s) => s['referenceId'] == id)) entry['wasRecent'] = true;
+      entry['wasStarred'] = starredIds.contains(id);
+      entry['wasRecent'] = recentIds.contains(id);
+      for (final field in ['openedAt', 'addedAt', 'starredAt']) {
+        if (record[field] != null) entry[field] = record[field];
+      }
     }
     final liveIds = <String>{
       for (final entry in [

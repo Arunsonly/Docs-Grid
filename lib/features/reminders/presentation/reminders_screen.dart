@@ -75,7 +75,7 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
     if (pending == null || _notificationsEnabled != true) return false;
     return ReminderNotifications.missingFutureAlert(
       id: item.id, enabled: item.enabled, status: item.status,
-      at: item.remindAt, now: DateTime.now(), pendingIds: pending,
+      at: item.scheduledAt, now: DateTime.now(), pendingIds: pending,
       recurrence: item.recurrenceRule, snoozedUntil: item.snoozedUntil,
     );
   }
@@ -147,7 +147,7 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
   Future<void> _add({ReminderRecord? existing}) async {
     final title = TextEditingController(text: existing?.title ?? '');
     final note = TextEditingController(text: existing?.note ?? '');
-    DateTime selected = existing?.remindAt ?? DateTime.now().add(const Duration(hours: 1));
+    DateTime selected = existing?.scheduledAt ?? DateTime.now().add(const Duration(hours: 1));
     String recurrence = existing?.recurrenceRule ?? 'none';
     final result = await showDialog<bool>(context: context, builder: (dialogContext) => StatefulBuilder(
       builder: (context, setDialogState) => AlertDialog(
@@ -291,7 +291,8 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
             }, itemBuilder: (_) => [
               const PopupMenuItem(value: 'edit', child: Text('Edit')),
               if (_missingAlert(item)) const PopupMenuItem(value: 'retry', child: Text('Retry alerts')),
-              PopupMenuItem(value: 'toggle', child: Text(item.enabled ? 'Disable' : 'Enable')),
+              if (item.status != 'completed' && item.status != 'cancelled')
+                PopupMenuItem(value: 'toggle', child: Text(item.enabled ? 'Disable' : 'Enable')),
               if (item.status != 'completed') const PopupMenuItem(value: 'complete', child: Text('Mark completed')),
               if (item.status != 'completed') const PopupMenuItem(value: 'snooze', child: Text('Snooze 1 day')),
               const PopupMenuItem(value: 'duplicate', child: Text('Duplicate')),

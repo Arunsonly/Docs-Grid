@@ -101,12 +101,18 @@ class PhoneRecentHistory {
     }
     if (paths.isEmpty) return saved;
     final current = <String, Map<String, Object?>>{};
+    final ambiguous = <String>{};
     final wanted = paths.values.toSet();
     for (final file in files) {
       if (!names.contains(file['name'])) continue;
       final uri = file['uri'] as String;
       final path = _primaryPath(uri, file['folderPath'], file['name']);
       if (path == null || !wanted.contains(path)) continue;
+      final existing = current[path]?['uri'];
+      if (existing is String && existing != uri &&
+          _primaryMedia.hasMatch(existing) && _primaryMedia.hasMatch(uri)) {
+        ambiguous.add(path);
+      }
       if (!current.containsKey(path) || _primaryMedia.hasMatch(uri)) {
         current[path] = file;
       }
@@ -116,7 +122,7 @@ class PhoneRecentHistory {
     final kept = <String, int>{};
     for (final entry in paths.entries) {
       final file = current[entry.value];
-      if (file == null) continue;
+      if (file == null || ambiguous.contains(entry.value)) continue;
       final i = entry.key;
       final row = records[i]!;
       final old = row['uri'] as String;
@@ -136,13 +142,18 @@ class PhoneRecentHistory {
           prior['openedAt'] = row['openedAt'];
         }
         if (row['addedAt'] != null) prior['addedAt'] = row['addedAt'];
+        if (row['starredAt'] != null) prior['starredAt'] ??= row['starredAt'];
         updates[first] = uri;
         removed.add(i);
         updates.remove(i);
       }
     }
     if (updates.isEmpty) return saved;
-    final ids = await PhoneReferenceIdentity.idsForUris(updates.values);
+    final ids = await PhoneReferenceIdentity.idsForUris(updates.values,
+        previousUris: {
+          for (final entry in updates.entries)
+            entry.value: records[entry.key]!['uri'] as String,
+        });
     final result = List<String>.of(saved);
     for (final entry in updates.entries) {
       final file = current[paths[entry.key]]!;
@@ -209,6 +220,7 @@ class PhoneRecentHistory {
     final saved = prefs.getStringList(storageKey) ?? const <String>[];
     final stars = prefs.getStringList(PhoneStarRepository.storageKey) ?? const <String>[];
     final metadata = PhoneShortcutMetadata(saved.followedBy(stars));
+    Future<List<String>> Function(List<String>)? reconcileStars;
     var previousRecent = saved;
 
     for (final entry in scannedScopes.entries) {
@@ -241,7 +253,7 @@ class PhoneRecentHistory {
         }
         available.add(uri);
         metadata.observe(uri, file);
-        if (scope == 'media:external_primary' && saved.isNotEmpty) {
+        if (scope == 'media:external_primary' && (saved.isNotEmpty || stars.isNotEmpty)) {
           validFiles.add(file);
         }
         if (old != null && !old.contains(uri) && discoveredUris.add(uri)) {
@@ -249,8 +261,9 @@ class PhoneRecentHistory {
         }
       }
 
-      if (scope == 'media:external_primary' && saved.isNotEmpty) {
+      if (scope == 'media:external_primary') {
         previousRecent = await _reconcilePrimary(saved, validFiles, available);
+        reconcileStars = (rows) => _reconcilePrimary(rows, validFiles, available);
       }
       // A new scope is baseline-only; a previously seen scope accepts
       // removals so a later re-added PDF can be recognized as Added.
@@ -333,7 +346,7 @@ class PhoneRecentHistory {
       throw StateError('Could not save Phone storage scan baseline.');
     }
     if (stars.isNotEmpty) {
-      await PhoneStarRepository.refreshMetadata(prefs, metadata);
+      await PhoneStarRepository.refreshMetadata(prefs, metadata, reconcile: reconcileStars);
     }
     return discovered.length;
   }

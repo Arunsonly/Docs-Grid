@@ -150,7 +150,7 @@ class _ReminderInboxSheetState extends State<ReminderInboxSheet> {
                     final scheduled = snoozed ? item.snoozedUntil! : item.recurrenceRule == null
                         ? (item.snoozedUntil ?? item.remindAt)
                         : ReminderNotifications.nextScheduledOccurrence(
-                            at: item.remindAt, now: now,
+                            at: item.scheduledAt, now: now,
                             recurrence: item.recurrenceRule) ?? item.remindAt;
                     return ListTile(
                       key: ValueKey('reminder-inbox-${item.id}'),
