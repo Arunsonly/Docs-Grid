@@ -409,4 +409,156 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getStringList(PhoneRecentHistory.storageKey), isNull);
   });
+
+  group('File-operation cross-component regression contracts', () {
+    const scope = 'media:external_primary';
+    const media = 'content://media/external_primary/file/910';
+    const unrelatedUri = 'content://media/external_primary/file/911';
+    const copyUri = 'content://media/external_primary/file/912';
+    const folder = 'Internal/Download';
+    final addedAt = DateTime.utc(2026, 12, 12, 8);
+    final openedAt = DateTime.utc(2026, 12, 12, 9);
+
+    Map<String, Object?> row(String uri, String name, String path, int size) => {
+      ...scannedPdf(uri, name, folder: path),
+      'volumeName': 'external_primary',
+      'sizeBytes': size,
+      'sizeKnown': true,
+    };
+
+    Future<List<Map<String, dynamic>>> saved() async {
+      final prefs = await SharedPreferences.getInstance();
+      return (prefs.getStringList(PhoneRecentHistory.storageKey) ?? [])
+          .map((raw) => Map<String, dynamic>.from(jsonDecode(raw) as Map))
+          .toList();
+    }
+
+    Future<void> seed(Map<String, Object?> original,
+        Map<String, Object?> unrelated) async {
+      await PhoneRecentHistory.observeCompletedScans({scope: [unrelated]});
+      await PhoneRecentHistory.observeCompletedScans(
+        {scope: [unrelated, original]}, observedAt: addedAt,
+      );
+      await PhoneRecentHistory.recordOpened(
+        original['uri'] as String, original['name'] as String,
+        folderPath: original['folderPath'] as String,
+        sizeBytes: original['sizeBytes'] as int, openedAt: openedAt,
+      );
+      await PhoneRecentHistory.recordOpened(
+        unrelated['uri'] as String, unrelated['name'] as String,
+        folderPath: unrelated['folderPath'] as String,
+        sizeBytes: unrelated['sizeBytes'] as int, openedAt: openedAt,
+      );
+    }
+
+    for (final operation in ['size', 'rename', 'move']) {
+      for (final incremental in [false, true]) {
+        test('Existing MediaStore URI: $operation reaches durable Recent '
+            '(incremental=$incremental)', () async {
+          final original = row(media, 'Policy.pdf', folder, 100);
+          final unrelated = row(unrelatedUri, 'Policy.pdf', 'Internal/Other', 100);
+          await seed(original, unrelated);
+          final before = await saved();
+          final previous = before.singleWhere((r) => r['uri'] == media);
+          final unchanged = before.singleWhere((r) => r['uri'] == unrelatedUri);
+          final updated = row(media,
+            operation == 'rename' ? 'Renamed.pdf' : 'Policy.pdf',
+            operation == 'move' ? 'Internal/Insurance' : folder,
+            operation == 'size' ? 9000 : 100);
+          final current = incremental
+              ? PhonePdfDelta.apply(
+                  existing: [original, unrelated], updates: [updated],
+                  touchedMediaUris: [media], touchedLocalPaths: [],
+                ).entries
+              : [updated, unrelated];
+          expect(current.singleWhere((r) => r['uri'] == media), updated);
+          expect(current.singleWhere((r) => r['uri'] == unrelatedUri), unrelated);
+          // Run the same completed-baseline pipeline as the screen, NOT the
+          // explicit rename helper. External changes must reach saved history.
+          expect(await PhoneRecentHistory.observeCompletedScans({scope: current}), 0);
+          await PhoneRecentHistory.pruneAbsentMediaStoreUris(
+            {media, unrelatedUri}, scannedVolumes: {'external_primary'},
+          );
+          final after = await saved();
+          expect(after, hasLength(2));
+          expect(after.singleWhere((r) => r['uri'] == unrelatedUri), unchanged);
+          final actual = after.singleWhere((r) => r['uri'] == media);
+          expect({
+            'name': actual['name'], 'folderPath': actual['folderPath'],
+            'sizeBytes': actual['sizeBytes'], 'referenceId': actual['referenceId'],
+            'addedAt': actual['addedAt'], 'openedAt': actual['openedAt'],
+          }, {
+            'name': updated['name'], 'folderPath': updated['folderPath'],
+            'sizeBytes': updated['sizeBytes'], 'referenceId': previous['referenceId'],
+            'addedAt': previous['addedAt'], 'openedAt': previous['openedAt'],
+          });
+          expect(await PhoneRecentHistory.observeCompletedScans({scope: current}), 0);
+          expect(await saved(), after, reason: 'Repeated scan must be idempotent');
+        });
+      }
+    }
+
+    test('Direct-file size change refreshes existing Recent without a new Added event', () async {
+      const direct = 'file:///storage/emulated/0/Download/Policy.pdf';
+      final original = row(direct, 'Policy.pdf', folder, 100);
+      final unrelated = row(unrelatedUri, 'Other.pdf', folder, 200);
+      await seed(original, unrelated);
+      final before = await saved();
+      final prior = before.singleWhere((r) => r['uri'] == direct);
+      final changed = {...original, 'sizeBytes': 9000};
+      expect(await PhoneRecentHistory.observeCompletedScans(
+        {scope: [changed, unrelated]},
+      ), 0);
+      final after = await saved();
+      expect(after, hasLength(2));
+      final actual = after.singleWhere((r) => r['uri'] == direct);
+      expect(actual['sizeBytes'], 9000);
+      expect(actual['addedAt'], prior['addedAt']);
+      expect(actual['openedAt'], prior['openedAt']);
+      expect(actual['referenceId'], prior['referenceId']);
+      expect(after.singleWhere((r) => r['uri'] == unrelatedUri),
+        before.singleWhere((r) => r['uri'] == unrelatedUri));
+    });
+
+    test('Copy with identical name and size remains independent; delete only the copy', () async {
+      final original = row(media, 'Policy.pdf', folder, 100);
+      final unrelated = row(unrelatedUri, 'Other.pdf', folder, 200);
+      await seed(original, unrelated);
+      final before = await saved();
+      final copied = row(copyUri, 'Policy.pdf', 'Internal/Insurance', 100);
+      final patch = PhonePdfDelta.apply(
+        existing: [original, unrelated], updates: [copied],
+        touchedMediaUris: [copyUri], touchedLocalPaths: [],
+      );
+      expect(patch.entries, hasLength(3));
+      expect(await PhoneRecentHistory.observeCompletedScans({scope: patch.entries}), 1);
+      final after = await saved();
+      expect(after, hasLength(3));
+      for (final previous in before) {
+        expect(after.singleWhere((r) => r['uri'] == previous['uri']), previous);
+      }
+      final copy = after.singleWhere((r) => r['uri'] == copyUri);
+      expect(copy['folderPath'], 'Internal/Insurance');
+      expect(copy['name'], 'Policy.pdf');
+      expect(copy['sizeBytes'], 100);
+      expect(copy['referenceId'], isNot(
+        before.singleWhere((r) => r['uri'] == media)['referenceId']));
+      expect(await PhoneRecentHistory.observeCompletedScans({scope: patch.entries}), 0);
+      expect(await saved(), after);
+      expect(await PhoneRecentHistory.pruneAbsentMediaStoreUris(
+        {media, unrelatedUri}, scannedVolumes: {},
+      ), 0, reason: 'Incomplete verification cannot remove a shortcut');
+      expect(await saved(), after);
+      final deletion = PhonePdfDelta.apply(
+        existing: patch.entries, updates: [],
+        touchedMediaUris: [copyUri], touchedLocalPaths: [],
+      );
+      expect(await PhoneRecentHistory.observeCompletedScans({scope: deletion.entries}), 0);
+      expect(await PhoneRecentHistory.pruneAbsentMediaStoreUris(
+        {media, unrelatedUri}, scannedVolumes: {'external_primary'},
+      ), 1);
+      expect(await saved(), before);
+    });
+  });
+
 }

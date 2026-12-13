@@ -198,12 +198,32 @@ def main():
         search(LIVE + "renamed")
         wait_count(1)
         checks["rename_visible"] = True
+        search(LIVE + ".pdf")
+        wait_count(0)
+        search(LIVE + "renamed")
+        wait_count(1)
+        checks["old_name_absent"] = True
         profile.checkpoint(sample_memory)
         profile.begin("live_move")
         adb("shell", "mv", renamed, moved)
         wait_count(1)
         require(adb("shell", f"test ! -e {renamed} && test -f {moved} && echo moved") == "moved", "Move failed")
         checks["move_filesystem_and_unique_row"] = True
+        # Copy identical bytes and name into another folder: the two physical
+        # PDFs must remain separate; deleting the copy must not delete source.
+        copied = ROOT + "/arbitrary_050/Sent/Private/nested/" + LIVE + "renamed.pdf"
+        original_hash = adb("shell", "sha256sum", moved).split()[0]
+        adb("shell", "cp", moved, copied)
+        wait_count(2)
+        require(adb("shell", "sha256sum", copied).split()[0] == original_hash,
+                "Copied PDF bytes differ")
+        require(adb("shell", "sha256sum", moved).split()[0] == original_hash,
+                "Copy changed source")
+        adb("shell", "rm", copied)
+        wait_count(1)
+        require(adb("shell", "sha256sum", moved).split()[0] == original_hash,
+                "Deleting independent copy harmed source")
+        checks["independent_copy_and_delete"] = True
         profile.checkpoint(sample_memory)
         profile.begin("live_delete")
         adb("shell", "rm", moved)

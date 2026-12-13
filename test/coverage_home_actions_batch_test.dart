@@ -6,6 +6,7 @@ import 'package:docs_grid/features/documents/data/phone_portable_state.dart';
 import 'package:docs_grid/features/documents/data/document_repository.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:docs_grid/features/documents/presentation/phone_storage_browser_screen.dart';
+import 'package:docs_grid/features/documents/presentation/document_thumbnail.dart';
 import 'dart:convert';
 import 'support/audit_file_picker.dart';
 
@@ -1819,6 +1820,105 @@ void main() {
       await tick(tester);
     }
 
+
+
+    // Drive the production observer -> delta -> shared inventory -> Home
+    // widgets, not a helper that directly edits the shortcut preferences.
+    for (final operation in ['size', 'rename', 'move']) {
+      for (final starred in [false, true]) {
+        testWidgets('External $operation updates Home Search, Details and '
+            '${starred ? "Starred" : "Recent"} without harming another PDF',
+            (tester) async {
+          final original = pdf(one, 'Policy one.pdf');
+          final unrelated = pdf(two, 'Policy two.pdf', path: 'Internal/Other');
+          rows = [original, unrelated];
+          await PhoneRecentHistory.recordOpened(one, 'Policy one.pdf',
+            folderPath: 'Internal/Download', sizeBytes: 100);
+          await PhoneStarRepository.toggle(uri: one, name: 'Policy one.pdf',
+            folderPath: 'Internal/Download', sizeBytes: 100);
+          await PhoneRecentHistory.recordOpened(two, 'Policy two.pdf',
+            folderPath: 'Internal/Other', sizeBytes: 100);
+          await PhoneStarRepository.toggle(uri: two, name: 'Policy two.pdf',
+            folderPath: 'Internal/Other', sizeBytes: 100);
+          final prefs = await SharedPreferences.getInstance();
+          final recentBefore = prefs.getStringList(PhoneRecentHistory.storageKey)!;
+          final starsBefore = prefs.getStringList(PhoneStarRepository.storageKey)!;
+          await startSearch(tester);
+          final newName = operation == 'rename' ? 'Policy renamed.pdf' : 'Policy one.pdf';
+          final newFolder = operation == 'move' ? 'Internal/Insurance' : 'Internal/Download';
+          final newSize = operation == 'size' ? 9000 : 100;
+          final updated = {
+            ...pdf(one, newName, path: newFolder), 'sizeBytes': newSize,
+          };
+          rows = [updated, unrelated];
+          tokens = volumes(2);
+          delta = {'complete': true, 'entries': [updated],
+            'volumes': tokens, 'touchedUris': [one], 'touchedPaths': <String>[],
+            'mountedVolumes': ['external_primary']};
+          notify();
+          await ready(tester, () => count('queryPhonePdfChanges') > 0);
+          await tick(tester, cycles: 35);
+          expect(phoneRow(one), findsOneWidget);
+          expect(phoneRow(two), findsOneWidget);
+          expect(find.descendant(of: phoneRow(one), matching: find.text(newName)),
+            findsOneWidget);
+          await action(tester, newName, 'File Location');
+          expect(find.descendant(of: find.byType(AlertDialog),
+            matching: find.text(newFolder)), findsOneWidget);
+          await tap(tester, find.text('Close'));
+          await action(tester, newName, 'Details');
+          final dialog = find.byType(AlertDialog);
+          expect(find.descendant(of: dialog,
+            matching: find.text('$newFolder/$newName')), findsOneWidget);
+          expect(find.descendant(of: dialog,
+            matching: find.text(newSize == 9000 ? '8.8 KB (9000 bytes)' : '100 bytes')),
+            findsOneWidget);
+          await tap(tester, find.text('Close'));
+          await tap(tester, find.byTooltip('Clear search'));
+          await phoneRecent(tester);
+          if (starred) {
+            await tap(tester, find.byTooltip('Recent options'));
+            await tap(tester, find.text('Starred'));
+            final card = find.byKey(const ValueKey('tour-recent'));
+            await tap(tester, find.descendant(of: card, matching: find.text('Phone')));
+          }
+          final type = starred ? 'starred' : 'recent';
+          final target = find.byKey(ValueKey('phone-$type-$one'));
+          final neighbor = find.byKey(ValueKey('phone-$type-$two'));
+          await ready(tester, () => target.evaluate().length == 1 &&
+            neighbor.evaluate().length == 1);
+          expect(find.descendant(of: target, matching: find.text(newName)), findsOneWidget);
+          expect(find.descendant(of: neighbor, matching: find.text('Policy two.pdf')),
+            findsOneWidget);
+          final thumbnail = find.descendant(of: target,
+            matching: find.byType(DocumentThumbnail));
+          expect(tester.widget<DocumentThumbnail>(thumbnail).sizeBytes, newSize);
+          await action(tester, newName, 'File Location');
+          expect(find.descendant(of: find.byType(AlertDialog),
+            matching: find.text(newFolder)), findsOneWidget);
+          await tap(tester, find.text('Close'));
+          final key = starred ? PhoneStarRepository.storageKey : PhoneRecentHistory.storageKey;
+          final before = starred ? starsBefore : recentBefore;
+          final after = prefs.getStringList(key)!;
+          Map record(List<String> values, String uri) =>
+              jsonDecode(values.singleWhere((raw) => (jsonDecode(raw) as Map)['uri'] == uri)) as Map;
+          final prior = record(before, one);
+          final current = record(after, one);
+          expect(after, hasLength(2));
+          expect(record(after, two), record(before, two));
+          expect(current['name'], newName);
+          expect(current['folderPath'], newFolder);
+          expect(current['sizeBytes'], newSize);
+          expect(current['referenceId'], prior['referenceId']);
+          expect(current[starred ? 'starredAt' : 'openedAt'],
+            prior[starred ? 'starredAt' : 'openedAt']);
+          expect(count('copyPdf'), 0);
+          expect(count('deletePdf'), 0);
+          expect(await db.query('documents'), isEmpty);
+          await disposeScreen(tester);
+        });
+      }
+    }
 
     testWidgets('Fresh Android install displays unindexed WhatsApp PDF in Phone without importing it', (tester) async {
       final shared=Directory('${root.path}/whatsapp-phone-volume')..createSync();
