@@ -69,6 +69,11 @@ class PhonePdfMoveService {
       rethrow;
     }
     try {
+      // A writer may have replaced the original during destination verification.
+      // Retain both versions on any uncertainty.
+      if (await storage.sha256Pdf(sourceUri) != sourceDigest) {
+        throw StateError('The source changed during Move. Both versions were kept.');
+      }
       await storage.deletePdf(sourceUri);
     } catch (error) {
       // The provider may have deleted the source before reporting an error.

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/features/folders/data/folder_repository.dart';
@@ -360,6 +361,29 @@ void main() {
     expect(await repository.listTrashFolderRoots(), isEmpty);
   });
 
+  test('Folder preflight protects a replaced PDF and its untouched sibling', () async {
+    final db = await _database();
+    addTearDown(db.close);
+    final root = await Directory.systemTemp.createTemp('docsgrid_replaced_');
+    addTearDown(() => root.delete(recursive: true));
+    await _insertFolder(db, 'parent', 'Parent');
+    for (final id in ['one', 'two']) {
+      final file = await File('${root.path}/$id.pdf').writeAsString('%PDF-1.7 $id');
+      await _insertDocument(db, {
+        'id': id, 'folder_id': 'parent', 'storage_uri': file.uri.toString(),
+        'sha256': sha256.convert(await file.readAsBytes()).toString(),
+      });
+    }
+    final repo = FolderRepository(database: AppDatabase.forTesting(() async => db));
+    await repo.moveManyToRecycleBin(['parent']);
+    final replacement = File('${root.path}/two.pdf');
+    await replacement.writeAsString('%PDF-1.7 new');
+    await expectLater(repo.permanentlyDeleteTrashFolderTree('parent'), throwsStateError);
+    expect(await replacement.readAsString(), '%PDF-1.7 new');
+    expect(await File('${root.path}/one.pdf').readAsString(), '%PDF-1.7 one');
+    expect(await db.query('documents'), hasLength(2));
+  });
+
   test('real production FK: nested permanent trash deletion removes children first',
       () async {
     final db = await _database();
@@ -380,6 +404,7 @@ void main() {
     await _insertDocument(db, {
       'id': 'trash-pdf', 'folder_id': 'grandchild',
       'storage_uri': deletedFile.uri.toString(),
+      'sha256': sha256.convert(await deletedFile.readAsBytes()).toString(),
     });
     await _insertDocument(db, {
       'id': 'keep-pdf', 'folder_id': 'unrelated',

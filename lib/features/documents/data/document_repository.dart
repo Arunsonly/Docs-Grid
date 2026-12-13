@@ -530,6 +530,19 @@ class DocumentRepository {
     return directory;
   }
 
+  // Older records may use a plain path for the same file:// location.
+  static Future<bool> _hasOtherOwner(Database db, String id, String uri) async {
+    final variants = <String>{uri};
+    if (uri.startsWith('/') || uri.startsWith('file://')) {
+      final path = p.normalize(uri.startsWith('/') ? uri : Uri.parse(uri).toFilePath());
+      variants.addAll([path, Uri.file(path).toString()]);
+    }
+    final slots = List.filled(variants.length, '?').join(',');
+    return (await db.query('documents', columns: ['id'],
+      where: 'id != ? AND storage_uri IN ($slots)',
+      whereArgs: [id, ...variants], limit: 1)).isNotEmpty;
+  }
+
   Future<void> moveToFolder(DocumentRecord document, String? folderId, {String? destinationUri}) async {
     await StorageMigrationGate.waitUntilReady();
     if (document.folderId == folderId && destinationUri == null) return;
@@ -588,6 +601,7 @@ class DocumentRepository {
     final sourceUri = document.storagePath;
     final sourceIsShared = sourceUri.startsWith('content://') || sourceUri.startsWith('file://');
     String newStorageUri = sourceUri;
+    late final String sourceDigest;
     var copiedToNewLocation = false;
     await lease.phase('copying-pdf');
 
@@ -613,7 +627,7 @@ class DocumentRepository {
       copiedToNewLocation = newStorageUri != sourceUri;
       if (copiedToNewLocation) {
         try {
-          final sourceDigest = sourceIsShared
+          sourceDigest = sourceIsShared
               ? await storage.sha256Pdf(sourceUri)
               : (await sha256.bind(File(sourceUri).openRead()).first).toString();
           final copiedDigest = await storage.sha256Pdf(newStorageUri);
@@ -636,7 +650,7 @@ class DocumentRepository {
             sourceUri: sourceUri,
             destinationPath: target.path,
           );
-          final sourceDigest = await storage.sha256Pdf(sourceUri);
+          sourceDigest = await storage.sha256Pdf(sourceUri);
           final copiedDigest = (await sha256.bind(target.openRead()).first).toString();
           if (sourceDigest != copiedDigest) {
             throw StateError('PDF verification failed; original file was kept.');
@@ -649,7 +663,7 @@ class DocumentRepository {
         final source = File(sourceUri);
         if (!await source.exists()) throw StateError('Original PDF is missing; it was not moved.');
         await source.copy(target.path);
-        final sourceDigest = (await sha256.bind(source.openRead()).first).toString();
+        sourceDigest = (await sha256.bind(source.openRead()).first).toString();
         final copiedDigest = (await sha256.bind(target.openRead()).first).toString();
         if (sourceDigest != copiedDigest) {
           await target.delete();
@@ -722,13 +736,9 @@ class DocumentRepository {
     if (copiedToNewLocation && newStorageUri != sourceUri) {
       // A second logical PDF may intentionally point to the same physical
       // provider item. Never remove bytes another document still references.
-      final otherReferences = await db.query(
-        'documents', columns: ['id'],
-        where: 'id != ? AND storage_uri = ?',
-        whereArgs: [document.id, sourceUri], limit: 1,
-      );
-      if (otherReferences.isNotEmpty) return;
+      if (await _hasOtherOwner(db, document.id, sourceUri)) return;
       try {
+        await StorageLocationService.instance.verifyPdfBeforeRemoval(sourceUri, sourceDigest);
         if (sourceIsShared) {
           await storage.deletePdf(sourceUri);
         } else {
@@ -1459,11 +1469,13 @@ class DocumentRepository {
         sourceUri: sourceUri,
         destinationPath: staged.path,
       );
+      String? importedId;
       final imported = await importScannedPdf(
         staged,
         displayName: displayName,
         targetFolderId: targetFolderId,
         sourceType: 'phone_storage_move',
+        onImportedDocumentId: (id) => importedId = id,
       );
       if (imported.added == 0) {
         // A duplicate already exists in Grid. Keep the Phone original intact.
@@ -1471,6 +1483,11 @@ class DocumentRepository {
       }
       // importScannedPdf verifies SHA-256 and commits the Grid record before
       // this destructive step. If deletion fails, both copies remain safe.
+      final db = await _database.database;
+      final rows = await db.query('documents', columns: ['sha256'],
+          where: 'id = ? AND deleted_at IS NULL', whereArgs: [importedId], limit: 1);
+      if (rows.isEmpty) throw StateError('Grid copy unavailable. Phone original kept.');
+      await storage.verifyPdfBeforeRemoval(sourceUri, rows.single['sha256'] as String?);
       await storage.deletePdf(sourceUri);
       return imported;
     } finally {
@@ -1623,6 +1640,10 @@ class DocumentRepository {
             sourceStamp.identity == archiveStamp.identity) {
           throw StateError('Source or Recycle Bin archive changed; Phone original kept.');
         }
+      }
+      // Duplicate removal already performed a final source and keeper probe.
+      if (expectedDuplicateSha256 == null) {
+        await storage.verifyPdfBeforeRemoval(sourceUri, digest);
       }
       // The existing Grid document never moves or changes.
       await storage.deletePdf(sourceUri);
@@ -2645,7 +2666,7 @@ class DocumentRepository {
     final db = await _database.database;
     final trashed = await db.query(
       'documents',
-      columns: ['storage_uri', 'trash_operation_id'],
+      columns: ['storage_uri', 'trash_operation_id', 'sha256'],
       where: 'id = ? AND deleted_at IS NOT NULL',
       whereArgs: [document.id],
       limit: 1,
@@ -2665,11 +2686,12 @@ class DocumentRepository {
     // The original preflight happened before obtaining ownership. Reject any
     // stale URI/folder state before performing irreversible physical deletion.
     final latest = await db.query(
-      'documents', columns: ['storage_uri', 'trash_operation_id'],
+      'documents', columns: ['storage_uri', 'trash_operation_id', 'sha256'],
       where: 'id = ? AND deleted_at IS NOT NULL',
       whereArgs: [document.id], limit: 1,
     );
     if (latest.length != 1 ||
+        latest.single['sha256'] != trashed.single['sha256'] ||
         latest.single['storage_uri'] != trashed.single['storage_uri'] ||
         latest.single['trash_operation_id'] != trashed.single['trash_operation_id']) {
       throw StateError('The recycled PDF changed while permanent delete was preparing.');
@@ -2691,31 +2713,18 @@ class DocumentRepository {
     // Another logical record, active or recycled, may own the same bytes.
     // Match the stored locator just as the verified Move path does. Removing
     // this recycle entry must not destroy another document's physical PDF.
-    final locatorVariants = <String>{currentStoragePath};
-    // Legacy records may store a bare path while new records store file://.
-    // Both identify the same local bytes; neither may be deleted separately.
-    if (currentStoragePath.startsWith('/') ||
-        currentStoragePath.startsWith('file://')) {
-      final localPath = p.normalize(currentStoragePath.startsWith('/')
-          ? currentStoragePath : Uri.parse(currentStoragePath).toFilePath());
-      locatorVariants.add(localPath);
-      locatorVariants.add(Uri.file(localPath).toString());
-    }
-    final placeholders = List.filled(locatorVariants.length, '?').join(',');
-    final otherReferences = await db.query(
-      'documents', columns: ['id'],
-      where: 'id != ? AND storage_uri IN ($placeholders)',
-      whereArgs: [document.id, ...locatorVariants], limit: 1,
-    );
-    if (otherReferences.isEmpty) {
-      await lease.phase('deleting-pdf-bytes');
-      // Keep the record until physical deletion succeeds.
-      if (currentStoragePath.startsWith('content://') ||
-          currentStoragePath.startsWith('file://')) {
-        await StorageLocationService.instance.deletePdf(currentStoragePath);
-      } else {
-        final file = File(currentStoragePath);
-        if (await file.exists()) await file.delete();
+    if (!await _hasOtherOwner(db, document.id, currentStoragePath)) {
+      final expected = latest.single['sha256'] as String?;
+      final provider = currentStoragePath.startsWith('content://') ||
+          currentStoragePath.startsWith('file://');
+      if (provider || await File(currentStoragePath).exists()) {
+        await StorageLocationService.instance.verifyPdfBeforeRemoval(currentStoragePath, expected);
+        await lease.phase('deleting-pdf-bytes');
+        if (provider) {
+          await StorageLocationService.instance.deletePdf(currentStoragePath);
+        } else {
+          await File(currentStoragePath).delete();
+        }
       }
     }
 

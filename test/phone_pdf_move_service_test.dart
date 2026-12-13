@@ -17,6 +17,7 @@ void main() {
   late bool denyOriginalDelete;
   late bool corruptCopiedFile;
   late bool claimAlias;
+  late bool editDuringVerification;
   late int sourceDeleteCount;
 
   String local(String uri) {
@@ -35,11 +36,16 @@ void main() {
     denyOriginalDelete = false;
     corruptCopiedFile = false;
     claimAlias = false;
+    editDuringVerification = false;
     sourceDeleteCount = 0;
     messenger.setMockMethodCallHandler(channel, (call) async {
       final args = Map<String, dynamic>.from(call.arguments as Map);
       switch (call.method) {
         case 'sha256Pdf':
+          if (editDuringVerification &&
+              local(args['uri'] as String).startsWith(insurance.path)) {
+            await phone.writeAsString('%PDF-1.7 newly edited version');
+          }
           return (await sha256.bind(
             File(local(args['uri'] as String)).openRead()).first).toString();
         case 'copyPdf':
@@ -78,6 +84,19 @@ void main() {
   tearDown(() async {
     messenger.setMockMethodCallHandler(channel, null);
     if (await root.exists()) await root.delete(recursive: true);
+  });
+
+  test('Move preserves both revisions if the source changes during verification', () async {
+    editDuringVerification = true;
+    await expectLater(const PhonePdfMoveService().move(
+      sourceUri: phone.uri.toString(),
+      displayName: 'Policy.pdf',
+      destinationFolderUri: insurance.uri.toString(),
+    ), throwsStateError);
+    expect(sourceDeleteCount, 0);
+    expect(await phone.readAsString(), '%PDF-1.7 newly edited version');
+    expect(await File('${insurance.path}/Policy.pdf').readAsString(),
+        '%PDF-1.7 unique source');
   });
 
   test('Move copies, hashes, deletes Phone source and leaves independent Grid copy',

@@ -258,7 +258,7 @@ void main() {
     final repo = DocumentRepository(database: database);
     final result = await repo.moveExternalPdfToGrid(sourceUri: 'content://fixture/source', displayName: 'Policy.pdf');
     expect(result.added, 1);
-    expect(calls, ['copyPdfToPath', 'deletePdf']);
+    expect(calls, ['copyPdfToPath', 'sha256Pdf', 'deletePdf']);
     expect(await source.exists(), isFalse);
     final row = (await db.query('documents')).single;
     expect(await File(row['storage_uri'] as String).readAsBytes(), bytes);
@@ -298,7 +298,7 @@ void main() {
     mockProvider(source, calls, failDelete: true);
     final repo = DocumentRepository(database: database);
     await expectLater(repo.moveExternalPdfToGrid(sourceUri: 'content://fixture/source', displayName: 'Policy.pdf'), throwsA(isA<PlatformException>()));
-    expect(calls, ['copyPdfToPath', 'deletePdf']);
+    expect(calls, ['copyPdfToPath', 'sha256Pdf', 'deletePdf']);
     expect(await source.readAsBytes(), bytes);
     final row = (await db.query('documents')).single;
     expect(await File(row['storage_uri'] as String).readAsBytes(), bytes);
@@ -486,10 +486,12 @@ void main() {
 
     test('Provider permanent-delete denial retains recycled record', () async {
       final file = await insertPdf('denied-delete', 'Policy', deleted: true);
-      await db.update('documents', {'storage_uri': 'content://fixture/denied'});
+      final digest = sha256.convert(await file.readAsBytes()).toString();
+      await db.update('documents', {'storage_uri': 'content://fixture/denied', 'sha256': digest});
       final calls = <MethodCall>[];
       messenger.setMockMethodCallHandler(storage, (call) async {
         calls.add(call);
+        if (call.method == 'sha256Pdf') return digest;
         throw PlatformException(code: 'DENIED');
       });
       addTearDown(() => messenger.setMockMethodCallHandler(storage, null));

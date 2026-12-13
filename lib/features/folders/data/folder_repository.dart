@@ -1306,6 +1306,30 @@ class FolderRepository {
     return Uri.file(p.normalize(path)).toString();
   }
 
+  // A folder can contain a replacement at an old PDF path. Missing files
+  // from interrupted deletes are already gone and must not be deleted again.
+  Future<bool> _verifiedTrashPdf(Map<String, Object?> row) async {
+    final uri = (row['storage_uri'] as String?)?.trim() ?? '';
+    if (uri.isEmpty) throw StateError('A recycled PDF has no storage location.');
+    final provider = uri.startsWith('content://');
+    final path = uri.startsWith('file://') ? Uri.parse(uri).toFilePath() : uri;
+    if (!provider) {
+      final type = await FileSystemEntity.type(path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) return false;
+      if (type != FileSystemEntityType.file) {
+        throw StateError('The recycled PDF was replaced by another item.');
+      }
+    }
+    try {
+      await StorageLocationService.instance.verifyPdfBeforeRemoval(
+          path, row['sha256'] as String?);
+      return true;
+    } on PlatformException catch (error) {
+      if (StorageLocationService.isNotFoundError(error)) return false;
+      rethrow;
+    }
+  }
+
   Future<void> permanentlyDeleteTrashFolderTree(String rootFolderId) async {
     await StorageMigrationGate.waitUntilReady();
     final db = await _database.database;
@@ -1363,7 +1387,7 @@ class FolderRepository {
     // Validate hierarchy before any irreversible file operation.
     final deepestFirst = [...folders]..sort((a, b) => depth(b).compareTo(depth(a)));
     final documents = await db.query(
-      'documents', columns: ['id', 'name', 'storage_uri'],
+      'documents', columns: ['id', 'name', 'storage_uri', 'sha256'],
       where: 'trash_operation_id = ? AND deleted_at IS NOT NULL',
       whereArgs: [operationId],
     );
@@ -1411,11 +1435,16 @@ class FolderRepository {
         }
       }
     }
+    // Validate the whole selection before removing the first sibling.
+    for (final document in documents) {
+      await _verifiedTrashPdf(document);
+    }
     await lease.phase('deleting-pdf-bytes');
     for (final document in documents) {
-      final uri = (document['storage_uri'] as String?)?.trim() ?? '';
-      if (uri.isEmpty) throw StateError('A recycled PDF has no storage location.');
-      await _deleteTrashItemIfExists(uri);
+      final uri = (document['storage_uri'] as String).trim();
+      if (await _verifiedTrashPdf(document)) {
+        await _deleteTrashItemIfExists(uri);
+      }
       await db.transaction((txn) async {
         // Delete reminders before the document: its FK uses ON DELETE SET
         // NULL, so deleting the PDF first would leave orphaned reminders.

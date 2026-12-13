@@ -1670,6 +1670,37 @@ void main() {
       await disposeScreen(tester);
     });
 
+    testWidgets('Phone tab trash must preserve unrelated Recent', (tester) async {
+      prepareOriginal();
+      rows.add(pdf(two, 'Policy two.pdf'));
+      await PhoneRecentHistory.recordOpened(
+        two,
+        'Policy two.pdf',
+        folderPath: 'Internal/Download',
+        sizeBytes: 100,
+      );
+      await start(tester);
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getStringList(PhoneRecentHistory.storageKey)!.single,
+        contains(two),
+      );
+      final result = browser(tester).onTrashPdf!(one, 'Policy one.pdf');
+      await bulkTap(
+        tester,
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Move to recycle bin'),
+        ),
+      );
+      await ready(tester, () => count('deletePdf') == 1);
+      await tick(tester, cycles: 50);
+      expect(await result, isTrue);
+      final after = prefs.getStringList(PhoneRecentHistory.storageKey);
+      await disposeScreen(tester);
+      expect(after, contains(contains(two)));
+    });
+
     testWidgets('Confirmed Phone recycle archives verified bytes with original folder provenance before removing source', (tester) async {
       prepareOriginal();
       final source = providerFiles[one]!;

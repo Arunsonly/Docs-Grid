@@ -229,6 +229,62 @@ void main() {
   });
 
 
+  test(
+    'permanent delete preserves a replacement at the recycled path',
+    () async {
+      final f = await _makeExistingPdf(temp);
+      await _insertExistingDocument(db, pdfFile: f);
+      final repo = DocumentRepository(
+        database: AppDatabase.forTesting(() async => db),
+      );
+      await repo.moveToTrash((await repo.getById('document-1'))!);
+      final old = (await repo.listTrash()).single;
+      await f.delete();
+      await f.writeAsString('%PDF-1.7 new unrelated document');
+      await expectLater(repo.permanentlyDelete(old), throwsStateError);
+      expect(await repo.listTrash(), hasLength(1));
+      expect(f.existsSync(), true);
+    },
+  );
+  test(
+    'Grid Move preserves a second file URI pointing to the same bare path',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final f = await _makeExistingPdf(temp);
+      await _insertExistingDocument(db, pdfFile: f);
+      await _insertExistingDocument(db, id: 'second', pdfFile: f);
+      await db.update('documents', {
+        'storage_uri': f.uri.toString(),
+      }, where: "id='second'");
+      final repo = DocumentRepository(
+        database: AppDatabase.forTesting(() async => db),
+      );
+      final dest = await Directory('${temp.path}/dest').create();
+      final target = File('${dest.path}/existing.pdf');
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('docsgrid/storage'),
+        (call) async {
+          if (call.method == 'copyPdf') {
+            await f.copy(target.path);
+            return target.uri.toString();
+          }
+          if (call.method == 'sha256Pdf')
+            return sha256.convert(target.readAsBytesSync()).toString();
+          if (call.method == 'samePhysicalPdf') return false;
+          return null;
+        },
+      );
+      await repo.moveToFolder(
+        (await repo.getById('document-1'))!,
+        null,
+        destinationUri: dest.uri.toString(),
+      );
+      expect(target.existsSync(), true);
+      final another = (await repo.getById('second'))!;
+      expect(File.fromUri(Uri.parse(another.storagePath)).existsSync(), true);
+    },
+  );
+
   test('interrupted restore removes only its pending copy and preserves complete PDFs', () async {
     final original = await _makeExistingPdf(temp);
     await _insertExistingDocument(db, pdfFile: original);
@@ -452,6 +508,52 @@ void main() {
     expect(await target.readAsBytes(), orderedEquals(_pdfBytes));
   });
 
+  for (final archive in [false, true]) {
+    test('Phone transfer retains edits after staging (archive=$archive)', () async {
+      SharedPreferences.setMockInitialValues({});
+      const uri = 'content://media/external_primary/file/123';
+      final source = await _makeExistingPdf(temp);
+      final before = await source.readAsBytes();
+      const edited = '%PDF-1.7 updated after staging';
+      var deletes = 0;
+      messenger.setMockMethodCallHandler(const MethodChannel('docsgrid/storage'),
+          (call) async {
+        if (call.method == 'getSelectedFolder') return null;
+        final args = call.arguments as Map;
+        switch (call.method) {
+          case 'copyPdfToPath':
+            await source.copy(args['destinationPath'] as String);
+            await source.writeAsString(edited);
+            return true;
+          case 'sha256Pdf':
+            expect(args['uri'], uri);
+            return sha256.convert(await source.readAsBytes()).toString();
+          case 'deletePdf':
+            deletes++;
+            await source.delete();
+            return true;
+          default:
+            throw MissingPluginException(call.method);
+        }
+      });
+      final repo = DocumentRepository(database: AppDatabase.forTesting(() async => db));
+      final transfer = archive
+          ? repo.moveExternalPdfToTrash(
+              sourceUri: uri, displayName: 'Policy.pdf',
+              origin: const PhoneTrashOrigin(
+                sourceUri: uri, displayName: 'Policy.pdf',
+                folderPath: 'Internal/Download', rootUri: 'file:///storage/emulated/0',
+              ))
+          : repo.moveExternalPdfToGrid(sourceUri: uri, displayName: 'Policy.pdf');
+      await expectLater(transfer, throwsStateError);
+      expect(deletes, 0);
+      expect(await source.readAsString(), edited);
+      final row = (await db.query('documents')).single;
+      expect(row['deleted_at'] != null, archive);
+      expect(await File(row['storage_uri'] as String).readAsBytes(), before);
+    });
+  }
+
   test('Phone PDF move deletes source; verified Grid copy appears in Grid Recent', () async {
     const sourceUri = 'content://media/external_primary/file/1000702003';
     final source = File('${temp.path}/10th result.pdf');
@@ -474,6 +576,9 @@ void main() {
           expect(args['sourceUri'], sourceUri);
           await source.copy(args['destinationPath'] as String);
           return true;
+        case 'sha256Pdf':
+          expect(args['uri'], sourceUri);
+          return sha256.convert(await source.readAsBytes()).toString();
         case 'deletePdf':
           expect(args['uri'], sourceUri);
           deleted = true;
@@ -557,6 +662,9 @@ void main() {
         case 'copyPdfToPath':
           await source.copy(args['destinationPath'] as String);
           return true;
+        case 'sha256Pdf':
+          expect(args['uri'], sourceUri);
+          return sha256.convert(await source.readAsBytes()).toString();
         case 'deletePdf':
           return false; // Android did not authorize deletion of this provider.
         default:

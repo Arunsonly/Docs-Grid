@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
@@ -891,6 +892,18 @@ class StorageLocationService {
       'destinationPath': destinationPath,
     });
     if (copied != true) throw StateError('The platform could not copy the PDF into app storage.');
+  }
+
+  Future<void> verifyPdfBeforeRemoval(String uri, String? expected) async {
+    if (expected == null || !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(expected)) {
+      throw StateError('Missing verified PDF checksum. The file was kept.');
+    }
+    final actual = uri.startsWith('content://') || uri.startsWith('file://')
+        ? await sha256Pdf(uri)
+        : (await sha256.bind(File(uri).openRead()).first).toString();
+    if (actual.toLowerCase() != expected.toLowerCase()) {
+      throw StateError('The PDF has changed. The current file was kept.');
+    }
   }
 
   Future<String> sha256Pdf(String uri) async {

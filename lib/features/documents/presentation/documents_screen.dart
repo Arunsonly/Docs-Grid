@@ -1997,15 +1997,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         try { await PhoneStarRepository.remove(uri); } catch (_) {}
       }
       await _loadPhoneStarred();
-      final keep = _phoneRecent
-          .where((item) => !movedUris.contains(item['uri']))
-          .toList(growable: false);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(
-        'docsgrid_phone_recent_v1',
-        keep.map(jsonEncode).toList(),
-      );
-      if (mounted) setState(() => _phoneRecent = keep);
+      await _removeTrashedRecent(movedUris);
       await _scanPhoneStorage(openBrowser: false);
       await _loadTrashSummary();
       await _refreshDashboardSummary();
@@ -3159,6 +3151,15 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     await _patchDocument(document.id);
   }
 
+  Future<void> _removeTrashedRecent(Set<String> uris) async {
+    // The Phone tab does not load Home's Recent list. Never write its view back.
+    try {
+      await PhoneRecentHistory.removeMovedSources(uris);
+    } catch (_) {
+      if (mounted) _message('PDF archived, but Recent could not be updated.');
+    }
+  }
+
   Future<bool> _trashPhonePdf(String uri, String name, {
     bool duplicateConfirmed = false, bool deferDuplicateRefresh = false,
     String? expectedDuplicateSha256,
@@ -3181,19 +3182,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         retainedGridId: retainedGridId,
         explicitAllCopies: explicitAllCopies,
       );
-      if (!mounted) return false;
       if (moved) {
         try { await PhoneStarRepository.remove(uri); } catch (_) {}
+        await _removeTrashedRecent({uri});
+        if (!mounted) return true;
         await _loadPhoneStarred();
-        final prefs = await SharedPreferences.getInstance();
-        final keep = _phoneRecent
-            .where((item) => item['uri'] != uri)
-            .toList(growable: false);
-        await prefs.setStringList(
-          'docsgrid_phone_recent_v1',
-          keep.map(jsonEncode).toList(),
-        );
-        if (mounted) setState(() => _phoneRecent = keep);
+      } else if (!mounted) {
+        return false;
       } else {
         _message('A matching PDF already exists in Grid. The Phone original was kept.');
       }
@@ -3421,15 +3416,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
     }
     if (movedSources.isNotEmpty) {
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        final keep = _phoneRecent.where(
-            (row) => !movedSources.contains(row['uri']))
-            .toList(growable: false);
-        await prefs.setStringList('docsgrid_phone_recent_v1',
-            keep.map(jsonEncode).toList());
-        if (mounted) setState(() => _phoneRecent = keep);
-      } catch (_) {}
+      await _removeTrashedRecent(movedSources);
       try { await _loadPhoneStarred(); } catch (_) {}
     }
     try {
