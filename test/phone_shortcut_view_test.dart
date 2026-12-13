@@ -40,7 +40,7 @@ void main() {
 
   test('never match a copy by name, link pending items or resurrect a star', () {
     const pending = {...saved, 'needsRelinking': true};
-    const other = {...saved, 'uri': 'file:///copy/old.pdf'};
+    final other = {...saved, 'uri': 'file:///copy/old.pdf'};
     final view = PhoneShortcutView()
       ..entries = [
         {...other, 'isDirectory': true},

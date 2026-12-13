@@ -1,25 +1,25 @@
-typedef _Row = Map<String, Object?>;
+typedef PhoneShortcutRow = Map<String, Object?>;
 
 /// A read-only view over shortcut snapshots. The screen replaces its index
 /// list on a full scan, delta or permission change. Cache only shortcut hits.
 class PhoneShortcutView {
-  List<_Row> _recent = const [];
-  List<_Row> _starred = const [];
-  List<_Row> _entries = const [];
-  List<_Row>? _visibleRecent;
-  List<_Row>? _visibleStarred;
+  List<PhoneShortcutRow> _recent = const [];
+  List<PhoneShortcutRow> _starred = const [];
+  List<PhoneShortcutRow> _entries = const [];
+  List<PhoneShortcutRow>? _visibleRecent;
+  List<PhoneShortcutRow>? _visibleStarred;
 
-  set entries(List<_Row> rows) {
+  set entries(List<PhoneShortcutRow> rows) {
     _entries = rows;
     _invalidate();
   }
 
-  set recent(List<_Row> rows) {
+  set recent(List<PhoneShortcutRow> rows) {
     _recent = rows;
     _invalidate();
   }
 
-  set starred(List<_Row> rows) {
+  set starred(List<PhoneShortcutRow> rows) {
     _starred = rows;
     _invalidate();
   }
@@ -29,12 +29,12 @@ class PhoneShortcutView {
     _visibleStarred = null;
   }
 
-  List<_Row> get recent {
+  List<PhoneShortcutRow> get recent {
     _resolve();
     return _visibleRecent!;
   }
 
-  List<_Row> get starred {
+  List<PhoneShortcutRow> get starred {
     _resolve();
     return _visibleStarred!;
   }
@@ -48,7 +48,7 @@ class PhoneShortcutView {
         wanted.add(uri);
       }
     }
-    final matches = <String, _Row>{};
+    final matches = <String, PhoneShortcutRow>{};
     for (final row in _entries) {
       if (wanted.isEmpty) break;
       final uri = row['uri'];
@@ -59,7 +59,7 @@ class PhoneShortcutView {
       }
     }
 
-    _Row resolve(_Row saved) {
+    PhoneShortcutRow resolve(PhoneShortcutRow saved) {
       final live = matches[saved['uri']];
       if (live == null || saved['needsRelinking'] == true) return saved;
       final name = live['name'];
