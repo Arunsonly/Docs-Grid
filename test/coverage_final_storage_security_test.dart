@@ -387,11 +387,11 @@ void main() {
           FolderPreviewItem(name:'Big invoice.pdf',isFolder:false,sizeBytes:1073741824),
         ])));
       final opened=<String>[];
-      Future<void> render(String scope,List<Map<String,Object?>> rows,{bool loading=true}) async {
+      Future<void> render(String scope,List<Map<String,Object?>> rows,{bool loading=true,bool complete=true}) async {
         await tester.pumpWidget(MaterialApp(home:Scaffold(body:PhoneStorageBrowserScreen(
           key:const ValueKey('stable-phone-preview'),
           embedded:true,rootName:'Internal Storage',initialPath:'Internal/Download',
-          cacheScope:scope,isLoading:loading,entries:rows,
+          cacheScope:scope,isLoading:loading,entries:rows,inventoryComplete:complete,
           onOpenPdf:(uri,_) async {opened.add(uri);},
         ))));
         await tick(tester);
@@ -417,6 +417,12 @@ void main() {
       await wait(tester, find.text('New preview.pdf'));
       expect(find.text('Old policy.pdf'), findsNothing);
       expect(opened,isEmpty);
+      await render('grant-one',[{'name':'Partial.pdf','uri':'content://test/partial',
+        'folderPath':'Internal/Download','isDirectory':false,'sizeBytes':15}],
+        loading:false,complete:false);
+      await wait(tester,find.text('Partial.pdf'));
+      final retained = await tester.runAsync(() => FolderPreviewCache.read(key));
+      expect(retained?.items.single.name, 'New preview.pdf');
       await render('grant-two',[]);
       expect(find.text('New preview.pdf'),findsNothing);
       expect(find.text('Old policy.pdf'),findsNothing);

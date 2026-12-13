@@ -51,6 +51,7 @@ void main() {
     List<_Row> entries, {
     required PhoneResourcePolicy policy,
     bool active = true,
+    bool complete = true,
     String scope = '',
     Future<bool> Function(List<_Row>)? move,
     Future<void> Function()? refresh,
@@ -64,6 +65,7 @@ void main() {
             embedded: true,
             rootName: 'Internal Storage',
             active: active,
+            inventoryComplete: complete,
             initialPath: initialPath,
             entries: entries,
             cacheScope: scope,
@@ -165,6 +167,48 @@ void main() {
       policy.dispose();
     },
   );
+
+  testWidgets('partial inventory cannot prune selection or move a subset',
+      (tester) async {
+    final policy = PhoneResourcePolicy()..didHaveMemoryPressure();
+    var moves = 0;
+    Future<void> render(List<_Row> rows, bool complete) => showBrowser(
+      tester,
+      rows,
+      policy: policy,
+      complete: complete,
+      scope: 'stable',
+      initialPath: 'Internal/Download',
+      move: (items) async {
+        moves++;
+        return false;
+      },
+    );
+    final partial = [_pdf(1, 'One')];
+    await render([...partial, _pdf(2, 'Two')], true);
+    await tester.longPress(find.text('Two.pdf'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('One.pdf'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'), findsOneWidget);
+    await render(partial, false);
+    expect(find.text('2 selected'), findsOneWidget);
+    final move = find.byKey(const ValueKey('phone-pdf-move-selected'));
+    await tester.tap(move);
+    await tester.pumpAndSettle();
+    expect(moves, 0);
+    expect(find.textContaining('Some selected PDFs'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    // Verification can publish the same shared list instance.
+    await render(partial, true);
+    expect(find.text('1 selected'), findsOneWidget);
+    await tester.tap(move);
+    await tester.pumpAndSettle();
+    expect(moves, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    policy.dispose();
+  });
 
   testWidgets('pending move keeps chosen row but cannot refresh a new grant', (
     tester,

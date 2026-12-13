@@ -164,7 +164,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   String? _phoneFullVerifiedBoundary;
   String? _phoneSummaryBoundary;
   String? _phoneEntriesBoundary;
-  bool _phoneInventoryComplete = false;
   bool _phoneMediaStoreReady = false;
   final PhoneRefreshQueue _localPhoneChangeQueue = PhoneRefreshQueue();
   // Keep isolated test/provider screens and iOS folder selection independent.
@@ -199,10 +198,22 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   String _starredFilter = 'phone';
   // One owner. The pushed Home browser lives on another route, so a Home
   // setState alone cannot replace the inventory captured by that route.
-  final _phoneInventory = ValueNotifier<List<Map<String, Object?>>>(const []);
-  List<Map<String, Object?>> get _phoneEntries => _phoneInventory.value;
+  // A partial listing can be verified without replacing the row objects.
+  // Publish that change too, so an open route can reconcile its selection.
+  final _phoneInventory = ValueNotifier<
+      ({List<Map<String, Object?>> rows, bool complete})>(
+    (rows: const <Map<String, Object?>>[], complete: false),
+  );
+  List<Map<String, Object?>> get _phoneEntries => _phoneInventory.value.rows;
   set _phoneEntries(List<Map<String, Object?>> rows) {
-    _phoneInventory.value = rows;
+    _phoneInventory.value = (rows: rows, complete: _phoneInventoryComplete);
+  }
+
+  bool get _phoneInventoryComplete => _phoneInventory.value.complete;
+  set _phoneInventoryComplete(bool complete) {
+    if (_phoneInventoryComplete != complete) {
+      _phoneInventory.value = (rows: _phoneEntries, complete: complete);
+    }
   }
 
   List<Map<String, Object?>> _sharePhoneInventory(
@@ -1478,6 +1489,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 }
                 if (mounted && !_sharedAndroidRefresh) {
                   setState(() {
+                    _phoneInventoryComplete = false;
                     _phoneEntries = _sharePhoneInventory(roots, boundary, entries);
                     _phoneScanCompleted = true;
                   });
@@ -1777,6 +1789,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           starredUris: _phoneStarredUris,
           onTrashPdf: _trashPhonePdf,
           initialPath: initialPath,
+          inventoryComplete: _phoneInventoryComplete,
           cacheScope: _phoneBrowserScope,
         ),
       ),
@@ -3793,6 +3806,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         embedded: true,
         active: widget.active,
         onBackAtRoot: widget.onBackAtRoot,
+        inventoryComplete: _phoneInventoryComplete,
         cacheScope: _phoneBrowserScope,
         // Keep the last usable index visible while refresh continues silently.
         isLoading: _phoneScanLoading && _phoneEntries.isEmpty,

@@ -31,6 +31,7 @@ class PhoneStorageBrowserScreen extends StatefulWidget {
     this.active = true,
     this.onBackAtRoot,
     this.isLoading = false,
+    this.inventoryComplete = true,
     this.onRefresh,
     this.cacheScope = '',
     this.resources,
@@ -60,6 +61,8 @@ class PhoneStorageBrowserScreen extends StatefulWidget {
   final bool active;
   final VoidCallback? onBackAtRoot;
   final bool isLoading;
+  // Partial results can be browsed but cannot prove a selected PDF is gone.
+  final bool inventoryComplete;
   final Future<void> Function()? onRefresh;
   /// Identifies the granted storage roots, preventing stale cross-root reuse.
   final String cacheScope;
@@ -165,7 +168,10 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     }
     final sourceChanged = !identical(oldWidget.entries, widget.entries);
     final scopeChanged = oldWidget.cacheScope != widget.cacheScope;
-    final viewChanged = sourceChanged || scopeChanged || oldWidget.rootName != widget.rootName;
+    final verified = widget.inventoryComplete && !widget.isLoading;
+    final verificationChanged = oldWidget.inventoryComplete != widget.inventoryComplete;
+    final viewChanged = sourceChanged || scopeChanged ||
+        oldWidget.rootName != widget.rootName || verificationChanged;
     final selected = _selectedFolderPath;
     if (viewChanged || oldWidget.isLoading != widget.isLoading) {
       // Invalidate pending reads by number only. A read must not retain the
@@ -181,7 +187,8 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
       _resetVisiblePages();
       _selectedPdfUris.clear();
       _isSelectingPdfs = false;
-    } else if (sourceChanged && _selectedPdfUris.isNotEmpty) {
+    } else if (verified && (sourceChanged || verificationChanged || oldWidget.isLoading) &&
+        _selectedPdfUris.isNotEmpty) {
       // O(selected) temporary space, no extra inventory-wide URI set.
       final missing = Set<String>.of(_selectedPdfUris);
       for (final row in _pdfs) {
@@ -219,7 +226,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
   }
 
   void _scheduleSelectedPreviewWrite(String path) {
-    if (widget.cacheScope.isEmpty || widget.isLoading) return;
+    if (!widget.inventoryComplete || widget.cacheScope.isEmpty || widget.isLoading) return;
     final revision = _previewRevision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _previewRevision != revision || _selectedFolderPath != path) return;
@@ -236,7 +243,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
       while (mounted && _previewPending) {
         _previewPending = false;
         final path = _selectedFolderPath;
-        if (path == null || widget.isLoading || widget.cacheScope.isEmpty ||
+        if (path == null || !widget.inventoryComplete || widget.isLoading || widget.cacheScope.isEmpty ||
             !(widget.resources?.allowOptionalMaintenance ?? true)) {
           return;
         }
@@ -604,9 +611,19 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     }).toList(growable: false);
   }
 
-  List<Map<String, Object?>> _selectedPdfRows() =>
-      _pdfs.where((entry) => _selectedPdfUris.contains(entry['uri']))
-          .toList(growable: false);
+  List<Map<String, Object?>> _selectedPdfRows() {
+    final rows = _pdfs.where((entry) => _selectedPdfUris.contains(entry['uri']))
+        .toList(growable: false);
+    // Never silently execute a bulk action on a subset of the selection.
+    if ((!widget.inventoryComplete || widget.isLoading) &&
+        rows.length != _selectedPdfUris.length) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Some selected PDFs are unavailable. Refresh or update your selection.'),
+      ));
+      return const [];
+    }
+    return rows;
+  }
 
   void _selectAllVisiblePdfs() {
     final ids = _selectionScopePdfs().map((row) => row['uri'] as String).toSet();
