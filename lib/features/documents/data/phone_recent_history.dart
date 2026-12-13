@@ -15,7 +15,7 @@ class PhoneRecentHistory {
   static Future<void>? _operationsTail;
   static final _openedChanges = StreamController<void>.broadcast();
 
-  /// Published only after a confirmed open is durably recorded. Home and
+  /// Published after an open or a durable locator correction. Home and
   /// Phone Storage may be distinct mounted tabs.
   static Stream<void> get openedChanges => _openedChanges.stream;
 
@@ -42,6 +42,118 @@ class PhoneRecentHistory {
     }
   }
 
+
+  // Only the two local locators produced by Phone discovery are aliases.
+  // Never infer a provider's identity from a display name, size or thumbnail.
+  static final _primaryMedia = RegExp(r'^content://media/external_primary/file/[0-9]+$');
+
+  static String? _primaryPath(Object? uri, Object? folder, Object? name) {
+    if (uri is! String || name is! String || name.isEmpty ||
+        name.contains('/') || name.contains(String.fromCharCode(92))) {
+      return null;
+    }
+    if (uri.startsWith('file:///storage/emulated/0/')) {
+      try {
+        final path = Uri.parse(uri).toFilePath();
+        const root = '/storage/emulated/0/';
+        if (!path.startsWith(root) || !path.endsWith('/$name')) return null;
+        return path.substring(root.length);
+      } on FormatException {
+        return null;
+      } on UnsupportedError {
+        return null;
+      }
+    }
+    if (!_primaryMedia.hasMatch(uri) || folder is! String) return null;
+    if (folder.isEmpty || folder == 'Internal') return name;
+    if (!folder.startsWith('Internal/')) return null;
+    final relative = folder.substring('Internal/'.length);
+    if (relative.split('/').any((part) => part.isEmpty || part == '.' || part == '..')) {
+      return null;
+    }
+    return '$relative/$name';
+  }
+
+  // Reconcile only paths already in the small Recent list, including legacy
+  // duplicates on an unchanged scan. Keep the old activity and list position.
+  static Future<List<String>> _reconcilePrimary(
+    List<String> saved,
+    List<Map<String, Object?>> files,
+    Set<String> available,
+  ) async {
+    final names = <String>{};
+    final paths = <int, String>{};
+    final records = <int, Map<String, dynamic>>{};
+    for (var i = 0; i < saved.length; i++) {
+      try {
+        final row = jsonDecode(saved[i]);
+        if (row is! Map<String, dynamic>) continue;
+        final path = _primaryPath(row['uri'], row['folderPath'], row['name']);
+        if (path == null) continue;
+        names.add(row['name'] as String);
+        paths[i] = path;
+        records[i] = row;
+      } on FormatException {
+        // Unknown historic entries remain byte-for-byte unchanged.
+      }
+    }
+    if (paths.isEmpty) return saved;
+    final current = <String, Map<String, Object?>>{};
+    final wanted = paths.values.toSet();
+    for (final file in files) {
+      if (!names.contains(file['name'])) continue;
+      final uri = file['uri'] as String;
+      final path = _primaryPath(uri, file['folderPath'], file['name']);
+      if (path == null || !wanted.contains(path)) continue;
+      if (!current.containsKey(path) || _primaryMedia.hasMatch(uri)) {
+        current[path] = file;
+      }
+    }
+    final updates = <int, String>{};
+    final removed = <int>{};
+    final kept = <String, int>{};
+    for (final entry in paths.entries) {
+      final file = current[entry.value];
+      if (file == null) continue;
+      final i = entry.key;
+      final row = records[i]!;
+      final old = row['uri'] as String;
+      final uri = file['uri'] as String;
+      if (old != uri) {
+        if (_primaryMedia.hasMatch(old) == _primaryMedia.hasMatch(uri) ||
+            (_primaryMedia.hasMatch(old) && available.contains(old))) {
+          continue;
+        }
+        updates[i] = uri;
+      }
+      final first = kept.putIfAbsent(uri, () => i);
+      if (first != i) {
+        // An earlier open is more informative than a spurious later Added.
+        final prior = records[first]!;
+        if (row['openedAt'] != null && prior['openedAt'] == null) {
+          prior['openedAt'] = row['openedAt'];
+        }
+        if (row['addedAt'] != null) prior['addedAt'] = row['addedAt'];
+        updates[first] = uri;
+        removed.add(i);
+        updates.remove(i);
+      }
+    }
+    if (updates.isEmpty) return saved;
+    final ids = await PhoneReferenceIdentity.idsForUris(updates.values);
+    final result = List<String>.of(saved);
+    for (final entry in updates.entries) {
+      final file = current[paths[entry.key]]!;
+      result[entry.key] = jsonEncode({
+        ...records[entry.key]!,
+        'uri': entry.value,
+        'referenceId': ids[entry.value],
+        'folderPath': file['folderPath'],
+        if (file['sizeBytes'] is num) 'sizeBytes': file['sizeBytes'],
+      });
+    }
+    return [for (var i = 0; i < result.length; i++) if (!removed.contains(i)) result[i]];
+  }
 
   /// Remember the result of a *completed* Phone storage scan. The first scan
   /// of each root/MediaStore volume establishes its baseline without treating
@@ -92,11 +204,14 @@ class PhoneRecentHistory {
     };
     final discovered = <Map<String, Object?>>[];
     final discoveredUris = <String>{};
+    final saved = prefs.getStringList(storageKey) ?? const <String>[];
+    var previousRecent = saved;
 
     for (final entry in scannedScopes.entries) {
       final scope = entry.key;
       if (!(scope.startsWith('media:') || scope.startsWith('root:'))) continue;
       final available = <String>{};
+      final old = previous[scope];
       final validFiles = <Map<String, Object?>>[];
       for (final file in entry.value) {
         if (file['isDirectory'] == true ||
@@ -121,17 +236,16 @@ class PhoneRecentHistory {
           continue;
         }
         available.add(uri);
-        validFiles.add(file);
+        if (scope == 'media:external_primary' && saved.isNotEmpty) {
+          validFiles.add(file);
+        }
+        if (old != null && !old.contains(uri) && discoveredUris.add(uri)) {
+          discovered.add(file);
+        }
       }
 
-      final old = previous[scope];
-      if (old != null) {
-        for (final file in validFiles) {
-          final uri = file['uri'] as String;
-          if (!old.contains(uri) && discoveredUris.add(uri)) {
-            discovered.add(file);
-          }
-        }
+      if (scope == 'media:external_primary' && saved.isNotEmpty) {
+        previousRecent = await _reconcilePrimary(saved, validFiles, available);
       }
       // A new scope is baseline-only; a previously seen scope accepts
       // removals so a later re-added PDF can be recognized as Added.
@@ -140,26 +254,46 @@ class PhoneRecentHistory {
 
     // Save the inventory even if no new file exists, so subsequent scans can
     // detect new PDFs. Limit the displayed Recent list, NOT the inventory.
+    var nextRecent = previousRecent;
     if (discovered.isNotEmpty) {
       discovered.sort((a, b) {
         final dateA = (a['lastModified'] as num?)?.toInt() ?? 0;
         final dateB = (b['lastModified'] as num?)?.toInt() ?? 0;
         return dateB.compareTo(dateA);
       });
-      final previousRecent = prefs.getStringList(storageKey) ?? <String>[];
+
       final existingRecentUris = <String>{};
+      final recentPaths = <String, String>{};
       for (final raw in previousRecent) {
         try {
           final value = jsonDecode(raw);
           if (value is Map && value['uri'] is String) {
-            existingRecentUris.add(value['uri'] as String);
+            final uri = value['uri'] as String;
+            existingRecentUris.add(uri);
+            final path = _primaryPath(uri, value['folderPath'], value['name']);
+            if (path != null) recentPaths[path] = uri;
           }
         } catch (_) {
           // Preserve unknown historic entries, never classify them as PDFs.
         }
       }
-      final newFiles = discovered.where((file) =>
-          existingRecentUris.add(file['uri'] as String)).take(20).toList();
+      // Both sources may report the same new PDF in one batch. Bound
+      // comparisons to the displayed history and the next 20 additions.
+      final newFiles = <Map<String, Object?>>[];
+      for (final file in discovered) {
+        final uri = file['uri'] as String;
+        if (existingRecentUris.contains(uri)) continue;
+        final path = _primaryPath(uri, file['folderPath'], file['name']);
+        if (path != null) {
+          final prior = recentPaths[path];
+          if (prior != null && _primaryMedia.hasMatch(prior) != _primaryMedia.hasMatch(uri)) {
+            continue;
+          }
+          recentPaths[path] = uri;
+        }
+        newFiles.add(file);
+        if (newFiles.length == 20) break;
+      }
       final identities = await PhoneReferenceIdentity.idsForUris(
           newFiles.map((file) => file['uri'] as String));
       final added = <String>[];
@@ -176,11 +310,14 @@ class PhoneRecentHistory {
           }));
       }
       if (added.isNotEmpty) {
-        final nextRecent = [...added, ...previousRecent].take(20).toList();
-        if (!await prefs.setStringList(storageKey, nextRecent)) {
-          throw StateError('Could not save new Phone Recent PDF entries.');
-        }
+        nextRecent = [...added, ...previousRecent].take(20).toList();
       }
+    }
+    if (!identical(nextRecent, saved)) {
+      if (!await prefs.setStringList(storageKey, nextRecent)) {
+        throw StateError('Could not save Phone Recent PDF entries.');
+      }
+      if (!identical(previousRecent, saved)) _openedChanges.add(null);
     }
     final encoded = <String, List<String>>{
       for (final entry in next.entries)
@@ -205,10 +342,14 @@ class PhoneRecentHistory {
     final saved = prefs.getStringList(storageKey) ?? const <String>[];
     final kept = <String>[];
     Map<String, Object?>? prior;
+    final path = _primaryPath(uri, folderPath, name);
     for (final raw in saved) {
       try {
         final decoded = jsonDecode(raw);
-        if (decoded is Map && decoded['uri'] == uri) {
+        if (decoded is Map && (decoded['uri'] == uri ||
+            (path != null && decoded['uri'] is String &&
+                _primaryMedia.hasMatch(uri) != _primaryMedia.hasMatch(decoded['uri'] as String) &&
+                _primaryPath(decoded['uri'], decoded['folderPath'], decoded['name']) == path))) {
           prior ??= Map<String, Object?>.from(decoded);
           continue;
         }

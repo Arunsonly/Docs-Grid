@@ -153,6 +153,82 @@ void main() {
   };
 
 
+  group('Phone Recent local PDF aliases', () {
+    const scope = 'media:external_primary';
+    const name = 'DocScanner 12 Dec 2026 19-38.pdf';
+    const folder = 'Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Private';
+    const media = 'content://media/external_primary/file/123';
+    final direct = Uri.file('/storage/emulated/0/$folder/$name').toString();
+    Map<String, Object?> row(String uri) => scannedPdf(uri, name, folder: 'Internal/$folder');
+    Future<int> scan(List<String> uris) => PhoneRecentHistory.observeCompletedScans({
+      scope: uris.map(row).toList(),
+    });
+    Future<List<dynamic>> recent() async {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getStringList(PhoneRecentHistory.storageKey)!.map(jsonDecode).toList();
+    }
+
+    for (final reverse in [false, true]) {
+      test('switch locator without re-adding or losing opened time, reverse=$reverse', () async {
+        final first = reverse ? media : direct;
+        final last = reverse ? direct : media;
+        await scan([]);
+        await scan([first]);
+        await PhoneRecentHistory.recordOpened(first, name, folderPath: 'Internal/$folder');
+        final prior = (await recent()).single;
+        await scan([last]);
+        await PhoneRecentHistory.pruneAbsentMediaStoreUris({last}, scannedVolumes: {'external_primary'});
+        final current = (await recent()).single;
+        expect(current['uri'], last);
+        expect(current['addedAt'], prior['addedAt']);
+        expect(current['openedAt'], prior['openedAt']);
+        expect(await scan([last]), 0);
+        expect((await recent()).single, current);
+      });
+    }
+
+    test('unchanged scan repairs existing duplicate and retains unrelated records', () async {
+      await scan([media]);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(PhoneRecentHistory.storageKey, [
+        jsonEncode({...row(media), 'addedAt': '2026-12-13T07:32:00Z'}),
+        jsonEncode({...row(direct), 'addedAt': '2026-12-13T00:02:00Z'}),
+        'legacy',
+      ]);
+      expect(await scan([media]), 0);
+      final saved = prefs.getStringList(PhoneRecentHistory.storageKey)!;
+      expect(saved, hasLength(2));
+      expect(saved.last, 'legacy');
+      expect(jsonDecode(saved.first)['uri'], media);
+      expect(jsonDecode(saved.first)['addedAt'], '2026-12-13T00:02:00Z');
+    });
+
+    test('same batch and subsequent open keep a single card', () async {
+      await scan([]);
+      await scan([direct, media]);
+      expect(await recent(), hasLength(1));
+      final other = (await recent()).single['uri'] == direct ? media : direct;
+      await PhoneRecentHistory.recordOpened(other, name, folderPath: 'Internal/$folder');
+      expect((await recent()).single['uri'], other);
+    });
+
+    test('different folders, case, storage volumes and opaque providers stay separate', () async {
+      await scan([]);
+      await scan([direct]);
+      await PhoneRecentHistory.observeCompletedScans({
+        scope: [
+          row(direct),
+          scannedPdf(media, name, folder: 'Internal/Other'),
+          scannedPdf('content://media/external_primary/file/124', name.toLowerCase(),
+              folder: 'Internal/$folder'),
+          row('content://media/1234-5678/file/123'),
+          row('content://cloud/documents/123'),
+        ],
+      });
+      expect(await recent(), hasLength(5));
+    });
+  });
+
   test('Missing vs Deleted Detection: an incomplete scan cannot evict an offline PDF shortcut', () async {
     final prefs = await SharedPreferences.getInstance();
     const primary = 'content://media/external_primary/file/17';
