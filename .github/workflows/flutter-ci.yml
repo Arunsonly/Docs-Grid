@@ -1259,3 +1259,36 @@ jobs:
           name: docsgrid-permanent-signed-aab
           path: signed-bundle/
           if-no-files-found: error
+
+  nomedia_probe:
+    name: Public MediaStore marker coverage (API ${{ matrix.api }})
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[nomedia-probe]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        api: [30, 34]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Enable KVM
+        run: sudo chmod 0666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data
+          script: python3 scripts/probe_nomedia.py --api ${{ matrix.api }} --output evidence/markers.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nomedia-probe-${{ matrix.api }}
+          path: evidence/markers.json
+          if-no-files-found: error
+          retention-days: 14
