@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:docs_grid/features/documents/data/phone_direct_row.dart';
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'package:docs_grid/features/documents/data/phone_index_cache.dart';
+import 'package:docs_grid/features/documents/data/phone_media_row.dart';
+import 'package:docs_grid/features/documents/data/phone_shared_inventory.dart';
 import 'package:docs_grid/features/documents/data/phone_resource_policy.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -89,6 +91,43 @@ void main() {
     final decoded = jsonDecode(storage.contents!) as Map;
     expect(decoded['entries'], data);
     expect(dir.listSync(), hasLength(1));
+  });
+
+  test('mixed compact rows survive a pressure-limited disk write and cold reload', () async {
+    final dir = await Directory.systemTemp.createTemp('mixed-phone-cache-');
+    addTearDown(() => dir.delete(recursive: true));
+    final policy = PhoneResourcePolicy()..didHaveMemoryPressure();
+    addTearDown(policy.dispose);
+    final cache = PhoneIndexCache(directory: () async => dir, resources: policy);
+    final storage = _CacheStorage();
+    final original = List<Map<String, Object?>>.generate(2000, (i) {
+      if (i.isEven) {
+        return PhoneDirectRow('File-$i.pdf', 'file:///a/$i.pdf', 'Internal/a',
+            'external_primary', i, 123);
+      }
+      return {
+        'name': 'File-$i.pdf',
+        'uri': 'content://media/external_primary/file/$i',
+        'isDirectory': false,
+        'sizeBytes': i,
+        'sizeKnown': true,
+        'lastModified': 123,
+        'folderPath': 'Internal/a',
+        'volumeName': 'external_primary',
+        if (i % 4 == 1) 'generationModified': i,
+      };
+    });
+    final data = PhoneSharedInventory.forStorage(storage).publish('scope', original);
+    await _save(cache, storage, data, 1);
+    final disk = await cache.readLocal();
+    expect(disk, storage.contents);
+    expect(dir.listSync(), hasLength(1));
+    final entries = (jsonDecode(disk!) as Map)['entries'] as List;
+    final restored = PhoneSharedInventory.forStorage(Object()).publish(
+        'scope', entries.cast<Map<String, Object?>>());
+    expect(restored.whereType<PhoneMediaRow>().length, 1000);
+    expect(restored.whereType<PhoneDirectRow>().length, 1000);
+    expect(jsonEncode(restored) == jsonEncode(original), isTrue);
   });
 
   test('large verified cache round-trips, survives eviction and shrinks', () async {

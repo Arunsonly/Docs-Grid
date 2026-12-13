@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'phone_direct_row.dart';
+import 'phone_media_row.dart';
 
 /// Shares equal, verified inventory snapshots without keeping a second strong
 /// reference alive after both screens release them. Never supplies old rows
@@ -48,7 +49,10 @@ class PhoneSharedInventory {
       final prior = uri is String && !ambiguous.contains(uri)
           ? priorByUri[uri] : null;
       if (prior != null && mapEquals(prior, row)) return prior;
-      return PhoneDirectRow.freeze(row);
+      // Compact only changed rows, once, at the shared publication boundary.
+      // Direct discovery already produces immutable rows on its fast path.
+      if (row is PhoneDirectRow) return row;
+      return PhoneMediaRow.tryCompact(row) ?? PhoneDirectRow.freeze(row);
     }));
     _scope = scope;
     _latest = WeakReference(shared);

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:docs_grid/features/documents/data/phone_media_row.dart';
 import 'package:docs_grid/features/documents/data/phone_resource_policy.dart';
+import 'package:docs_grid/features/documents/data/phone_shared_inventory.dart';
 import 'package:docs_grid/features/documents/presentation/phone_storage_browser_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -84,22 +86,37 @@ void main() {
     '10k replacement, queries and visibility reuse only current groups',
     (tester) async {
       final policy = _Policy();
+      final inventory = PhoneSharedInventory.forStorage(Object());
+      _Row media(int id, String name) => {
+        ..._pdf(id, name),
+        'volumeName': 'external_primary',
+        'lastModified': 1794904000000,
+        'sizeKnown': true,
+        'generationModified': id,
+      };
       final old = _Inventory(
-        List.generate(
-          10000,
-          (i) => _pdf(i, i == 9999 ? 'Needle-old' : 'File-$i'),
+        inventory.publish(
+          'scope',
+          List.generate(
+            10000,
+            (i) => media(i, i == 9999 ? 'Needle-old' : 'File-$i'),
+          ),
         ),
       );
+      expect(old.rows.last, isA<PhoneMediaRow>());
       await showBrowser(tester, old, policy: policy);
       expect(policy.observed, isTrue);
       await tester.enterText(find.byType(TextField), 'Needle');
       await tester.pump();
       expect(find.text('Needle-old.pdf'), findsOneWidget);
       final before = old.reads;
-      final current = _Inventory([
-        ...old.rows.take(9999),
-        _pdf(9999, 'Needle-new'),
-      ]);
+      final current = _Inventory(
+        inventory.publish('scope', [
+          ...old.rows.take(9999),
+          media(9999, 'Needle-new'),
+        ]),
+      );
+      expect(current.rows.first, same(old.rows.first));
       await showBrowser(tester, current, policy: policy);
       expect(find.text('Needle-new.pdf'), findsOneWidget);
       expect(find.text('Needle-old.pdf'), findsNothing);
