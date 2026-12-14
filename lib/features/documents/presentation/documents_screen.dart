@@ -23,6 +23,7 @@ import 'smart_collections_screen.dart';
 import '../../categories/presentation/categories_screen.dart';
 import '../data/grid_recent_history.dart';
 import '../data/phone_recent_history.dart';
+import '../data/phone_shortcut_view.dart';
 import '../data/phone_pdf_move_service.dart';
 import '../data/phone_pdf_delta.dart';
 import '../data/phone_whatsapp_pdf_discovery.dart';
@@ -132,18 +133,27 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   Map<String, Object?> _phoneLastMediaVolumes = const {};
   int _trashCount = 0;
   int _trashFolderCount = 0;
-  List<Map<String, Object?>> _phoneRecent = [];
+  final _shortcuts = PhoneShortcutView();
+  List<Map<String, Object?>> get _phoneRecent => _shortcuts.recent;
+  set _phoneRecent(List<Map<String, Object?>> rows) => _shortcuts.recent = rows;
   List<DocumentRecord> _gridRecent = [];
   int _recentLoadGeneration = 0;
   int _phoneRecentLoadGeneration = 0;
   bool _showStarredRecent = false;
   List<DocumentRecord> _starredRecent = [];
-  List<Map<String, Object?>> _phoneStarred = [];
+  List<Map<String, Object?>> get _phoneStarred => _shortcuts.starred;
+  set _phoneStarred(List<Map<String, Object?>> rows) => _shortcuts.starred = rows;
+  int _starLoadGeneration = 0;
   final Set<String> _phoneStarredUris = <String>{};
   String _recentFilter = 'grid';
   // Separate from Recent so switching views preserves each selected source.
   String _starredFilter = 'phone';
-  List<Map<String, Object?>> _phoneEntries = [];
+  List<Map<String, Object?>> _indexRows = [];
+  List<Map<String, Object?>> get _phoneEntries => _indexRows;
+  set _phoneEntries(List<Map<String, Object?>> rows) {
+    _indexRows = rows;
+    _shortcuts.entries = rows;
+  }
 
   // Calculate only when a new index is published, never during widget build.
   void _publishPhonePdfStorage() {
@@ -237,6 +247,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     if (_isStartupHome) StartupTimeline.setHomeVisible(widget.active);
     if (!oldWidget.active && widget.active && !widget.phoneOnly) {
       unawaited(_loadPhoneRecent());
+      unawaited(_loadPhoneStarred());
     }
     if (!oldWidget.active && widget.active &&
         _phoneRefreshPendingWhileHidden) {
@@ -1345,11 +1356,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _loadPhoneStarred() async {
+    final generation = ++_starLoadGeneration;
     try {
       final boundary =
           await StorageLocationService.instance.gridStorageBoundary();
       final items = boundary.filterEntries(await PhoneStarRepository.list());
-      if (mounted) {
+      if (mounted && generation == _starLoadGeneration) {
         setState(() {
           _phoneStarred = items;
           // Keep the same Set reference: an independently pushed Phone
@@ -2863,6 +2875,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     if (destination == null || !mounted) return false;
     if (destination.isGrid) return _movePhonePdfsToGrid(selected);
     final movedSources = <String>{};
+    Object? firstFailure;
     var failed = 0;
     for (final entry in selected) {
       final uri = entry['uri'] as String;
@@ -2890,7 +2903,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           // Optional Star metadata never rolls back verified file moves.
         }
         try { await PhoneRecentHistory.removeMovedSource(uri); } catch (_) {}
-      } catch (_) {
+      } catch (error) {
+        firstFailure ??= error;
         failed++;
       }
     }
@@ -2917,7 +2931,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
     }
     if (mounted && failed > 0) {
-      _message('$failed Phone PDFs were kept in their original folders.');
+      _message('Move incomplete for $failed ${failed == 1 ? 'PDF' : 'PDFs'}. '
+          'First error: $firstFailure');
     }
     return movedSources.isNotEmpty;
   }

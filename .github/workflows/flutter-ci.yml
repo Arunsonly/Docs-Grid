@@ -669,6 +669,44 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  android_document_audit:
+    name: Android document audit (${{ matrix.scenario }})
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [phone, batch, grid, duplicates, trash, external]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: docsgrid-android-release-evaluation-apk
+          path: artifacts/release
+      - run: |
+          python3 -m unittest discover -s scripts -p 'test_android_document_audit.py' -v
+          sudo chmod 0666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot -wipe-data
+          script: |
+            adb root
+            adb wait-for-device
+            python3 scripts/android_document_audit.py ${{ matrix.scenario }} artifacts/release/app-release.apk
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-document-audit-${{ matrix.scenario }}
+          path: document-audit/
+          if-no-files-found: error
+          retention-days: 14
+
   android_release_startup:
     name: Release APK process-cold launch benchmark (Android emulator)
     needs: android
@@ -955,7 +993,7 @@ jobs:
     name: DocsGrid Quality Gate
     outputs:
       candidate_sha256: ${{ steps.candidate_identity.outputs.sha256 }}
-    needs: [analyzer, closeout, android, ios, android_release_startup, android_upgrade]
+    needs: [analyzer, closeout, android, ios, android_release_startup, android_upgrade, android_document_audit]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -972,6 +1010,7 @@ jobs:
           ANDROID_RESULT: ${{ needs.android.result }}
           IOS_RESULT: ${{ needs.ios.result }}
           STARTUP_RESULT: ${{ needs.android_release_startup.result }}
+          AUDIT_RESULT: ${{ needs.android_document_audit.result }}
           UPGRADE_RESULT: ${{ needs.android_upgrade.result }}
         run: |
           set -euo pipefail
@@ -980,7 +1019,7 @@ jobs:
             echo '## DocsGrid Quality Gate'
             echo '| Required check | Result |'
             echo '| --- | --- |'
-            for pair in "Static analyzer:$ANALYZER_RESULT" "64 individual tests:$CLOSEOUT_RESULT" "Android:$ANDROID_RESULT" "iOS:$IOS_RESULT" "Android startup:$STARTUP_RESULT" "Android upgrade:$UPGRADE_RESULT"; do
+            for pair in "Static analyzer:$ANALYZER_RESULT" "64 individual tests:$CLOSEOUT_RESULT" "Android:$ANDROID_RESULT" "iOS:$IOS_RESULT" "Android startup:$STARTUP_RESULT" "Android upgrade:$UPGRADE_RESULT" "Android document audit:$AUDIT_RESULT"; do
               name="${pair%%:*}"
               result="${pair#*:}"
               echo "| $name | $result |"

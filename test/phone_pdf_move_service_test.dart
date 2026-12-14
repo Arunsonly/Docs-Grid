@@ -19,7 +19,9 @@ void main() {
   late bool claimAlias;
   late int sourceDeleteCount;
 
+  const mediaUri = 'content://media/external_primary/file/42';
   String local(String uri) {
+    if (uri == mediaUri) return phone.path;
     final parsed = Uri.tryParse(uri);
     return parsed?.scheme == 'file' ? parsed!.toFilePath() : uri;
   }
@@ -78,6 +80,47 @@ void main() {
   tearDown(() async {
     messenger.setMockMethodCallHandler(channel, null);
     if (await root.exists()) await root.delete(recursive: true);
+  });
+
+  test('Android local destination reads provider sources via the shared opener', () {
+    final native = File('platform/android/MainActivity.kt').readAsStringSync();
+    final start = native.indexOf('private fun copyFilePdf(');
+    final copy = native.substring(start, native.indexOf('private fun ', start + 1));
+    expect(copy, contains('fileForUri(parent)'));
+    expect(copy, isNot(contains('fileForUri(source,')));
+    expect(copy, contains('openPdfSource(source, allowAppPrivateFile = true)'));
+    expect(copy, contains('digest(source, allowAppPrivateFile = true)'));
+    expect(copy, contains('digest(Uri.fromFile(temporary))'));
+  });
+
+  test('MediaStore PDF moves to local folder without overwriting a namesake', () async {
+    final existing = File('${insurance.path}/Policy.pdf');
+    await existing.writeAsString('other');
+    final destination = await const PhonePdfMoveService().move(
+      sourceUri: mediaUri,
+      displayName: 'Policy.pdf',
+      destinationFolderUri: insurance.uri.toString(),
+    );
+    expect(await existing.readAsString(), 'other');
+    expect(await File.fromUri(Uri.parse(destination)).readAsString(),
+        '%PDF-1.7 unique source');
+    expect(sourceDeleteCount, 1);
+    expect(await phone.exists(), isFalse);
+  });
+
+  test('failed MediaStore copy verification keeps the original', () async {
+    corruptCopiedFile = true;
+    await expectLater(
+      const PhonePdfMoveService().move(
+        sourceUri: mediaUri,
+        displayName: 'Policy.pdf',
+        destinationFolderUri: insurance.uri.toString(),
+      ),
+      throwsStateError,
+    );
+    expect(sourceDeleteCount, 0);
+    expect(await phone.exists(), isTrue);
+    expect(await insurance.list().toList(), isEmpty);
   });
 
   test('Move copies, hashes, deletes Phone source and leaves independent Grid copy',

@@ -51,6 +51,39 @@ class _SavedIndex extends DuplicateIndex {
 }
 
 void main() {
+  testWidgets('after trash, wait for queued Phone changes and recheck without a tap',
+      (tester) async {
+    final index = _SavedIndex()..groups.removeLast();
+    var ready = true;
+    await tester.pumpWidget(MaterialApp(home: DuplicateFilesScreen(
+      index: index, phoneEntries: () => [], indexReady: () => ready, indexEpoch: () => '',
+      onOpen: (_) async {}, onLocation: (_) async {}, onDetails: (_) async {},
+      onTrash: (file, keeper, digest) async => file.uri == 'two' && keeper.uri == 'one',
+      onTrashBatchFinished: () async { ready = false; },
+    )));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(index.scans, 1);
+    await tester.longPress(find.text('Motor Copy.pdf'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Move selected to Recycle Bin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Verify and move'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('Finding your Phone PDFs'), findsOneWidget);
+    expect(index.scans, 1);
+    ready = true;
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Finding your Phone PDFs'), findsNothing);
+    expect(find.text('No verified duplicate groups in this view.'), findsOneWidget);
+    expect(index.scans, 2);
+    await tester.pump(const Duration(seconds: 1));
+    expect(index.scans, 2);
+    await tester.pumpWidget(const SizedBox());
+  });
   testWidgets('saved results render before Phone index and filters distinguish storage',
       (tester) async {
     final index = _SavedIndex();
