@@ -821,6 +821,7 @@ class StorageLocationService {
     required String sourceUri,
     required String parentUri,
     required String name,
+    bool preserveLastModified = false,
   }) async {
     // Older restored folder records may still contain a bare absolute
     // filesystem path instead of a URI. Normalize at the storage boundary so
@@ -833,15 +834,18 @@ class StorageLocationService {
       'sourceUri': sourceUri,
       'parentUri': normalizedParentUri,
       'name': name,
+      if (preserveLastModified) 'preserveLastModified': true,
     });
     if (result == null) throw StateError('The platform did not return the copied PDF location.');
     return result;
   }
 
-  Future<void> copyPdfToPath({required String sourceUri, required String destinationPath}) async {
+  Future<void> copyPdfToPath({required String sourceUri, required String destinationPath,
+      bool preserveLastModified = false}) async {
     final copied = await _channel.invokeMethod<bool>('copyPdfToPath', {
       'sourceUri': sourceUri,
       'destinationPath': destinationPath,
+      if (preserveLastModified) 'preserveLastModified': true,
     });
     if (copied != true) throw StateError('The platform could not copy the PDF into app storage.');
   }
@@ -899,8 +903,41 @@ class StorageLocationService {
     return value;
   }
 
-  Future<void> deletePdf(String uri) async {
-    final deleted = await _channel.invokeMethod<bool>('deletePdf', {'uri': uri});
+  /// Exact metadata of the newly published item, not the requested filename.
+  Future<Map<String, Object?>> pdfMoveMetadata(String uri) async {
+    final Map<String, Object?>? row;
+    if (!_isAndroid && !_isIOS &&
+        (uri.startsWith('/') || uri.startsWith('file:'))) {
+      final file = uri.startsWith('/') ? File(uri) : File.fromUri(Uri.parse(uri));
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file) {
+        throw StateError('The moved PDF is unavailable.');
+      }
+      row = {'name': p.basename(file.path), 'sizeBytes': stat.size,
+        'lastModified': stat.modified.millisecondsSinceEpoch};
+    } else {
+      row = await _channel.invokeMapMethod<String, Object?>('pdfMoveMetadata', {
+        'uri': uri,
+      });
+    }
+    final name = row?['name'];
+    if (row == null || name is! String || name.isEmpty ||
+        p.basename(name) != name || !name.toLowerCase().endsWith('.pdf')) {
+      throw StateError('Could not verify the actual destination PDF name.');
+    }
+    return {'name': name,
+      if (row['sizeBytes'] is int && (row['sizeBytes'] as int) >= 0)
+        'sizeBytes': row['sizeBytes'],
+      if (row['lastModified'] is int && (row['lastModified'] as int) > 0)
+        'lastModified': row['lastModified']};
+  }
+
+  /// Ordinary deletion is unchanged. Move can provide the archived revision.
+  Future<void> deletePdf(String uri, {String? expectedSha256}) async {
+    final deleted = await _channel.invokeMethod<bool>('deletePdf', {
+      'uri': uri,
+      if (expectedSha256 != null) 'expectedSha256': expectedSha256,
+    });
     if (deleted != true) throw StateError('The platform could not delete the PDF.');
   }
 
