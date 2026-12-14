@@ -1474,6 +1474,10 @@ class DocumentRepository {
         sourceUri: sourceUri,
         destinationPath: staged.path,
       );
+      // A Phone-to-Grid import receives the Move time on every platform.
+      // Some filesystems preserve the source mtime during File.copy; set the
+      // private staged copy explicitly, never the original Phone PDF.
+      await staged.setLastModified(DateTime.now());
       final stagedDigest = (await sha256.bind(staged.openRead()).first).toString();
       final imported = await importScannedPdf(
         staged,
