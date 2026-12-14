@@ -3166,7 +3166,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     try {
       moved = await _transferPhonePdf(uri, name, destination);
     } catch (error) {
-      if (mounted) _message('Phone PDF move: $error');
+      if (mounted) {
+        if (error is StateError && !error.message.contains('Check both folders')) {
+          _message('Phone PDF was not moved: $error');
+        } else {
+          _message('Move not confirmed. Check both folders before retrying. $error');
+          await _scanPhoneStorage(openBrowser: false);
+        }
+      }
       return false;
     }
     if (mounted) setState(() => _publishPhoneMoves({uri: moved}));
