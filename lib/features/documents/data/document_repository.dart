@@ -533,6 +533,9 @@ class DocumentRepository {
   Future<void> moveToFolder(DocumentRecord document, String? folderId, {String? destinationUri}) async {
     await StorageMigrationGate.waitUntilReady();
     if (document.folderId == folderId && destinationUri == null) return;
+    // Grid folder moves must retain the existing document date. An explicit
+    // external destination keeps its previous behavior.
+    final preserveOriginalDate = destinationUri == null;
     final db = await _database.database;
     await DurableFileOperations.run<void>(
       db: db,
@@ -600,7 +603,7 @@ class DocumentRepository {
           sourceUri: sourceUri,
           parentUri: resolvedDestinationUri,
           name: '${document.name}.pdf',
-          preserveLastModified: true,
+          preserveLastModified: preserveOriginalDate,
         );
       } else {
         final source = File(sourceUri);
@@ -609,7 +612,7 @@ class DocumentRepository {
           sourceUri: Uri.file(source.path).toString(),
           parentUri: resolvedDestinationUri,
           name: '${document.name}.pdf',
-          preserveLastModified: true,
+          preserveLastModified: preserveOriginalDate,
         );
       }
       copiedToNewLocation = newStorageUri != sourceUri;
@@ -637,7 +640,7 @@ class DocumentRepository {
           await storage.copyPdfToPath(
             sourceUri: sourceUri,
             destinationPath: target.path,
-            preserveLastModified: true,
+            preserveLastModified: preserveOriginalDate,
           );
           final sourceDigest = await storage.sha256Pdf(sourceUri);
           final copiedDigest = (await sha256.bind(target.openRead()).first).toString();
@@ -651,7 +654,7 @@ class DocumentRepository {
       } else {
         final source = File(sourceUri);
         if (!await source.exists()) throw StateError('Original PDF is missing; it was not moved.');
-        final originalModified = await source.lastModified();
+        final originalModified = preserveOriginalDate ? await source.lastModified() : null;
         try {
           await source.copy(target.path);
           final sourceDigest = (await sha256.bind(source.openRead()).first).toString();
@@ -659,7 +662,7 @@ class DocumentRepository {
           if (sourceDigest != copiedDigest) {
             throw StateError('PDF verification failed; original file was kept.');
           }
-          await target.setLastModified(originalModified);
+          if (originalModified != null) await target.setLastModified(originalModified);
         } catch (_) {
           try { if (await target.exists()) await target.delete(); } catch (_) {}
           rethrow;
@@ -694,7 +697,10 @@ class DocumentRepository {
             'folder_id': folderId,
             'storage_uri': newStorageUri,
             'relative_path': relativePath,
-            'updated_at': DateTime.now().toUtc().toIso8601String(),
+            // Grid lists and sorting use updated_at as the displayed date.
+            // The separate Move history records the current activity time.
+            if (!preserveOriginalDate)
+              'updated_at': DateTime.now().toUtc().toIso8601String(),
           },
           where: 'id = ? AND deleted_at IS NULL AND storage_uri = ? '
               'AND (folder_id = ? OR (folder_id IS NULL AND ? IS NULL))',
