@@ -444,6 +444,19 @@ def grid():
     visible(C)
     wait("Phone no longer lists Grid import", lambda: removed(capture(), A, C))
     identity = record(A)
+    imported = wait("stable Grid move database", database)[0]
+    uri = imported["storage_uri"]
+    if uri.startswith("file://") or uri.startswith("/"):
+        path = unquote(urlparse(uri).path)
+        size, stamp = disk_metadata(path)
+        expected_size, expected_stamp, _ = originals[A]
+        require(size == expected_size, "Phone to Grid changed PDF size")
+        # Report actual Android mtime independently of the product decision
+        # about import/activity dates; continue the remaining audit.
+        status = "PRESERVED" if stamp == expected_stamp else "CHANGED"
+        passed(f"Phone-to-Grid physical mtime {status}: original={expected_stamp}, destination={stamp}")
+    else:
+        passed(f"Phone-to-Grid physical mtime not measurable by local stat: {uri}")
     tab("Grid")
     action(A, "Set category", "PDF actions")
     click("Insurance")
@@ -584,7 +597,7 @@ CASES = {f.__name__: f for f in (phone, batch, rootmove, grid, trash, duplicates
 
 
 def run(case, apk):
-    case_needs_metadata = case in ("phone", "batch", "rootmove")
+    case_needs_metadata = case in ("phone", "batch", "rootmove", "grid")
     require(adb("shell", "getprop", "ro.kernel.qemu") == "1"
             and adb("shell", "id", "-u") == "0", "Require rooted disposable AVD")
     require(PACKAGE not in adb("shell", "pm", "list", "packages"), "Require fresh install")
