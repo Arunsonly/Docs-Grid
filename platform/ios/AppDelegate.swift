@@ -284,7 +284,8 @@ import LocalAuthentication
                 let source = try urlArg(args, "sourceUri")
                 let parent = try urlArg(args, "parentUri")
                 let name = try stringArg(args, "name")
-                result(try copyPdf(source: source, parent: parent, name: name).absoluteString)
+                result(try copyPdf(source: source, parent: parent, name: name,
+                    preserveLastModified: (args["preserveLastModified"] as? Bool) == true).absoluteString)
             case "copyPdfToPath", "copyStorageFileToPath":
                 let source = try urlArg(args, "sourceUri")
                 let destinationPath = try stringArg(args, "destinationPath")
@@ -306,6 +307,10 @@ import LocalAuthentication
                         throw storageError("The destination file already exists.")
                     }
                     let sourceDigest = try sha256Pdf(url: source)
+                    let stamp: Date?
+                    if (args["preserveLastModified"] as? Bool) == true {
+                        stamp = try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                    } else { stamp = nil }
                     let temporary = parent.appendingPathComponent(".docsgrid-copy-\(UUID().uuidString).tmp")
                     defer { try? FileManager.default.removeItem(at: temporary) }
                     FileManager.default.createFile(atPath: temporary.path, contents: nil)
@@ -321,6 +326,9 @@ import LocalAuthentication
                     try output.synchronize()
                     guard sourceDigest == (try sha256Pdf(url: temporary)) else {
                         throw storageError("The temporary PDF copy failed SHA-256 verification.")
+                    }
+                    if let stamp = stamp {
+                        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: temporary.path)
                     }
                     try FileManager.default.moveItem(at: temporary, to: destination)
                 }
@@ -349,6 +357,18 @@ import LocalAuthentication
             case "sha256Pdf":
                 let url = try urlArg(args, "uri")
                 result(try sha256Pdf(url: url))
+            case "pdfMoveMetadata":
+                let url = try urlArg(args, "uri")
+                result(try withAllBookmarkAccess {
+                    let values = try url.resourceValues(forKeys: [.nameKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+                    guard values.isDirectory != true else { throw storageError("Expected a PDF file.") }
+                    var row: [String: Any] = ["name": values.name ?? url.lastPathComponent]
+                    if let size = values.fileSize { row["sizeBytes"] = size }
+                    if let stamp = values.contentModificationDate {
+                        row["lastModified"] = Int64(stamp.timeIntervalSince1970 * 1000)
+                    }
+                    return row
+                })
             case "writeTextFile":
                 let parent = try urlArg(args, "parentUri")
                 let name = try stringArg(args, "name")
@@ -373,7 +393,7 @@ import LocalAuthentication
                 result(try renameItem(url: url, name: name).absoluteString)
             case "deletePdf":
                 let url = try urlArg(args, "uri")
-                try deleteItem(url: url)
+                try deleteItem(url: url, expectedSha256: args["expectedSha256"] as? String)
                 result(true)
             case "openPdf":
                 let url = try urlArg(args, "uri")
@@ -785,18 +805,30 @@ import LocalAuthentication
         }
     }
 
-    private func copyPdf(source: URL, parent: URL, name: String) throws -> URL {
+    private func copyPdf(source: URL, parent: URL, name: String,
+                         preserveLastModified: Bool = false) throws -> URL {
         try validateLeafName(name)
         return try withAllBookmarkAccess {
             let target = uniqueURL(parent: parent, requestedName: name)
+            let stamp: Date?
+            if preserveLastModified {
+                stamp = try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            } else { stamp = nil }
             try FileManager.default.copyItem(at: source, to: target)
-            let originalHash = try sha256Pdf(url: source)
-            let copiedHash = try sha256Pdf(url: target)
-            guard originalHash == copiedHash else {
+            do {
+                let originalHash = try sha256Pdf(url: source)
+                let copiedHash = try sha256Pdf(url: target)
+                guard originalHash == copiedHash else {
+                    throw storageError("PDF verification failed; original file was kept.")
+                }
+                if let stamp = stamp {
+                    try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: target.path)
+                }
+                return target
+            } catch {
                 try? FileManager.default.removeItem(at: target)
-                throw storageError("PDF verification failed; original file was kept.")
+                throw error
             }
-            return target
         }
     }
 
@@ -986,8 +1018,13 @@ import LocalAuthentication
         }
     }
 
-    private func deleteItem(url: URL) throws {
+    private func deleteItem(url: URL, expectedSha256: String? = nil) throws {
         try withAllBookmarkAccess {
+            if let expected = expectedSha256 {
+                guard try sha256Pdf(url: url) == expected else {
+                    throw storageError("Phone PDF changed during Move. Original retained.")
+                }
+            }
             guard FileManager.default.fileExists(atPath: url.path) else { return }
             let values = try url.resourceValues(forKeys: [.isDirectoryKey])
             if values.isDirectory == true {
