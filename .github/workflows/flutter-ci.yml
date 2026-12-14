@@ -993,7 +993,7 @@ jobs:
     name: DocsGrid Quality Gate
     outputs:
       candidate_sha256: ${{ steps.candidate_identity.outputs.sha256 }}
-    needs: [analyzer, closeout, android, ios, android_release_startup, android_upgrade]
+    needs: [analyzer, closeout, android, ios, android_release_startup, android_upgrade, android_document_audit]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1010,6 +1010,7 @@ jobs:
           ANDROID_RESULT: ${{ needs.android.result }}
           IOS_RESULT: ${{ needs.ios.result }}
           STARTUP_RESULT: ${{ needs.android_release_startup.result }}
+          AUDIT_RESULT: ${{ needs.android_document_audit.result }}
           UPGRADE_RESULT: ${{ needs.android_upgrade.result }}
         run: |
           set -euo pipefail
@@ -1018,7 +1019,7 @@ jobs:
             echo '## DocsGrid Quality Gate'
             echo '| Required check | Result |'
             echo '| --- | --- |'
-            for pair in "Static analyzer:$ANALYZER_RESULT" "64 individual tests:$CLOSEOUT_RESULT" "Android:$ANDROID_RESULT" "iOS:$IOS_RESULT" "Android startup:$STARTUP_RESULT" "Android upgrade:$UPGRADE_RESULT"; do
+            for pair in "Static analyzer:$ANALYZER_RESULT" "64 individual tests:$CLOSEOUT_RESULT" "Android:$ANDROID_RESULT" "iOS:$IOS_RESULT" "Android startup:$STARTUP_RESULT" "Android upgrade:$UPGRADE_RESULT" "Android document audit:$AUDIT_RESULT"; do
               name="${pair%%:*}"
               result="${pair#*:}"
               echo "| $name | $result |"

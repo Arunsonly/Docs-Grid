@@ -57,7 +57,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
       final saved = await _index.saved();
       if (!mounted) return;
       setState(() { _result = saved; _loading = false; });
-      _scheduleInitialScan();
+      _scheduleScan();
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -67,7 +67,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
     }
   }
 
-  void _scheduleInitialScan() {
+  void _scheduleScan() {
     _timer?.cancel();
     _timer = Timer(const Duration(milliseconds: 500), () {
       if (!mounted || !_foreground || _paused) return;
@@ -77,7 +77,7 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
         // Wait for the already-running Phone index; never trigger a second
         // storage scan or block the existing Home/Phone query.
         setState(() {});
-        _scheduleInitialScan();
+        _scheduleScan();
       }
     });
   }
@@ -90,6 +90,8 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
 
   Future<void> _scan({bool force = false}) async {
     if (_scanning || _busy || _selecting || !_foreground || !widget.indexReady()) return;
+    // A manual refresh supersedes any pending initial or post-move scan.
+    _timer?.cancel();
     final generation = ++_generation;
     setState(() {
       _scanning = true; _paused = false; _error = null;
@@ -113,7 +115,11 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
         setState(() => _error = 'Could not check duplicates: $error');
       }
     } finally {
-      if (mounted) setState(() => _scanning = false);
+      if (mounted) {
+        setState(() => _scanning = false);
+        // A queued Phone update can start while hashes are being checked.
+        if (!_paused && !widget.indexReady()) _scheduleScan();
+      }
     }
   }
 
@@ -300,7 +306,16 @@ class _DuplicateFilesScreenState extends State<DuplicateFilesScreen>
           if (mounted) setState(() => _error = 'Refresh the storage index to update the list.');
         }
       }
-      if (mounted) setState(() { _busy = false; _moving = 0; _moveTotal = 0; });
+      if (mounted) {
+        setState(() { _busy = false; _moving = 0; _moveTotal = 0; });
+        // Moving pauses the scan. The parent may still be applying queued
+        // Phone changes and cannot rebuild this pushed route when it finishes.
+        // Keep partial failures and outstanding selections available for retry.
+        if (movedCount > 0 && failed == 0 && !_selecting && _error == null && _foreground) {
+          _paused = false;
+          _scheduleScan();
+        }
+      }
     }
   }
 
