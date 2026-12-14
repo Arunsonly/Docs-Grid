@@ -259,7 +259,7 @@ void main() {
       expect(result.added, 1);
       expect(await source.exists(), isFalse);
       final destination = File((await repo.recentActivity()).single.storagePath);
-      expect(await destination.lastModified(), stamp,
+      expect((await destination.lastModified()).toUtc(), stamp,
         reason: 'Physical mtime, not Grid import or activity time');
     });
 
@@ -281,7 +281,7 @@ void main() {
       expect(await source.exists(), isFalse);
       final destination = File(after.storagePath);
       expect(await destination.exists(), isTrue);
-      expect(await destination.lastModified(), stamp);
+      expect((await destination.lastModified()).toUtc(), stamp);
     });
 
     test('Same Grid folder is reported as no move in a batch', () async {
