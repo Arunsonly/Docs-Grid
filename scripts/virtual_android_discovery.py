@@ -101,24 +101,28 @@ def stage_phone_move_pdfs():
     adb("shell", "mkdir", "-p", folder, target)
     cases = {}
     with tempfile.TemporaryDirectory() as tmp:
-        # Distinct file sizes and an old source mtime catch swapped rows,
-        # stale source dates and size placeholders after the move.
-        for name, length in (("dgmoveme.PDF", 1536), ("dgbatch1.pdf", 659), ("dgbatch2.pdf", 3072)):
+        # Unique dates and sizes catch both swapped rows and freshly stamped copies.
+        for name, length, stamp in (("dgmoveme.PDF", 1536, "202401020304.05"),
+                                    ("dgbatch1.pdf", 659, "202507171233.42"),
+                                    ("dgbatch2.pdf", 3072, "202311302358.17")):
             pdf = Path(tmp) / name
             body = fixture_pdf() + b"% " + name.encode()
             pdf.write_bytes(body.ljust(length - 1, b" ") + b"\n")
             source = f"{folder}/{name}"
             adb("push", str(pdf), source)
-            adb("shell", "touch", "-t", "202401020304.05", source)
+            adb("shell", "touch", "-t", stamp, source)
+            original = int(adb("shell", "stat", "-c", "%Y", source))
+            require(0 < original < int(adb("shell", "date", "+%s")) - 86400,
+                    f"Not an old source timestamp: {name}")
             adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
                 "-d", "file://" + source)
-            cases[name] = (source, f"{target}/{name}", file_sha256(pdf))
+            cases[name] = (source, f"{target}/{name}", file_sha256(pdf), original)
     deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
         rows = adb("shell", "content query --uri content://media/external_primary/file "
                    "--projection _id:_data:_size --where \"relative_path='Download/QuickShareMoveTest/'\"")
         if all(any(source in row and re.search(r"_size=[1-9]\d*", row)
-                   for row in rows.splitlines()) for source, _, _ in cases.values()):
+                   for row in rows.splitlines()) for source, _, _, _ in cases.values()):
             return cases
         time.sleep(.5)
     raise RuntimeError("MediaStore did not index the Phone Move fixtures: " + rows)
@@ -157,10 +161,9 @@ def verify_phone_move(cases):
         tap(wait_node("Internal storage"))
         tap(wait_node("000MoveTarget"))
         wait_node("No subfolders here.")
-        started = int(adb("shell", "date", "+%s"))
         tap(wait_node("Move here"))
         for name in names:
-            source, target, expected = cases[name]
+            source, target, expected, original = cases[name]
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 if adb("shell", f"test ! -e {source} && test -f {target} && echo moved || echo pending") == "moved":
@@ -171,9 +174,9 @@ def verify_phone_move(cases):
             require(adb("shell", "sha256sum", target).split()[0] == expected,
                     f"Phone Move changed the bytes of {name}")
             size, modified = map(int, adb("shell", f"stat -c '%s %Y' {target}").split())
-            require(size > 0 and started <= modified <= int(adb("shell", "date", "+%s")),
-                    f"Missing size or wrong move time for {name}: {size} {modified}")
-            stamp = datetime.fromtimestamp(modified, device_zone).strftime("%d-%b-%Y %H:%M")
+            require(size > 0 and modified == original,
+                    f"{name}: expected original mtime {original}, got {modified}, size {size}")
+            stamp = datetime.fromtimestamp(original, device_zone).strftime("%d-%b-%Y %H:%M")
             display = f"{size} B" if size < 1024 else f"{size / 1024:.1f} KB"
             expected_rows[name] = f"{stamp} · {display}"
 
@@ -411,6 +414,10 @@ def main():
         home_ready(no_recovery_prompt=True)
         select("Phone", 1)
         verify_move_folder(expected_rows)
+        for _, target, _, original in move_cases.values():
+            require(int(adb("shell", "stat", "-c", "%Y", target)) == original,
+                    f"Timestamp changed after restart: {target}")
+        checks["phone_move_preserved_original_mtime"] = True
         checks["phone_move_metadata_after_restart"] = True
         checks["mediastore_single_and_bulk_phone_move"] = True
         report["status"] = "passed"

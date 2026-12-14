@@ -1069,6 +1069,31 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun phonePdfModifiedMillis(uri: Uri): Long? {
+        if (uri.scheme == "file") {
+            val file = fileForUri(uri)
+            return if (file.isFile) file.lastModified().takeIf { it > 0L } else null
+        }
+        val media = uri.authority == "media"
+        // MediaStore's DATE_MODIFIED is second-granularity and can lag the
+        // file. Prefer an exact descriptor for local MediaStore documents.
+        if (media) {
+            val stat = phonePdfFileStat(uri)
+            if (stat != null && stat.st_mtime > 0L) {
+                val fraction = if (android.os.Build.VERSION.SDK_INT >= 27)
+                    stat.st_mtim.tv_nsec / 1_000_000L else 0L
+                return stat.st_mtime * 1000L + fraction
+            }
+        }
+        val column = if (media) MediaStore.MediaColumns.DATE_MODIFIED
+            else DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        return contentResolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst() || cursor.isNull(0)) return@use null
+            val value = cursor.getLong(0)
+            (if (media) value * 1000L else value).takeIf { it > 0L }
+        }
+    }
+
     private fun queryPhonePdfIndex(
         scopedSelections: Map<String, Pair<String, List<String>>>? = null
     ): Map<String, Any> {
@@ -1717,7 +1742,14 @@ class MainActivity : FlutterActivity() {
                                 val source = Uri.parse(call.argument<String>("sourceUri")!!)
                                 val parent = Uri.parse(call.argument<String>("parentUri")!!)
                                 val name = call.argument<String>("name")!!
-                                result.success((if (parent.scheme == "file") copyFilePdf(source, parent, name) else copyPdf(source, parent, name)).toString())
+                                val original = call.argument<Number>("originalLastModifiedMillis")
+                                    ?.toLong()?.takeIf { it > 0L }
+                                val copied = if (parent.scheme == "file") {
+                                    copyFilePdf(source, parent, name, original)
+                                } else {
+                                    copyPdf(source, parent, name, original)
+                                }
+                                result.success(copied.toString())
                             }
                             "thumbnailSourceRevision" -> {
                                 val uri = Uri.parse(call.argument<String>("uri")!!)
@@ -1725,21 +1757,7 @@ class MainActivity : FlutterActivity() {
                             }
                             "phonePdfLastModifiedMillis" -> {
                                 val uri = Uri.parse(call.argument<String>("uri")!!)
-                                val modified = if (uri.scheme == "file") {
-                                    val file = fileForUri(uri)
-                                    if (file.isFile) file.lastModified() else 0L
-                                } else {
-                                    val media = uri.authority == "media"
-                                    val column = if (media) MediaStore.MediaColumns.DATE_MODIFIED
-                                        else DocumentsContract.Document.COLUMN_LAST_MODIFIED
-                                    contentResolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
-                                        if (cursor.moveToFirst() && !cursor.isNull(0)) {
-                                            val value = cursor.getLong(0)
-                                            if (media) value * 1000L else value
-                                        } else 0L
-                                    } ?: 0L
-                                }
-                                result.success(modified.takeIf { it > 0L })
+                                result.success(phonePdfModifiedMillis(uri))
                             }
                             "copyFileToStorage" -> {
                                 val sourcePath = call.argument<String>("sourcePath")!!
@@ -2327,7 +2345,9 @@ class MainActivity : FlutterActivity() {
         return Uri.fromFile(target)
     }
 
-    private fun copyFilePdf(source: Uri, parent: Uri, requestedName: String): Uri {
+    private fun copyFilePdf(
+        source: Uri, parent: Uri, requestedName: String, originalLastModifiedMillis: Long?
+    ): Uri {
         validateLeafName(requestedName)
         // The destination determines how we publish, not how we read the PDF.
         // Phone rows may be MediaStore content URIs or local files. Staged
@@ -2351,9 +2371,29 @@ class MainActivity : FlutterActivity() {
                 temporary.outputStream().buffered().use { output -> input.copyTo(output, 64 * 1024); output.flush() }
             }
             if (!digest(source, allowAppPrivateFile = true)
-                    .contentEquals(digest(Uri.fromFile(temporary))) ||
-                !temporary.renameTo(destination)) {
-                throw IllegalStateException("PDF copy verification or publish failed.")
+                    .contentEquals(digest(Uri.fromFile(temporary)))) {
+                throw IllegalStateException("PDF copy verification failed.")
+            }
+            // Set mtime after closing the writer and before the final name
+            // becomes visible. Normal imports do not supply a Phone timestamp.
+            if (originalLastModifiedMillis != null &&
+                (!temporary.setLastModified(originalLastModifiedMillis) ||
+                    temporary.lastModified() / 1000L != originalLastModifiedMillis / 1000L)) {
+                throw IllegalStateException("The folder could not preserve the original PDF date.")
+            }
+            if (destination.exists() || !temporary.renameTo(destination)) {
+                throw IllegalStateException("PDF publish failed.")
+            }
+            if (originalLastModifiedMillis != null) {
+                // A hidden .tmp rename alone need not register the final PDF.
+                // The live Phone inventory also has an exact path hint.
+                try {
+                    android.media.MediaScannerConnection.scanFile(
+                        this, arrayOf(destination.absolutePath), arrayOf("application/pdf"), null
+                    )
+                } catch (_: Exception) {
+                    // Indexing is advisory. Never undo a verified file on scan failure.
+                }
             }
             return Uri.fromFile(destination)
         } finally {
@@ -2849,7 +2889,9 @@ class MainActivity : FlutterActivity() {
 
     // Copy and verify without deleting the source. Dart updates SQLite first,
     // then explicitly deletes the source after the metadata transaction commits.
-    private fun copyPdf(source: Uri, parentUri: Uri, name: String): Uri {
+    private fun copyPdf(
+        source: Uri, parentUri: Uri, name: String, originalLastModifiedMillis: Long?
+    ): Uri {
         validateLeafName(name)
         val parent = resolveParentUri(parentUri)
         val parentId = DocumentsContract.getDocumentId(parent)
@@ -2882,6 +2924,15 @@ class MainActivity : FlutterActivity() {
             } ?: throw IllegalStateException("Could not read the source PDF.")
             if (!digest(source, allowAppPrivateFile = true).contentEquals(digest(destination))) {
                 throw IllegalStateException("PDF verification failed; both source and destination were retained.")
+            }
+            if (originalLastModifiedMillis != null &&
+                phonePdfModifiedMillis(destination)?.div(1000L) != originalLastModifiedMillis / 1000L) {
+                // SAF providers control their own metadata. Request preservation
+                // only on the new document, then let Dart verify it before deletion.
+                val values = android.content.ContentValues().apply {
+                    put(DocumentsContract.Document.COLUMN_LAST_MODIFIED, originalLastModifiedMillis)
+                }
+                contentResolver.update(destination, values, null, null)
             }
             return destination
         } catch (error: Exception) {

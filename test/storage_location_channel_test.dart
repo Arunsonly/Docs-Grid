@@ -1670,6 +1670,25 @@ void main() {
       await expectLater(android().verifyGridDirectory('file:///storage/Grid'), throwsStateError);
     });
 
+    test('Phone Move passes the precise source time to the Android copy', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'copyPdf');
+        expect(call.arguments, {
+          'sourceUri': 'content://media/external_primary/file/12',
+          'parentUri': 'file:///storage/emulated/0/ad',
+          'name': 'Policy.pdf',
+          'originalLastModifiedMillis': 1700000000123,
+        });
+        return 'file:///storage/emulated/0/ad/Policy.pdf';
+      });
+      await android().copyPdf(
+        sourceUri: 'content://media/external_primary/file/12',
+        parentUri: '/storage/emulated/0/ad',
+        name: 'Policy.pdf',
+        originalLastModifiedMillis: 1700000000123,
+      );
+    });
+
     for (final value in <int?>[null, -1, 0, 12345]) {
       test('Android source modification time must be positive: $value', () async {
         messenger.setMockMethodCallHandler(channel, (call) async {

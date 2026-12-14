@@ -43,6 +43,11 @@ class PhonePdfMoveService {
         p.dirname(sourcePath) == parentPath) {
       throw StateError('This PDF is already in the selected folder.');
     }
+    // Use the live source, not a potentially stale list row or a Recent event.
+    final originalModified = await storage.phonePdfLastModifiedMillis(sourceUri);
+    if (Platform.isAndroid && originalModified == null) {
+      throw StateError('Cannot verify the original PDF date. The file was kept.');
+    }
     final sourceDigest = await storage.sha256Pdf(sourceUri);
     String? destinationUri;
     var verifiedDistinct = false;
@@ -51,6 +56,7 @@ class PhonePdfMoveService {
         sourceUri: sourceUri,
         parentUri: destinationFolderUri,
         name: displayName,
+        originalLastModifiedMillis: originalModified,
       );
       if (await storage.samePhysicalPdf(
         sourceUri: sourceUri, otherUri: destinationUri,
@@ -63,6 +69,13 @@ class PhonePdfMoveService {
       if (await storage.sha256Pdf(destinationUri) != sourceDigest) {
         throw StateError('The Phone destination failed SHA-256 verification.');
       }
+      if (originalModified != null) {
+        final saved = await storage.phonePdfLastModifiedMillis(destinationUri);
+        // MediaStore reports seconds, while local files can retain milliseconds.
+        if (saved == null || saved ~/ 1000 != originalModified ~/ 1000) {
+          throw StateError('This folder did not preserve the original PDF date. The original was kept.');
+        }
+      }
     } catch (_) {
       // Clean up ONLY a proven-independent, newly-created destination.
       // If identity is unknown, never risk deleting the original file.
@@ -74,7 +87,9 @@ class PhonePdfMoveService {
     try {
       // A writer may have replaced the original during destination verification.
       // Retain both versions on any uncertainty.
-      if (await storage.sha256Pdf(sourceUri) != sourceDigest) {
+      if (await storage.sha256Pdf(sourceUri) != sourceDigest ||
+          (originalModified != null &&
+              await storage.phonePdfLastModifiedMillis(sourceUri) != originalModified)) {
         throw StateError('The source changed during Move. Both versions were kept.');
       }
       await storage.deletePdf(sourceUri);

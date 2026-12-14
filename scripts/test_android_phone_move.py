@@ -26,6 +26,19 @@ class PhoneMoveTest(unittest.TestCase):
         self.assertIn("size = stat.st_size", query)
         self.assertIn("modifiedMillis = stat.st_mtime * 1000L", query)
 
+    def test_original_time_is_applied_before_publish_and_verified_before_delete(self):
+        android = (ROOT / "platform/android/MainActivity.kt").read_text()
+        copy = android.split("private fun copyFilePdf(", 1)[1].split("private fun ", 1)[0]
+        self.assertIn("temporary.setLastModified(originalLastModifiedMillis)", copy)
+        self.assertLess(copy.index("temporary.setLastModified("), copy.index("temporary.renameTo("))
+        service = (ROOT / "lib/features/documents/data/phone_pdf_move_service.dart").read_text()
+        capture = service.index("storage.phonePdfLastModifiedMillis(sourceUri)")
+        copy_at = service.index("await storage.copyPdf(")
+        verify = service.index("storage.phonePdfLastModifiedMillis(destinationUri)")
+        recheck = service.index("storage.phonePdfLastModifiedMillis(sourceUri)", verify)
+        delete = service.index("await storage.deletePdf(sourceUri)")
+        self.assertTrue(capture < copy_at < verify < recheck < delete)
+
     def test_verified_delete_stays_in_move_service(self):
         service = (ROOT / "lib/features/documents/data/phone_pdf_move_service.dart").read_text()
         copy = service.index("await storage.copyPdf(")

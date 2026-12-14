@@ -869,6 +869,7 @@ class StorageLocationService {
     required String sourceUri,
     required String parentUri,
     required String name,
+    int? originalLastModifiedMillis,
   }) async {
     // Older restored folder records may still contain a bare absolute
     // filesystem path instead of a URI. Normalize at the storage boundary so
@@ -881,6 +882,8 @@ class StorageLocationService {
       'sourceUri': sourceUri,
       'parentUri': normalizedParentUri,
       'name': name,
+      if (originalLastModifiedMillis != null && originalLastModifiedMillis > 0)
+        'originalLastModifiedMillis': originalLastModifiedMillis,
     });
     if (result == null) throw StateError('The platform did not return the copied PDF location.');
     return result;
