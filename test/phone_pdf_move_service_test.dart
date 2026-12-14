@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:docs_grid/features/documents/data/phone_pdf_move_service.dart';
+import 'package:docs_grid/core/storage/storage_location_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -80,6 +82,30 @@ void main() {
   tearDown(() async {
     messenger.setMockMethodCallHandler(channel, null);
     if (await root.exists()) await root.delete(recursive: true);
+  });
+
+  test('Android move returns actual destination metadata and rejects incomplete success', () async {
+    final storage = StorageLocationService.forTesting(TargetPlatform.android);
+    final response = <String, Object?>{
+      'uri': 'content://media/external_primary/file/55', 'name': 'Policy (1).pdf',
+      'sizeBytes': 168626, 'lastModified': 1712147652000,
+    };
+    var calls = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls++;
+      expect(call.method, 'movePhoneLocal');
+      expect(call.arguments['parentUri'], 'file:///storage/emulated/0');
+      return response;
+    });
+    Future<Map<String, Object?>?> move() => storage.movePhoneLocal(
+      sourceUri: mediaUri, parentUri: '/storage/emulated/0', name: 'Policy.pdf');
+    expect(await move(), response);
+    response['sizeBytes'] = 0;
+    await expectLater(move(), throwsStateError);
+    response['sizeBytes'] = 168626;
+    response['lastModified'] = 0;
+    await expectLater(move(), throwsStateError);
+    expect(calls, 3);
   });
 
   test('Android local destination reads provider sources via the shared opener', () {

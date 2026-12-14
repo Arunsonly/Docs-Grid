@@ -20,6 +20,16 @@ class PhonePdfMoveService {
     required String displayName,
     required String destinationFolderUri,
   }) async {
+    final row = await moveEntry(sourceUri: sourceUri, displayName: displayName,
+        destinationFolderUri: destinationFolderUri);
+    return row['uri'] as String;
+  }
+
+  Future<Map<String, Object?>> moveEntry({
+    required String sourceUri,
+    required String displayName,
+    required String destinationFolderUri,
+  }) async {
     if (sourceUri.isEmpty || destinationFolderUri.isEmpty ||
         displayName.isEmpty || displayName == '.' || displayName == '..' ||
         p.basename(displayName) != displayName ||
@@ -40,6 +50,10 @@ class PhonePdfMoveService {
         p.dirname(sourcePath) == parentPath) {
       throw StateError('This PDF is already in the selected folder.');
     }
+    final moved = await storage.movePhoneLocal(
+      sourceUri: sourceUri, parentUri: destinationFolderUri, name: displayName,
+    );
+    if (moved != null) return moved;
     final sourceDigest = await storage.sha256Pdf(sourceUri);
     String? destinationUri;
     var verifiedDistinct = false;
@@ -78,6 +92,6 @@ class PhonePdfMoveService {
         'confirm removal of the Phone original: $error',
       );
     }
-    return destinationUri;
+    return {'uri': destinationUri, 'name': displayName};
   }
 }

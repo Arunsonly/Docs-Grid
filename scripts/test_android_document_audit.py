@@ -12,6 +12,16 @@ def node(text, rect="[0,10][500,100]", enabled=True):
 
 
 class ScreenTests(unittest.TestCase):
+    def test_move_requires_original_metadata_on_the_correct_row(self):
+        date = "03-Apr-2024 12:34"
+        correct = f"{date} · 582 B"
+        self.assertTrue(audit.matches_metadata([node(audit.A + "\n" + correct)], audit.A, date, 582))
+        for wrong in ["Date unavailable · 0 B", f"{date} · 0 B", "Date unavailable · 582 B",
+                      "03-Apr-2024 12:35 · 582 B", f"{date} · 583 B", ""]:
+            screen = [node(audit.A + "\n" + wrong), node(audit.B + "\n" + correct)]
+            self.assertFalse(audit.matches_metadata(screen, audit.A, date, 582))
+
+
     def test_leaf_nodes_and_empty_database_are_valid_observations(self):
         leaf = node("Home")
         self.assertIs(audit.wait("leaf", lambda: leaf, 0), leaf)

@@ -51,6 +51,20 @@ void main() {
     expect(saved.single['name'], 'New.pdf');
   });
 
+  test('same URI move keeps star time and updates collision name, folder and file metadata', () async {
+    const uri = 'content://media/external_primary/file/45';
+    await PhoneStarRepository.toggle(uri: uri, name: 'A.pdf', folderPath: 'Download');
+    final before = (await PhoneStarRepository.list()).single;
+    await PhoneStarRepository.updateRenamedReference(uri, uri, 'A (1).pdf',
+        folderPath: 'Internal/ad', sizeBytes: 582, lastModified: 1712147652000);
+    final after = (await PhoneStarRepository.list()).single;
+    expect(after['starredAt'], before['starredAt']);
+    expect(after['name'], 'A (1).pdf');
+    expect(after['folderPath'], 'Internal/ad');
+    expect(after['sizeBytes'], 582);
+    expect(after['lastModified'], 1712147652000);
+  });
+
   test('remove stale Star only after successful move/delete', () async {
     const uri = 'content://provider/doc/5';
     await PhoneStarRepository.toggle(uri: uri, name: 'Invoice.pdf');

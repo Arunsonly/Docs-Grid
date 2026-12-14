@@ -1057,13 +1057,24 @@ class MainActivity : FlutterActivity() {
                             normalized == "android/media/docsgrid") {
                             continue
                         }
-                        val sizeKnown = sizeIndex >= 0 && !cursor.isNull(sizeIndex) &&
+                        var sizeKnown = sizeIndex >= 0 && !cursor.isNull(sizeIndex) &&
                             cursor.getLong(sizeIndex) >= 0L
-                        val size = if (sizeKnown) cursor.getLong(sizeIndex) else 0L
-                        val modifiedMillis = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) {
+                        var size = if (sizeKnown) cursor.getLong(sizeIndex) else 0L
+                        var modifiedMillis = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) {
                             cursor.getLong(modifiedIndex).coerceAtLeast(0L) * 1000L
                         } else {
                             0L
+                        }
+                        val itemUri = ContentUris.withAppendedId(collection, cursor.getLong(idIndex))
+                        if (!sizeKnown || size <= 0L || modifiedMillis <= 0L) {
+                            val actual = phoneStat(itemUri)
+                            if (actual != null && actual.st_size >= 0L) {
+                                size = actual.st_size
+                                sizeKnown = true
+                                if (actual.st_mtime > 0L) modifiedMillis = actual.st_mtime * 1000L
+                            } else if (size == 0L) {
+                                sizeKnown = false
+                            }
                         }
                         val label = if (volumeName == MediaStore.VOLUME_EXTERNAL_PRIMARY) {
                             "Internal"
@@ -1077,7 +1088,7 @@ class MainActivity : FlutterActivity() {
                         }
                         val item = mutableMapOf<String, Any>(
                             "name" to name,
-                            "uri" to ContentUris.withAppendedId(collection, cursor.getLong(idIndex)).toString(),
+                            "uri" to itemUri.toString(),
                             "isDirectory" to false,
                             "sizeBytes" to size,
                             "sizeKnown" to sizeKnown,
@@ -1515,6 +1526,10 @@ class MainActivity : FlutterActivity() {
                                 val name = call.argument<String>("name")!!
                                 result.success((if (parent.scheme == "file") createFileDirectory(parent, name) else createDirectory(parent, name)).toString())
                             }
+                            "movePhoneLocal" -> result.success(movePhoneLocal(
+                                Uri.parse(call.argument<String>("sourceUri")!!),
+                                Uri.parse(call.argument<String>("parentUri")!!),
+                                call.argument<String>("name")!!))
                             "copyPdf" -> {
                                 val source = Uri.parse(call.argument<String>("sourceUri")!!)
                                 val parent = Uri.parse(call.argument<String>("parentUri")!!)
@@ -2121,6 +2136,135 @@ class MainActivity : FlutterActivity() {
             throw IllegalStateException("Could not verify the saved PDF.")
         }
         return Uri.fromFile(target)
+    }
+
+    // A scan notification does not guarantee that SIZE and DATE_MODIFIED
+    // have been populated. Read only incomplete rows on the storage worker.
+    private fun phoneStat(uri: Uri): android.system.StructStat? = runCatching {
+        val stat = if (uri.scheme == "file") Os.stat(fileForUri(uri).path)
+            else contentResolver.openFileDescriptor(uri, "r")?.use { Os.fstat(it.fileDescriptor) }
+        stat?.takeIf { android.system.OsConstants.S_ISREG(it.st_mode) }
+    }.getOrNull()
+
+    private val phoneMoveLock = Any()
+
+    // Never derive a writable path from arbitrary provider text. A media
+    // row must resolve to the exact shared file opened by the resolver.
+    private fun phoneLocalSource(uri: Uri): java.io.File? {
+        if (uri.scheme == "file") return fileForUri(uri)
+        if (uri.authority != MediaStore.AUTHORITY) return null
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val path = contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA),
+                null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+                ?: return null
+            val local = fileForUri(Uri.fromFile(java.io.File(path)))
+            local.takeIf { it.isFile && it.name.endsWith(".pdf", true) &&
+                pdfPhysicalIdentity(uri) == pdfPhysicalIdentity(Uri.fromFile(it)) }
+        }.getOrNull()
+    }
+
+    private fun indexMovedPdf(target: java.io.File, previous: java.io.File?): Uri {
+        val local = Uri.fromFile(target)
+        val ready = java.util.concurrent.CountDownLatch(1)
+        val scanned = java.util.concurrent.atomic.AtomicReference<Uri?>()
+        try {
+            val paths = listOfNotNull(previous?.path, target.path).distinct().toTypedArray()
+            android.media.MediaScannerConnection.scanFile(applicationContext, paths, null) { path, uri ->
+                if (path == target.path) {
+                    scanned.set(uri)
+                    ready.countDown()
+                }
+            }
+            // Indexing must never turn an already committed move into a retry.
+            ready.await(2, TimeUnit.SECONDS)
+            val media = scanned.get()
+            if (media != null && pdfPhysicalIdentity(media) == pdfPhysicalIdentity(local)) return media
+        } catch (_: Exception) { /* The verified local address remains usable. */ }
+        return local
+    }
+
+    private fun movePhoneLocal(source: Uri, parent: Uri, name: String): Map<String, Any> {
+        validateLeafName(name)
+        require(name.endsWith(".pdf", true) && parent.scheme == "file")
+        val directory = fileForUri(parent)
+        val original = phoneLocalSource(source)
+        require(original?.parentFile != directory) { "PDF is already in this folder." }
+        val before = phoneStat(source) ?: error("Cannot verify source. Original retained.")
+        require(before.st_size > 0 && before.st_mtime > 0) { "Source size or time unavailable. Original retained." }
+        val stamp = original?.lastModified()?.takeIf { it > 0L } ?: before.st_mtime * 1000L
+        val expected = digest(source)
+        fun checkSource() {
+            val now = phoneStat(source) ?: error("PDF is no longer accessible.")
+            check(now.st_dev == before.st_dev && now.st_ino == before.st_ino &&
+                now.st_size == before.st_size && now.st_mtime == before.st_mtime &&
+                now.st_ctime == before.st_ctime) { "Source changed during move." }
+        }
+        fun verify(file: java.io.File) {
+            check(file.isFile && file.length() == before.st_size &&
+                file.lastModified() / 1000 == stamp / 1000 &&
+                digest(Uri.fromFile(file)).contentEquals(expected)) {
+                "Cannot verify moved PDF. Check both folders before retrying."
+            }
+        }
+        val target = synchronized(phoneMoveLock) {
+            checkSource()
+            var dest = java.io.File(directory, name)
+            var i = 0
+            while (dest.exists()) {
+                dest = java.io.File(directory, name.dropLast(4) + " (" + (++i) + ")" + name.takeLast(4))
+            }
+            // Files.move without REPLACE_EXISTING rejects a colliding target.
+            // Never try the copy path after a successful native rename.
+            val renamed = if (original != null && android.os.Build.VERSION.SDK_INT >= 26 &&
+                Os.stat(directory.path).st_dev == before.st_dev &&
+                pdfPhysicalIdentity(Uri.fromFile(original)) == pdfPhysicalIdentity(source)) {
+                try {
+                    java.nio.file.Files.move(original.toPath(), dest.toPath())
+                    true
+                } catch (e: java.io.IOException) {
+                    if (!original.isFile || dest.exists()) throw e
+                    false
+                }
+            } else false
+            if (renamed) {
+                if (dest.lastModified() / 1000 != stamp / 1000) dest.setLastModified(stamp)
+                verify(dest)
+            } else {
+                val temp = java.io.File.createTempFile(".docsgrid-", ".tmp", directory)
+                try {
+                    val input = openPdfSource(source) ?: error("Source inaccessible.")
+                    input.use { stream ->
+                        temp.outputStream().use { out ->
+                            stream.copyTo(out, 64 * 1024)
+                            out.fd.sync()
+                        }
+                    }
+                    check(temp.setLastModified(stamp)) { "Cannot preserve PDF time. Original retained." }
+                    verify(temp)
+                    checkSource()
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        java.nio.file.Files.move(temp.toPath(), dest.toPath())
+                    } else {
+                        check(!dest.exists() && temp.renameTo(dest)) { "Cannot publish PDF." }
+                    }
+                    verify(dest)
+                    checkSource()
+                    check(pdfPhysicalIdentity(source) != pdfPhysicalIdentity(Uri.fromFile(dest)) &&
+                        digest(source).contentEquals(expected)) { "Source changed. Both copies retained." }
+                    checkSource()
+                    val deleted = if (source.scheme == "file") fileForUri(source).delete()
+                        else if (source.authority == MediaStore.AUTHORITY)
+                            contentResolver.delete(source, null, null) == 1
+                        else DocumentsContract.deleteDocument(contentResolver, source)
+                    check(deleted) { "Verified copy retained. Source removal not confirmed." }
+                } finally { temp.delete() }
+            }
+            dest
+        }
+        val uri = indexMovedPdf(target, original)
+        return mapOf("uri" to uri.toString(), "name" to target.name, "sizeBytes" to before.st_size,
+            "lastModified" to stamp, "sizeKnown" to true, "isDirectory" to false)
     }
 
     private fun copyFilePdf(source: Uri, parent: Uri, requestedName: String): Uri {

@@ -167,13 +167,47 @@ def restart():
     passed("cold launch to Home")
 
 
-def seed(name, letter):
+originals = {}
+
+
+def disk_metadata(path):
+    return tuple(map(int, adb("shell", "stat -c '%s %Y' " + shlex.quote(path)).split()))
+
+
+def matches_metadata(screen, name, date, size):
+    item = row(screen, name)
+    return item is not None and norm(item) == f"{name} {date} · {size} B"
+
+
+def verify_moved(folder, name):
+    path = folder + "/" + name
+    check_file(path, name[5])
+    size, stamp, date = originals[name]
+    actual = disk_metadata(path)
+    require(actual == (size, stamp), f"Wrong size/mtime {path}: {actual}, expected {(size, stamp)}")
+    wait(f"{name} exact metadata {date} · {size} B",
+         lambda: matches_metadata(capture(), name, date, size))
+    passed(f"{path} UI and disk match original: {date} · {size} B, mtime={stamp}")
+
+
+def seed(name, letter, historical=False):
     data = pdf(letter)
     f = OUT / name
     f.write_bytes(data)
     path = SRC + "/" + name
     adb("shell", "test ! -e " + path)
     adb("push", str(f), path)
+    # Set distinct historical times so replacing the timestamp with 'now'
+    # or using the first member's timestamp for a batch cannot pass.
+    if historical:
+        when = "202404031234.12" if name == A else "202305020907.18"
+        adb("shell", "touch", "-t", when, path)
+        size, stamp = disk_metadata(path)
+        require(size == len(data), "Fixture size mismatch")
+        date = adb("shell", f"date -d @{stamp} '+%d-%b-%Y %H:%M'")
+        require(date == ("03-Apr-2024 12:34" if name == A else "02-May-2023 09:07"),
+                f"Fixture clock mismatch: {date}")
+        originals[name] = (size, stamp, date)
     scan(path)
     check_file(path, letter)
 
@@ -346,7 +380,7 @@ def moved(names):
     click("Back to folders")
     tap(visible("AuditTarget"))
     for name in names:
-        visible(name)
+        verify_moved(DST, name)
     record()
 
 
@@ -363,8 +397,43 @@ def batch():
     restart()
     tab("Phone")
     tap(visible("AuditTarget"))
-    visible(A)
-    visible(B)
+    verify_moved(DST, A)
+    verify_moved(DST, B)
+
+
+def rootmove():
+    # Cover both directions, including the virtual Internal root and a
+    # user-created folder outside the fixed FileObserver directory list.
+    action(A, "Move")
+    click("Internal storage")
+    click("Move here")
+    check_file(SRC + "/" + A, None)
+    click("Back to folders")
+    tap(visible("Internal"))
+    verify_moved("/sdcard", A)
+    action(A, "Move")
+    click("Internal storage")
+    click("New folder")
+    see("Create Phone folder")
+    adb("shell", "input", "text", "AuditFresh")
+    click("Create")
+    see("No subfolders here.")
+    click("Move here")
+    check_file("/sdcard/" + A, None)
+    click("Back to folders")
+    tap(visible("AuditFresh"))
+    verify_moved("/sdcard/AuditFresh", A)
+    action(A, "Move")
+    move_here()
+    check_file("/sdcard/AuditFresh/" + A, None)
+    click("Back to folders")
+    tap(visible("AuditTarget"))
+    verify_moved(DST, A)
+    restart()
+    tab("Phone")
+    tap(visible("AuditTarget"))
+    verify_moved(DST, A)
+    record()
 
 
 def grid():
@@ -511,10 +580,11 @@ def removed(current, name, control):
     return row(current, control) is not None and row(current, name) is None
 
 
-CASES = {f.__name__: f for f in (phone, batch, grid, trash, duplicates, external)}
+CASES = {f.__name__: f for f in (phone, batch, rootmove, grid, trash, duplicates, external)}
 
 
 def run(case, apk):
+    case_needs_metadata = case in ("phone", "batch", "rootmove")
     require(adb("shell", "getprop", "ro.kernel.qemu") == "1"
             and adb("shell", "id", "-u") == "0", "Require rooted disposable AVD")
     require(PACKAGE not in adb("shell", "pm", "list", "packages"), "Require fresh install")
@@ -529,9 +599,9 @@ def run(case, apk):
     adb("shell", "mkdir", DST)
     seed(C, "C")
     if case != "external":
-        seed(A, "A")
+        seed(A, "A", historical=case_needs_metadata)
     if case in ("batch", "duplicates"):
-        seed(B, "A" if case == "duplicates" else "B")
+        seed(B, "A" if case == "duplicates" else "B", historical=case_needs_metadata)
     restart()
     tab("Phone")
     tap(visible("Download"))

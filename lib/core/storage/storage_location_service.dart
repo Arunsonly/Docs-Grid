@@ -795,6 +795,28 @@ class StorageLocationService {
     return result;
   }
 
+  /// Null means the native path does not apply. Never retry a dispatched
+  /// move as a copy: publication may already have completed on the device.
+  Future<Map<String, Object?>?> movePhoneLocal({
+    required String sourceUri, required String parentUri, required String name,
+  }) async {
+    if (!_isAndroid || !(parentUri.startsWith('/') || parentUri.startsWith('file:'))) {
+      return null;
+    }
+    final row = await _channel.invokeMapMethod<String, Object?>('movePhoneLocal', {
+      'sourceUri': sourceUri.startsWith('/') ? Uri.file(sourceUri).toString() : sourceUri,
+      'parentUri': parentUri.startsWith('/') ? Uri.file(parentUri).toString() : parentUri,
+      'name': name,
+    });
+    if (row == null || row['uri'] is! String || (row['uri'] as String).isEmpty ||
+        row['name'] is! String || !(row['name'] as String).toLowerCase().endsWith('.pdf') ||
+        ((row['sizeBytes'] as int?) ?? 0) <= 0 ||
+        ((row['lastModified'] as int?) ?? 0) <= 0) {
+      throw StateError('Cannot verify move details. Check both folders before retrying.');
+    }
+    return row;
+  }
+
   Future<String> copyPdf({
     required String sourceUri,
     required String parentUri,
