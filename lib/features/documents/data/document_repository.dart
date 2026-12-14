@@ -600,6 +600,7 @@ class DocumentRepository {
           sourceUri: sourceUri,
           parentUri: resolvedDestinationUri,
           name: '${document.name}.pdf',
+          preserveLastModified: true,
         );
       } else {
         final source = File(sourceUri);
@@ -608,6 +609,7 @@ class DocumentRepository {
           sourceUri: Uri.file(source.path).toString(),
           parentUri: resolvedDestinationUri,
           name: '${document.name}.pdf',
+          preserveLastModified: true,
         );
       }
       copiedToNewLocation = newStorageUri != sourceUri;
@@ -635,6 +637,7 @@ class DocumentRepository {
           await storage.copyPdfToPath(
             sourceUri: sourceUri,
             destinationPath: target.path,
+            preserveLastModified: true,
           );
           final sourceDigest = await storage.sha256Pdf(sourceUri);
           final copiedDigest = (await sha256.bind(target.openRead()).first).toString();
@@ -648,12 +651,18 @@ class DocumentRepository {
       } else {
         final source = File(sourceUri);
         if (!await source.exists()) throw StateError('Original PDF is missing; it was not moved.');
-        await source.copy(target.path);
-        final sourceDigest = (await sha256.bind(source.openRead()).first).toString();
-        final copiedDigest = (await sha256.bind(target.openRead()).first).toString();
-        if (sourceDigest != copiedDigest) {
-          await target.delete();
-          throw StateError('PDF verification failed; original file was kept.');
+        final originalModified = await source.lastModified();
+        try {
+          await source.copy(target.path);
+          final sourceDigest = (await sha256.bind(source.openRead()).first).toString();
+          final copiedDigest = (await sha256.bind(target.openRead()).first).toString();
+          if (sourceDigest != copiedDigest) {
+            throw StateError('PDF verification failed; original file was kept.');
+          }
+          await target.setLastModified(originalModified);
+        } catch (_) {
+          try { if (await target.exists()) await target.delete(); } catch (_) {}
+          rethrow;
         }
       }
       newStorageUri = target.path;
@@ -1452,13 +1461,14 @@ class DocumentRepository {
     final tempDirectory = await getTemporaryDirectory();
     final staged = File(p.join(
       tempDirectory.path,
-      'docsgrid_move_${DateTime.now().microsecondsSinceEpoch}.pdf',
+      'docsgrid_move_${_uuid.v4()}.pdf',
     ));
     try {
       await storage.copyPdfToPath(
         sourceUri: sourceUri,
         destinationPath: staged.path,
       );
+      final stagedDigest = (await sha256.bind(staged.openRead()).first).toString();
       final imported = await importScannedPdf(
         staged,
         displayName: displayName,
@@ -1469,9 +1479,13 @@ class DocumentRepository {
         // A duplicate already exists in Grid. Keep the Phone original intact.
         return imported;
       }
-      // importScannedPdf verifies SHA-256 and commits the Grid record before
-      // this destructive step. If deletion fails, both copies remain safe.
-      await storage.deletePdf(sourceUri);
+      // A newer external revision was not archived in the verified Grid copy.
+      if (await storage.sha256Pdf(sourceUri) != stagedDigest) {
+        throw StateError('The Phone PDF changed during Move. '
+            'The original and verified Grid copy were retained.');
+      }
+      // Recheck inside the native deletion request to reduce the race window.
+      await storage.deletePdf(sourceUri, expectedSha256: stagedDigest);
       return imported;
     } finally {
       try {
@@ -1921,6 +1935,8 @@ class DocumentRepository {
     var moved = 0;
     final failures = <String>[];
     for (final document in documents) {
+      // The single Move function is a no-op in the current folder.
+      if (document.folderId == folderId) continue;
       try {
         await moveToFolder(document, folderId);
         moved++;
