@@ -934,10 +934,9 @@ class StorageLocationService {
 
   /// Ordinary deletion is unchanged. Move can provide the archived revision.
   Future<void> deletePdf(String uri, {String? expectedSha256}) async {
-    final deleted = await _channel.invokeMethod<bool>('deletePdf', {
-      'uri': uri,
-      if (expectedSha256 != null) 'expectedSha256': expectedSha256,
-    });
+    final arguments = <String, Object?>{'uri': uri};
+    if (expectedSha256 != null) arguments['expectedSha256'] = expectedSha256;
+    final deleted = await _channel.invokeMethod<bool>('deletePdf', arguments);
     if (deleted != true) throw StateError('The platform could not delete the PDF.');
   }
 
