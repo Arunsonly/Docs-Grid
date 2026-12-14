@@ -57,6 +57,7 @@ class PhonePdfMoveService {
     final sourceDigest = await storage.sha256Pdf(sourceUri);
     String? destinationUri;
     var verifiedDistinct = false;
+    late final Map<String, Object?> destinationMetadata;
     try {
       destinationUri = await storage.copyPdf(
         sourceUri: sourceUri,
@@ -74,6 +75,8 @@ class PhonePdfMoveService {
       if (await storage.sha256Pdf(destinationUri) != sourceDigest) {
         throw StateError('The Phone destination failed SHA-256 verification.');
       }
+      // Resolve provider-assigned name before deleting the original.
+      destinationMetadata = await storage.pdfMoveMetadata(destinationUri);
     } catch (_) {
       // Clean up ONLY a proven-independent, newly-created destination.
       // If identity is unknown, never risk deleting the original file.
@@ -92,6 +95,6 @@ class PhonePdfMoveService {
         'confirm removal of the Phone original: $error',
       );
     }
-    return {'uri': destinationUri, 'name': displayName};
+    return {'uri': destinationUri, ...destinationMetadata};
   }
 }
