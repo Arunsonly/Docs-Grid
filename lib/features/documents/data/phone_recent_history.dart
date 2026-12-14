@@ -253,9 +253,9 @@ class PhoneRecentHistory {
               next.add(jsonEncode({
                 ...Map<String, Object?>.from(record),
                 'uri': updatedUri, 'name': updatedName,
-                if (folderPath != null) 'folderPath': folderPath,
-                if (sizeBytes != null) 'sizeBytes': sizeBytes,
-                if (lastModified != null) 'lastModified': lastModified,
+                'folderPath': ?folderPath,
+                'sizeBytes': ?sizeBytes,
+                'lastModified': ?lastModified,
               }));
               changed = true;
               continue;
