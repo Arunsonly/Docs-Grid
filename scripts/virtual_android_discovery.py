@@ -4,6 +4,7 @@
 No physical-device certification. Never run on a personal phone.
 """
 import argparse
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -100,11 +101,15 @@ def stage_phone_move_pdfs():
     adb("shell", "mkdir", "-p", folder, target)
     cases = {}
     with tempfile.TemporaryDirectory() as tmp:
-        for name in ("dgmoveme.PDF", "dgbatch1.pdf", "dgbatch2.pdf"):
+        # Distinct file sizes and an old source mtime catch swapped rows,
+        # stale source dates and size placeholders after the move.
+        for name, length in (("dgmoveme.PDF", 1536), ("dgbatch1.pdf", 659), ("dgbatch2.pdf", 3072)):
             pdf = Path(tmp) / name
-            pdf.write_bytes(fixture_pdf() + b"% " + name.encode() + b"\n")
+            body = fixture_pdf() + b"% " + name.encode()
+            pdf.write_bytes(body.ljust(length - 1, b" ") + b"\n")
             source = f"{folder}/{name}"
             adb("push", str(pdf), source)
+            adb("shell", "touch", "-t", "202401020304.05", source)
             adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
                 "-d", "file://" + source)
             cases[name] = (source, f"{target}/{name}", file_sha256(pdf))
@@ -119,12 +124,40 @@ def stage_phone_move_pdfs():
     raise RuntimeError("MediaStore did not index the Phone Move fixtures: " + rows)
 
 
+def move_metadata_matches(labels, expected):
+    # Require one exact name/date/size combination per row. A date on a
+    # different PDF, an old preview or a duplicated row must not pass.
+    for name, details in expected.items():
+        rows = [row for row in labels if row.startswith(name + " ") or row == name]
+        if rows != [f"{name} {details}"]:
+            return False
+    return bool(expected)
+
+
+def verify_move_folder(expected):
+    search("movetarget")
+    tap(wait_node("000MoveTarget", prefix=True))
+    tap(wait_node("Clear search"))
+    wait_node(f"{len(expected)} PDFs")
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        labels = current_labels()
+        if move_metadata_matches(labels, expected):
+            return
+        time.sleep(.5)
+    raise RuntimeError(f"Moved PDF metadata mismatch: expected {expected}, saw {labels}")
+
+
 def verify_phone_move(cases):
     """Exercise the installed app's own picker and deletion, never shell mv."""
+    expected_rows = {}
+    device_zone = datetime.strptime(adb("shell", "date", "+%z"), "%z").tzinfo
+
     def move_to_target(names):
         tap(wait_node("Internal storage"))
         tap(wait_node("000MoveTarget"))
         wait_node("No subfolders here.")
+        started = int(adb("shell", "date", "+%s"))
         tap(wait_node("Move here"))
         for name in names:
             source, target, expected = cases[name]
@@ -137,6 +170,12 @@ def verify_phone_move(cases):
                 raise RuntimeError(f"Phone Move did not relocate {name}: {current_labels()}")
             require(adb("shell", "sha256sum", target).split()[0] == expected,
                     f"Phone Move changed the bytes of {name}")
+            size, modified = map(int, adb("shell", f"stat -c '%s %Y' {target}").split())
+            require(size > 0 and started <= modified <= int(adb("shell", "date", "+%s")),
+                    f"Missing size or wrong move time for {name}: {size} {modified}")
+            stamp = datetime.fromtimestamp(modified, device_zone).strftime("%d-%b-%Y %H:%M")
+            display = f"{size} B" if size < 1024 else f"{size / 1024:.1f} KB"
+            expected_rows[name] = f"{stamp} · {display}"
 
     search("dgmoveme")
     wait_count(1)
@@ -155,6 +194,8 @@ def verify_phone_move(cases):
     wait_node("2 selected")
     tap(wait_node("Move selected PDFs"))
     move_to_target(["dgbatch1.pdf", "dgbatch2.pdf"])
+    verify_move_folder(expected_rows)
+    return expected_rows
 
 
 def verify_resources(active, idle):
@@ -363,7 +404,14 @@ def main():
         profile.end()
         require(adb("shell", "sha256sum", source).split()[0] == checks["fixture_pdf_sha256"], "Original PDF modified")
         checks["original_pdf_preserved"] = True
-        verify_phone_move(move_cases)
+        expected_rows = verify_phone_move(move_cases)
+        checks["phone_move_visible_metadata"] = expected_rows
+        adb("shell", "am", "force-stop", PACKAGE)
+        adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+        home_ready(no_recovery_prompt=True)
+        select("Phone", 1)
+        verify_move_folder(expected_rows)
+        checks["phone_move_metadata_after_restart"] = True
         checks["mediastore_single_and_bulk_phone_move"] = True
         report["status"] = "passed"
     except Exception as exc:

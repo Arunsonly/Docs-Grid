@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:path/path.dart' as p;
 
 import '../../../core/storage/storage_location_service.dart';
+import 'phone_whatsapp_pdf_discovery.dart';
 
 /// Moves one Phone-owned PDF to an already-granted Phone directory.
 ///
@@ -82,6 +85,15 @@ class PhonePdfMoveService {
         'The destination PDF was verified and kept, but Android could not '
         'confirm removal of the Phone original: $error',
       );
+    }
+    // The next Phone scan may precede MediaStore registration, especially
+    // for a new, unwatched folder. Give direct discovery the actual final
+    // file (including any collision suffix), never an inferred filename.
+    if (Platform.isAndroid && destinationUri.startsWith('file:')) {
+      final path = _localPath(destinationUri);
+      if (path != null) {
+        PhoneWhatsAppPdfDiscovery.noteDiscoveryHints(pdfPaths: [path]);
+      }
     }
     return destinationUri;
   }

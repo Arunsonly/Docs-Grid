@@ -1053,6 +1053,22 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // A newly published PDF can already have a MediaStore ID while its
+    // size/date columns are still empty. Stat this exact item (not its name)
+    // on the storage worker, without reading PDF bytes or walking directories.
+    private fun phonePdfFileStat(uri: Uri): android.system.StructStat? {
+        return try {
+            contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+                Os.fstat(descriptor.fileDescriptor).takeIf {
+                    android.system.OsConstants.S_ISREG(it.st_mode) && it.st_size >= 0L
+                }
+            }
+        } catch (_: Exception) {
+            // A revoked or concurrently removed item must not fail the volume.
+            null
+        }
+    }
+
     private fun queryPhonePdfIndex(
         scopedSelections: Map<String, Pair<String, List<String>>>? = null
     ): Map<String, Any> {
@@ -1220,13 +1236,24 @@ class MainActivity : FlutterActivity() {
                             normalized == "android/media/docsgrid") {
                             continue
                         }
-                        val sizeKnown = sizeIndex >= 0 && !cursor.isNull(sizeIndex) &&
+                        val itemUri = ContentUris.withAppendedId(collection, cursor.getLong(idIndex))
+                        var sizeKnown = sizeIndex >= 0 && !cursor.isNull(sizeIndex) &&
                             cursor.getLong(sizeIndex) >= 0L
-                        val size = if (sizeKnown) cursor.getLong(sizeIndex) else 0L
-                        val modifiedMillis = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) {
+                        var size = if (sizeKnown) cursor.getLong(sizeIndex) else 0L
+                        var modifiedMillis = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) {
                             cursor.getLong(modifiedIndex).coerceAtLeast(0L) * 1000L
                         } else {
                             0L
+                        }
+                        if (!sizeKnown || size == 0L || modifiedMillis == 0L) {
+                            val stat = phonePdfFileStat(itemUri)
+                            if (stat != null) {
+                                size = stat.st_size
+                                sizeKnown = true
+                                if (stat.st_mtime > 0L) modifiedMillis = stat.st_mtime * 1000L
+                            } else if (size == 0L) {
+                                sizeKnown = false
+                            }
                         }
                         val label = if (volumeName == MediaStore.VOLUME_EXTERNAL_PRIMARY) {
                             "Internal"
@@ -1240,7 +1267,7 @@ class MainActivity : FlutterActivity() {
                         }
                         val item = mutableMapOf<String, Any>(
                             "name" to name,
-                            "uri" to ContentUris.withAppendedId(collection, cursor.getLong(idIndex)).toString(),
+                            "uri" to itemUri.toString(),
                             "isDirectory" to false,
                             "sizeBytes" to size,
                             "sizeKnown" to sizeKnown,

@@ -6,6 +6,21 @@ from quality_release_evidence import MAX_PSS_KIB, MAX_PSS_DELTA_KIB
 
 
 class VirtualGateTests(unittest.TestCase):
+    def test_phone_move_requires_size_and_date_on_the_correct_row(self):
+        from virtual_android_discovery import move_metadata_matches
+        expected = {"first.pdf": "14-Dec-2026 12:24 · 1.5 KB",
+                    "other.pdf": "14-Dec-2026 12:25 · 659 B"}
+        rows = ["first.pdf " + expected["first.pdf"], "other.pdf " + expected["other.pdf"]]
+        self.assertTrue(move_metadata_matches(rows, expected))
+        for bad in ["first.pdf Date unavailable · 0 B",
+                    "first.pdf 14-Dec-2026 12:24 · 0 B",
+                    "first.pdf 14-Dec-2026 12:23 · 1.5 KB",
+                    "first.pdf 14-Dec-2026 12:24 · 1.5 KB0",
+                    "first.pdf " + expected["other.pdf"]]:
+            self.assertFalse(move_metadata_matches([bad, rows[1]], expected))
+        self.assertFalse(move_metadata_matches(rows + rows[:1], expected))
+        self.assertFalse(move_metadata_matches(rows[1:], expected))
+
     def test_count_must_be_unambiguous(self):
         self.assertEqual(count_from_labels(["100 folders · 10000 PDFs"]), 10000)
         self.assertIsNone(count_from_labels(["10000 PDFs"]))

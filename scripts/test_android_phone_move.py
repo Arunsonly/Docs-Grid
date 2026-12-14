@@ -17,6 +17,15 @@ class PhoneMoveTest(unittest.TestCase):
                         copy.index("temporary.renameTo(destination)"))
         self.assertIn("temporary.delete()", copy)
 
+    def test_incomplete_media_rows_are_checked_before_publication(self):
+        android = (ROOT / "platform/android/MainActivity.kt").read_text()
+        query = android.split("private fun queryPhonePdfIndex(", 1)[1].split("private fun ", 1)[0]
+        self.assertLess(query.index("if (!sizeKnown || size == 0L || modifiedMillis == 0L)"),
+                        query.index("entries.add(item)"))
+        self.assertIn("phonePdfFileStat(itemUri)", query)
+        self.assertIn("size = stat.st_size", query)
+        self.assertIn("modifiedMillis = stat.st_mtime * 1000L", query)
+
     def test_verified_delete_stays_in_move_service(self):
         service = (ROOT / "lib/features/documents/data/phone_pdf_move_service.dart").read_text()
         copy = service.index("await storage.copyPdf(")

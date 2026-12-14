@@ -180,6 +180,33 @@ void main() {
     expect(openedUri, 'content://root');
   });
 
+  testWidgets('Phone distinguishes unknown size from a verified empty file',
+      (tester) async {
+    setTestViewport(tester);
+    await tester.pumpWidget(MaterialApp(
+      home: PhoneStorageBrowserScreen(
+        rootName: 'Internal Storage',
+        entries: [
+          for (final known in [true, false])
+            {
+              'name': 'Document-$known.pdf',
+              'uri': 'content://media/external_primary/file/${known ? 1 : 2}',
+              'folderPath': 'Internal/ad',
+              'isDirectory': false,
+              'sizeBytes': 0,
+              'sizeKnown': known,
+              'lastModified': DateTime(2026, 12, 14, 12, 24).millisecondsSinceEpoch,
+            },
+        ],
+        onOpenPdf: (_, _) async {},
+      ),
+    ));
+    await tester.tap(find.text('ad'));
+    await tester.pumpAndSettle();
+    expect(find.text('14-Dec-2026 12:24 · Size unavailable'), findsOneWidget);
+    expect(find.text('14-Dec-2026 12:24 · 0 B'), findsOneWidget);
+  });
+
   testWidgets('opened folder shows its own PDF count, modified date and size', (tester) async {
     setTestViewport(tester);
     final modifiedAt = DateTime(2026, 11, 11, 19, 26).millisecondsSinceEpoch;

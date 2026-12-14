@@ -1016,11 +1016,14 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     String? locationLabel,
   }) {
     final uri = entry['uri'] as String;
-    final sizeBytes = (entry['sizeBytes'] as num?)?.toInt() ??
-        (entry['size'] as num?)?.toInt() ?? 0;
+    final size = (entry['sizeBytes'] ?? entry['size']) as num?;
+    final sizeBytes = size?.toInt() ?? 0;
     final details = <String>[
       _formatModifiedAt(entry['lastModified']),
-      _formatSize(sizeBytes),
+      if (entry['sizeKnown'] == false || size == null || sizeBytes < 0)
+        'Size unavailable'
+      else
+        _formatSize(sizeBytes),
       if (locationLabel != null && locationLabel.isNotEmpty) locationLabel,
     ].join(' · ');
     return ListTile(
