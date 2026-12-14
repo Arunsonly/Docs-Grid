@@ -2302,25 +2302,28 @@ class MainActivity : FlutterActivity() {
 
     private fun copyFilePdf(source: Uri, parent: Uri, requestedName: String): Uri {
         validateLeafName(requestedName)
-        // The picker may stage the source under this app's private cache.
-        // Permit that path for reading only; the destination remains restricted
-        // to an approved shared-storage volume.
-        val sourceFile = fileForUri(source, allowAppPrivate = true)
+        // The destination determines how we publish, not how we read the PDF.
+        // Phone rows may be MediaStore content URIs or local files. Staged
+        // app-private files are allowed only as inputs, never as destinations.
+        require(source.scheme == "file" || source.scheme == "content") { "Unsupported PDF source URI." }
         val destinationFolder = fileForUri(parent)
-        val base = requestedName.removeSuffix(".pdf")
-        var candidate = "$base.pdf"
+        val extension = if (requestedName.endsWith(".pdf", ignoreCase = true)) requestedName.takeLast(4) else ".pdf"
+        val base = requestedName.removeSuffix(extension)
+        var candidate = "$base$extension"
         var suffix = 1
         while (java.io.File(destinationFolder, candidate).exists()) {
-            candidate = "$base ($suffix).pdf"
+            candidate = "$base ($suffix)$extension"
             suffix++
         }
         val destination = java.io.File(destinationFolder, candidate)
         val temporary = java.io.File(destinationFolder, ".docsgrid-${java.util.UUID.randomUUID()}.tmp")
         try {
-            sourceFile.inputStream().buffered().use { input ->
+            val stream = openPdfSource(source, allowAppPrivateFile = true)
+                ?: throw IllegalStateException("Could not read the source PDF.")
+            stream.buffered().use { input ->
                 temporary.outputStream().buffered().use { output -> input.copyTo(output, 64 * 1024); output.flush() }
             }
-            if (!digest(Uri.fromFile(sourceFile), allowAppPrivateFile = true)
+            if (!digest(source, allowAppPrivateFile = true)
                     .contentEquals(digest(Uri.fromFile(temporary))) ||
                 !temporary.renameTo(destination)) {
                 throw IllegalStateException("PDF copy verification or publish failed.")

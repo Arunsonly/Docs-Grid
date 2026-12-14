@@ -91,6 +91,72 @@ def search(text):
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
 
 
+def stage_phone_move_pdfs():
+    """Index real PDFs while the app is stopped, outside the .nomedia fixture."""
+    folder = "/storage/emulated/0/Download/QuickShareMoveTest"
+    target = "/storage/emulated/0/000MoveTarget"
+    require(adb("shell", f"test ! -e {folder} && test ! -e {target} && echo clean") == "clean",
+            "Move fixture already exists")
+    adb("shell", "mkdir", "-p", folder, target)
+    cases = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ("dgmoveme.PDF", "dgbatch1.pdf", "dgbatch2.pdf"):
+            pdf = Path(tmp) / name
+            pdf.write_bytes(fixture_pdf() + b"% " + name.encode() + b"\n")
+            source = f"{folder}/{name}"
+            adb("push", str(pdf), source)
+            adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                "-d", "file://" + source)
+            cases[name] = (source, f"{target}/{name}", file_sha256(pdf))
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        rows = adb("shell", "content query --uri content://media/external_primary/file "
+                   "--projection _id:_data:_size --where \"relative_path='Download/QuickShareMoveTest/'\"")
+        if all(any(source in row and re.search(r"_size=[1-9]\d*", row)
+                   for row in rows.splitlines()) for source, _, _ in cases.values()):
+            return cases
+        time.sleep(.5)
+    raise RuntimeError("MediaStore did not index the Phone Move fixtures: " + rows)
+
+
+def verify_phone_move(cases):
+    """Exercise the installed app's own picker and deletion, never shell mv."""
+    def move_to_target(names):
+        tap(wait_node("Internal storage"))
+        tap(wait_node("000MoveTarget"))
+        wait_node("No subfolders here.")
+        tap(wait_node("Move here"))
+        for name in names:
+            source, target, expected = cases[name]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if adb("shell", f"test ! -e {source} && test -f {target} && echo moved || echo pending") == "moved":
+                    break
+                time.sleep(.5)
+            else:
+                raise RuntimeError(f"Phone Move did not relocate {name}: {current_labels()}")
+            require(adb("shell", "sha256sum", target).split()[0] == expected,
+                    f"Phone Move changed the bytes of {name}")
+
+    search("dgmoveme")
+    wait_count(1)
+    wait_node("dgmoveme.PDF", prefix=True)
+    tap(wait_node("Show menu"))
+    tap(wait_node("Move"))
+    move_to_target(["dgmoveme.PDF"])
+
+    search("dgbatch")
+    wait_count(2)
+    first = wait_node("dgbatch1.pdf", prefix=True)
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", first.get("bounds", "")))
+    x, y = str((x1 + x2) // 2), str((y1 + y2) // 2)
+    adb("shell", "input", "swipe", x, y, x, y, "850")
+    tap(wait_node("Select all PDFs"))
+    wait_node("2 selected")
+    tap(wait_node("Move selected PDFs"))
+    move_to_target(["dgbatch1.pdf", "dgbatch2.pdf"])
+
+
 def verify_resources(active, idle):
     require(len(active) >= 3 and len(idle) >= 3, "Missing resource samples")
     for seq in (active, idle):
@@ -286,6 +352,7 @@ def main():
                 "Missing emulator diagnostics")
         profile.begin("process_restart_and_inventory_recovery", process_epoch=1)
         adb("shell", "am", "force-stop", PACKAGE)
+        move_cases = stage_phone_move_pdfs()
         adb("shell", "am", "start", "-W", "-n", ACTIVITY)
         home_ready(no_recovery_prompt=True)
         select("Phone", 1)
@@ -296,6 +363,8 @@ def main():
         profile.end()
         require(adb("shell", "sha256sum", source).split()[0] == checks["fixture_pdf_sha256"], "Original PDF modified")
         checks["original_pdf_preserved"] = True
+        verify_phone_move(move_cases)
+        checks["mediastore_single_and_bulk_phone_move"] = True
         report["status"] = "passed"
     except Exception as exc:
         report["error"] = str(exc)
