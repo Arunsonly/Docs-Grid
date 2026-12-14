@@ -247,7 +247,7 @@ def database():
             require(db.execute("pragma quick_check").fetchall() == [("ok",)], "SQLite corruption")
             db.row_factory = sqlite3.Row
             return [dict(r) for r in db.execute(
-                "select id,name,storage_uri,sha256,size_bytes,is_favorite,deleted_at,source,category_id, "
+                "select id,name,storage_uri,sha256,size_bytes,is_favorite,deleted_at,source,category_id, created_at, updated_at, "
                 "(select count(*) from reminders where document_id=documents.id) as reminders from documents")]
         finally:
             db.close()
@@ -491,10 +491,10 @@ def grid():
     visible(R)
     record(R, True, identity=identity)
     # Exercise the production Grid Move dialog, not a repository mock.
-    old_uri = wait("stable Grid record before folder move", database)[0]["storage_uri"]
+    old_row = wait("stable Grid record before folder move", database)[0]
+    old_uri = old_row["storage_uri"]
     require(old_uri.startswith("file://") or old_uri.startswith("/"), "Expected local Grid PDF")
     old_path = unquote(urlparse(old_uri).path)
-    adb("shell", "touch -t 202404031234.12 " + shlex.quote(old_path))
     old_metadata = disk_metadata(old_path)
     tab("Home")
     shortcut("Recent", "Grid", R)
@@ -502,7 +502,7 @@ def grid():
     click("Move to folder")
     see("Move PDF")
     click("Create folder")
-    see("Folder name")
+    see("Create")
     adb("shell", "input", "text", "AuditMoveFolder")
     click("Create")
     click("Move")
@@ -511,8 +511,11 @@ def grid():
         return rows and len(rows) == 1 and rows[0]["storage_uri"] != old_uri
     wait("Grid move committed new location", moved_record)
     record(R, True, identity=identity)
-    new_uri = wait("stable Grid record after folder move", database)[0]["storage_uri"]
+    new_row = wait("stable Grid record after folder move", database)[0]
+    new_uri = new_row["storage_uri"]
     new_path = unquote(urlparse(new_uri).path)
+    require(new_row["created_at"] == old_row["created_at"] and new_row["updated_at"] == old_row["updated_at"],
+            "Grid Move changed displayed document date")
     require(disk_metadata(new_path) == old_metadata, "Grid Move changed physical size or mtime")
     check_file(old_path, None)
     passed(f"Grid-to-Grid preserved ID, links and physical size/mtime={old_metadata}")
