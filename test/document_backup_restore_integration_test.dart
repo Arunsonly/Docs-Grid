@@ -282,6 +282,8 @@ void main() {
       await repo.moveToFolder(before, 'target');
       final after = (await repo.list()).single;
       expect(after.id, before.id);
+      expect(after.createdAt, before.createdAt);
+      expect(after.updatedAt, before.updatedAt, reason: 'Grid display date is unchanged');
       expect(after.folderId, 'target');
       expect(await source.exists(), isFalse);
       final destination = File(after.storagePath);
