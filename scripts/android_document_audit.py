@@ -65,7 +65,7 @@ def wait(description, probe, seconds=35):
         if result is not None and result is not False:
             return result
         if time.monotonic() >= end:
-            raise AssertionError("Timed out: " + description)
+            raise AssertionError("Timed out: " + description + " UI=" + str([norm(n) for n in last if norm(n)]))
         time.sleep(.4)
 
 
@@ -116,13 +116,19 @@ def click(name):
     tap(see(name))
 
 
+def phone_ready(current):
+    labels = [norm(n) for n in current]
+    return ("Sort by Name or Date" in labels and
+            ("Back to folders" in labels or
+             ("FOLDERS" in labels and "Folder details and actions" in labels)))
+
+
 def tab(name):
     click(f"{name} Tab {['Phone', 'Home', 'Grid'].index(name)+1} of 3")
     if name == "Home":
         see("Your library")
     elif name == "Phone":
-        wait("Phone browser", lambda: any("Search phone folders or PDF names" in norm(n)
-                                           for n in capture()))
+        wait("Phone browser", lambda: phone_ready(capture()))
     else:
         wait("Grid screen", lambda: grid_screen_visible(capture()))
 
@@ -244,6 +250,14 @@ def record(name=None, star=False, deleted=False, identity=None):
     return r["id"]
 
 
+def empty_panel(current, section, source):
+    empty = f"No {section.lower()} {source} PDFs"
+    labels = [norm(n) for n in current]
+    return (section + " options" in labels and
+            (empty in labels or section + " " + empty in labels) and
+            not any(item.startswith("Actions for ") for item in labels))
+
+
 def shortcut(section, source, name=None):
     current = "Recent" if match(capture(), "Recent options") is not None else "Starred"
     if current != section:
@@ -257,7 +271,7 @@ def shortcut(section, source, name=None):
             require(row(capture(), A) is None, "Stale shortcut after rename")
         see("Actions for " + (name if source == "Phone" else name[:-4]))
     else:
-        see(f"No {section.lower()} {source} PDFs")
+        wait(f"empty {section} {source}", lambda: empty_panel(capture(), section, source))
     passed(f"{section} {source}: {name or 'empty'}")
 
 
@@ -542,6 +556,8 @@ if __name__ == "__main__":
     except Exception:
         report["error"] = traceback.format_exc()
         report["last_ui"] = [(label(n), n.get("bounds")) for n in last]
+        if last:
+            (OUT / "nodes.json").write_text(json.dumps([dict(n.attrib) for n in last], indent=2))
         if checks:
             for name, command in [("failure.png", ["exec-out", "screencap", "-p"]),
                                   ("logcat.txt", ["logcat", "-d", "-t", "500"])]:

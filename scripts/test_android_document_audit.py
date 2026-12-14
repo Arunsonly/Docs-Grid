@@ -20,6 +20,23 @@ class ScreenTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 audit.wait("absent", lambda: missing, 0)
 
+    def test_phone_browser_without_android_hint(self):
+        root = [node(""), node("Sort by Name or Date"), node("FOLDERS"),
+                node("Download\n2 PDFs · 1.1 KB"), node("Folder details and actions")]
+        self.assertTrue(audit.phone_ready(root))
+        self.assertFalse(audit.phone_ready(root[:-1]))
+        self.assertTrue(audit.phone_ready([root[1], node("Back to folders")]))
+
+    def test_empty_panel_with_merged_heading_rejects_stale_actions(self):
+        panel = [node("Starred options"), node("Starred\nNo starred Phone PDFs")]
+        self.assertTrue(audit.empty_panel(panel, "Starred", "Phone"))
+        self.assertFalse(audit.empty_panel(panel, "Recent", "Phone"))
+        self.assertFalse(audit.empty_panel(panel, "Starred", "Grid"))
+        self.assertFalse(audit.empty_panel(panel + [node("Actions for auditA.pdf")],
+                                           "Starred", "Phone"))
+        self.assertTrue(audit.empty_panel([node("Recent options"), node("No recent Grid PDFs")],
+                                          "Recent", "Grid"))
+
     def test_navigation_not_filter(self):
         nav = node("Grid\nTab 3 of 3")
         self.assertIs(audit.match([node("Grid"), nav], "Grid Tab 3 of 3"), nav)
