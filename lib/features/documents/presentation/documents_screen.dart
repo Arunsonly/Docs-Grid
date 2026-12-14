@@ -2839,6 +2839,48 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     );
   }
 
+  Future<Map<String, Object?>> _transferPhonePdf(
+      String uri, String name, PhoneFolderDestination destination) async {
+    final row = await const PhonePdfMoveService().moveEntry(
+      sourceUri: uri, displayName: name, destinationFolderUri: destination.uri,
+    );
+    final newUri = row['uri'] as String;
+    final newName = row['name'] as String;
+    final path = destination.path.replaceFirst(
+        RegExp(r'^Internal storage(?=/|$)', caseSensitive: false), 'Internal');
+    final size = row['sizeBytes'] as int?;
+    final modified = row['lastModified'] as int?;
+    // Keep the original Star and Recent activity times, even when Android
+    // keeps the same MediaStore URI or chooses a suffixed filename.
+    try {
+      await PhoneStarRepository.updateRenamedReference(uri, newUri, newName,
+          folderPath: path, sizeBytes: size, lastModified: modified);
+    } catch (error) {
+      _message('Moved PDF. Star update failed: $error');
+    }
+    try {
+      await PhoneRecentHistory.updateRenamedReference(uri, newUri, newName,
+          folderPath: path, sizeBytes: size, lastModified: modified);
+    } catch (error) {
+      _message('Moved PDF. Recent update failed: $error');
+    }
+    return {...row, 'folderPath': path};
+  }
+
+  void _publishPhoneMoves(Map<String, Map<String, Object?>> moves) {
+    final replaced = {...moves.keys, for (final row in moves.values) row['uri']};
+    _phoneRecent = [
+      for (final row in _phoneRecent) {...row, ...?moves[row['uri']]},
+    ];
+    _phoneEntries = [
+      for (final row in _phoneEntries)
+        if (!replaced.contains(row['uri'])) row,
+      for (final row in moves.values)
+        if (row['sizeBytes'] != null && row['lastModified'] != null) row,
+    ];
+    if (_phonePdfStorage != null) _publishPhonePdfStorage();
+  }
+
   /// Select one destination for the entire Phone selection. Grid is routed
   /// through the managed import service; physical Phone moves remain separate.
   Future<bool> _movePhoneSelectedWithinPhone(
@@ -2874,35 +2916,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     );
     if (destination == null || !mounted) return false;
     if (destination.isGrid) return _movePhonePdfsToGrid(selected);
-    final movedSources = <String>{};
+    final movedSources = <String, Map<String, Object?>>{};
     Object? firstFailure;
     var failed = 0;
     for (final entry in selected) {
       final uri = entry['uri'] as String;
       final name = entry['name'] as String;
       try {
-        // Source is removed only by PhonePdfMoveService after verified copy.
-        final newUri = await const PhonePdfMoveService().move(
-          sourceUri: uri,
-          displayName: name,
-          destinationFolderUri: destination.uri,
-        );
-        movedSources.add(uri);
-        try {
-          final wasStarred = _phoneStarredUris.contains(uri);
-          await PhoneStarRepository.remove(uri);
-          if (wasStarred) {
-            await PhoneStarRepository.toggle(
-              uri: newUri,
-              name: name,
-              folderPath: destination.path,
-              sizeBytes: (entry['sizeBytes'] as num?)?.toInt() ?? 0,
-            );
-          }
-        } catch (_) {
-          // Optional Star metadata never rolls back verified file moves.
-        }
-        try { await PhoneRecentHistory.removeMovedSource(uri); } catch (_) {}
+        movedSources[uri] = await _transferPhonePdf(uri, name, destination);
       } catch (error) {
         firstFailure ??= error;
         failed++;
@@ -2910,15 +2931,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
     if (movedSources.isNotEmpty) {
       if (mounted) {
-        setState(() {
-          _phoneRecent = _phoneRecent.where(
-              (row) => !movedSources.contains(row['uri']))
-              .toList(growable: false);
-          _phoneEntries = _phoneEntries.where(
-              (row) => !movedSources.contains(row['uri']))
-              .toList(growable: false);
-          if (_phonePdfStorage != null) _publishPhonePdfStorage();
-        });
+        setState(() => _publishPhoneMoves(movedSources));
       }
       try { await _loadPhoneStarred(); } catch (_) {}
       try {
@@ -3131,9 +3144,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     ];
     final sourceFolderPath = matches.isEmpty ? ''
         : (matches.first['folderPath'] ?? matches.first['path'] ?? '').toString();
-    final sourceSize = matches.isEmpty ? 0
-        : (matches.first['sizeBytes'] as num?)?.toInt() ?? 0;
-
     final destination = await showModalBottomSheet<PhoneFolderDestination>(
       context: context,
       isScrollControlled: true,
@@ -3152,42 +3162,22 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     );
     if (destination == null || !mounted) return false;
 
-    String movedUri;
+    final Map<String, Object?> moved;
     try {
-      movedUri = await const PhonePdfMoveService().move(
-        sourceUri: uri,
-        displayName: name,
-        destinationFolderUri: destination.uri,
-      );
+      moved = await _transferPhonePdf(uri, name, destination);
     } catch (error) {
-      if (mounted) _message('Phone PDF was not moved: $error');
+      if (mounted) {
+        if (error is StateError && !error.message.contains('Check both folders')) {
+          _message('Phone PDF was not moved: $error');
+        } else {
+          _message('Move not confirmed. Check both folders before retrying. $error');
+          await _scanPhoneStorage(openBrowser: false);
+        }
+      }
       return false;
     }
-
-    // Preserve optional Phone Star across the URI change. This metadata
-    // cleanup must never undo a successful, checksum-verified file move.
-    try {
-      final wasStarred = _phoneStarredUris.contains(uri);
-      await PhoneStarRepository.remove(uri);
-      if (wasStarred) {
-        await PhoneStarRepository.toggle(
-          uri: movedUri, name: name,
-          folderPath: destination.path, sizeBytes: sourceSize,
-        );
-      }
-      await _loadPhoneStarred();
-    } catch (_) {}
-    try { await PhoneRecentHistory.removeMovedSource(uri); } catch (_) {}
-    if (mounted) {
-      setState(() {
-        _phoneRecent = _phoneRecent.where((row) => row['uri'] != uri)
-            .toList(growable: false);
-        _phoneEntries = _phoneEntries.where((row) => row['uri'] != uri)
-            .toList(growable: false);
-        if (_phonePdfStorage != null) _publishPhonePdfStorage();
-      });
-      // Success is visible immediately in the refreshed Phone list.
-    }
+    if (mounted) setState(() => _publishPhoneMoves({uri: moved}));
+    try { await _loadPhoneStarred(); } catch (_) {}
     try {
       if (mounted) {
         await _scanPhoneStorage(openBrowser: false);

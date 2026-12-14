@@ -18,6 +18,30 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
   }
 
+  testWidgets('Phone distinguishes unknown metadata from a real empty file and refreshes the same URI',
+      (tester) async {
+    setTestViewport(tester);
+    Widget browser(bool repaired) => MaterialApp(home: Scaffold(body: PhoneStorageBrowserScreen(
+      embedded: true, rootName: 'Internal Storage', onOpenPdf: (_, _) async {},
+      entries: [
+        {'name': 'Policy.pdf', 'uri': 'content://media/55', 'folderPath': 'Internal/ad',
+         'sizeKnown': repaired, 'sizeBytes': repaired ? 168626 : 0,
+         'lastModified': repaired ? DateTime(2024, 4, 3, 12, 34).millisecondsSinceEpoch : 0},
+        {'name': 'Empty.pdf', 'uri': 'content://media/56', 'folderPath': 'Internal/ad',
+         'sizeKnown': true, 'sizeBytes': 0},
+      ],
+    )));
+    await tester.pumpWidget(browser(false));
+    await tester.tap(find.byKey(const ValueKey('phone-folder-ad')));
+    await tester.pumpAndSettle();
+    expect(find.text('Date unavailable · Size unavailable'), findsOneWidget);
+    expect(find.text('Date unavailable · 0 B'), findsOneWidget);
+    await tester.pumpWidget(browser(true));
+    await tester.pumpAndSettle();
+    expect(find.text('03-Apr-2024 12:34 · 164.7 KB'), findsOneWidget);
+    expect(find.textContaining('Size unavailable'), findsNothing);
+  });
+
   testWidgets('Phone search right-side sorting keeps search and orders PDFs by Name/Date',
       (tester) async {
     setTestViewport(tester);

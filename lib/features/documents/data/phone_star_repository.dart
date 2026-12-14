@@ -88,7 +88,9 @@ class PhoneStarRepository {
 
   /// Keep a starred PDF pointing to its provider's authoritative new URI.
   static Future<void> updateRenamedReference(
-      String previousUri, String updatedUri, String updatedName) =>
+      String previousUri, String updatedUri, String updatedName, {
+        String? folderPath, int? sizeBytes, int? lastModified,
+      }) =>
       _exclusive(() async {
         final prefs = await SharedPreferences.getInstance();
         final old = prefs.getStringList(storageKey) ?? const <String>[];
@@ -101,6 +103,9 @@ class PhoneStarRepository {
               next.add(jsonEncode({
                 ...Map<String, Object?>.from(record),
                 'uri': updatedUri, 'name': updatedName,
+                'folderPath': ?folderPath,
+                'sizeBytes': ?sizeBytes,
+                'lastModified': ?lastModified,
               }));
               changed = true;
               continue;

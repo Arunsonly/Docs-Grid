@@ -677,7 +677,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [phone, batch, grid, duplicates, trash, external]
+        scenario: [phone, batch, rootmove, grid, duplicates, trash, external]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
