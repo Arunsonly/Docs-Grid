@@ -62,7 +62,7 @@ void main() {
   testWidgets('Located Phone PDF is highlighted before first-page limit', (tester) async {
     final entries = <Map<String, Object?>>[
       for (var i = 0; i < 90; i++)
-        {'name': 'A${i.toString().padLeft(3, '0')}.pdf', 'uri': 'content://${i}', 'folderPath': 'Internal/Policies'},
+        {'name': 'A${i.toString().padLeft(3, '0')}.pdf', 'uri': 'content://$i', 'folderPath': 'Internal/Policies'},
       {'name': 'Zulu.pdf', 'uri': 'content://target', 'folderPath': 'Internal/Policies'},
       {'name': 'Zulu.pdf', 'uri': 'content://other', 'folderPath': 'Internal/Other'},
     ];
