@@ -263,7 +263,18 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
 
-  void _homeSectionsChanged() { if (mounted) setState(() {}); }
+  void _homeSectionsChanged() {
+    if (!mounted) return;
+    final visible = HomeSections.enabled.value;
+    final switchToStarred = !visible.contains('recent') && visible.contains('starred');
+    final switchToRecent = visible.contains('recent') && !visible.contains('starred');
+    final loadStarred = switchToStarred && !_showStarredRecent;
+    setState(() {
+      if (switchToStarred) _showStarredRecent = true;
+      if (switchToRecent) _showStarredRecent = false;
+    });
+    if (loadStarred) unawaited(_loadAllStarred());
+  }
 
   Future<void> _restoreCachedHomeSnapshot() async {
     if (_isStartupHome) StartupTimeline.mark('home_cache_read_start');
@@ -1598,6 +1609,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }).toList(growable: false)),
         onDetails: (item) => _handlePhoneRecentAction(item, 'details'),
         onLocation: (item) => _handlePhoneRecentAction(item, 'location'),
+        onRename: (item) => _renamePhonePdf(item['uri'] as String, item['name'] as String? ?? 'PDF'),
         onDelete: _movePhoneRecentSelectionToTrash,
       ),
     ));
@@ -1751,7 +1763,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         loadItems: _showStarredRecent ? _repository.listAllStarred : _loadAllRecentGrid,
         onOpen: _open,
         onMove: _bulkMoveDocuments,
-        onCopy: _bulkCopyDocuments,
         starred: _showStarredRecent,
         onDetails: (item) => PdfDetailsDialog.showGrid(context, item),
         onLocation: _showGridFileLocation,
@@ -3548,7 +3559,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             HomeSections.enabled.value.contains('quick_access'))
           QuickAccessCard(key: const ValueKey('tour-quick-access'), onOpen: _openQuickPin, active: widget.active),
         if (!widget.favoritesOnly && !widget.recentOnly &&
-            _search.text.trim().isEmpty)
+            _search.text.trim().isEmpty &&
+            (HomeSections.enabled.value.contains('recent') || HomeSections.enabled.value.contains('starred')))
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Card(
@@ -3593,14 +3605,16 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                           }
                         },
                         itemBuilder: (_) => _showStarredRecent
-                            ? const [
-                                PopupMenuItem(value: 'recent', child: Text('Recent')),
-                                PopupMenuItem(value: 'refresh', child: Text('Refresh Starred')),
+                            ? [
+                                if (HomeSections.enabled.value.contains('recent'))
+                                  const PopupMenuItem(value: 'recent', child: Text('Recent')),
+                                const PopupMenuItem(value: 'refresh', child: Text('Refresh Starred')),
                               ]
-                            : const [
-                                PopupMenuItem(value: 'clear', child: Text('Clear Recent')),
-                                PopupMenuItem(value: 'starred', child: Text('Starred')),
-                                PopupMenuItem(value: 'refresh', child: Text('Refresh Recent')),
+                            : [
+                                const PopupMenuItem(value: 'clear', child: Text('Clear Recent')),
+                                if (HomeSections.enabled.value.contains('starred'))
+                                  const PopupMenuItem(value: 'starred', child: Text('Starred')),
+                                const PopupMenuItem(value: 'refresh', child: Text('Refresh Recent')),
                               ],
                       ),
                     ]),
@@ -4282,7 +4296,6 @@ class _RecentSelectionScreen extends StatefulWidget {
     required this.loadItems,
     required this.onOpen,
     required this.onMove,
-    required this.onCopy,
     required this.starred,
     required this.onDetails,
     required this.onLocation,
@@ -4295,7 +4308,6 @@ class _RecentSelectionScreen extends StatefulWidget {
   final Future<List<DocumentRecord>> Function() loadItems;
   final Future<void> Function(DocumentRecord) onOpen;
   final Future<bool> Function(List<DocumentRecord>) onMove;
-  final Future<void> Function(List<DocumentRecord>) onCopy;
   final bool starred;
   final Future<void> Function(DocumentRecord) onDetails;
   final Future<void> Function(DocumentRecord) onLocation;
@@ -4396,31 +4408,20 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
   }
 
   Future<void> _more() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('More actions')),
-        ListTile(
-          leading: const Icon(Icons.drive_file_rename_outline),
-          title: const Text('Rename'),
-          onTap: () => Navigator.pop(ctx, 'rename'),
-        ),
-        ListTile(leading: const Icon(Icons.info_outline), title: const Text('Details'), onTap: () => Navigator.pop(ctx, 'details')),
-        ListTile(leading: const Icon(Icons.folder_open), title: const Text('File Location'), onTap: () => Navigator.pop(ctx, 'location')),
-      ])),
-    );
+    final selected = _selectedItems;
+    if (selected.isEmpty) return;
+    final choice = await _selectionMore(context, multiple: selected.length > 1);
     if (!mounted) return;
-    if (choice == 'details' || choice == 'location') {
-      final item = await _pickActionPdf(context, _selectedItems, (item) => item.name);
-      if (item != null && mounted) {
-        await (choice == 'details' ? widget.onDetails(item) : widget.onLocation(item));
+    if (choice == 'details' && selected.length > 1) {
+      await PdfDetailsDialog.showSelection(context, selected.map((item) => item.sizeBytes));
+    } else if (selected.length == 1) {
+      final item = selected.single;
+      if (choice == 'details') await widget.onDetails(item);
+      if (choice == 'location') await widget.onLocation(item);
+      if (choice == 'rename') {
+        final renamed = await widget.onRename(item);
+        if (renamed && mounted) Navigator.of(context).pop('rename');
       }
-      return;
-    }
-    if (choice == 'rename' && _selectedItems.length == 1 && mounted) {
-      final renamed = await widget.onRename(_selectedItems.single);
-      if (renamed && mounted) Navigator.of(context).pop('rename');
     }
   }
 
@@ -4523,7 +4524,6 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
                 ),
                 child: Row(children: [
                   _actionButton(Icons.drive_file_move_outline, 'Move', () => _completeSelected(widget.onMove)),
-                  _actionButton(Icons.copy_outlined, 'Copy', () => _run(widget.onCopy)),
                   _actionButton(Icons.delete_outline, 'Delete', () => _completeSelected(widget.onDelete)),
                   _actionButton(Icons.share_outlined, 'Share', () => _run(widget.onShare)),
                   _actionButton(Icons.more_vert, 'More', _more),
@@ -4545,6 +4545,7 @@ class PhoneRecentSelectionScreen extends StatefulWidget {
     required this.onMove,
     required this.onDetails,
     required this.onLocation,
+    required this.onRename,
     required this.starred,
   });
 
@@ -4556,6 +4557,7 @@ class PhoneRecentSelectionScreen extends StatefulWidget {
   final Future<bool> Function(List<Map<String, Object?>>) onMove;
   final Future<void> Function(Map<String, Object?>) onDetails;
   final Future<void> Function(Map<String, Object?>) onLocation;
+  final Future<bool> Function(Map<String, Object?>) onRename;
   final bool starred;
 
   @override
@@ -4723,29 +4725,36 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
   );
 
   Future<void> _more() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context, showDragHandle: true,
-      builder: (ctx) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(leading: const Icon(Icons.info_outline), title: const Text('Details'), onTap: () => Navigator.pop(ctx, 'details')),
-        ListTile(leading: const Icon(Icons.folder_open), title: const Text('File Location'), onTap: () => Navigator.pop(ctx, 'location')),
-      ])),
-    );
-    if (choice == null || !mounted) return;
-    final item = await _pickActionPdf(context, _chosen, (item) => item['name'] as String? ?? 'PDF');
-    if (item != null && mounted) {
-      await (choice == 'details' ? widget.onDetails(item) : widget.onLocation(item));
+    final selected = _chosen;
+    if (selected.isEmpty) return;
+    final choice = await _selectionMore(context, multiple: selected.length > 1);
+    if (!mounted) return;
+    if (choice == 'details' && selected.length > 1) {
+      await PdfDetailsDialog.showSelection(context, selected.map((item) {
+        final size = item['sizeBytes'] ?? item['size'];
+        return size is num ? size.toInt() : null;
+      }));
+    } else if (selected.length == 1) {
+      final item = selected.single;
+      if (choice == 'details') await widget.onDetails(item);
+      if (choice == 'location') await widget.onLocation(item);
+      if (choice == 'rename') {
+        final renamed = await widget.onRename(item);
+        if (renamed && mounted) Navigator.of(context).pop();
+      }
     }
   }
 }
 
-/// Details and location act on exactly one PDF, never an arbitrary selection.
-Future<T?> _pickActionPdf<T>(BuildContext context, List<T> items, String Function(T) name) async {
-  if (items.isEmpty) return null;
-  if (items.length == 1) return items.single;
-  return showDialog<T>(context: context, builder: (dialog) => SimpleDialog(
-    title: const Text('Choose PDF'),
-    children: [for (final item in items) SimpleDialogOption(
-      onPressed: () => Navigator.pop(dialog, item), child: Text(name(item)),
-    )],
-  ));
-}
+/// Identical selection menu for Phone and Grid, including Starred.
+Future<String?> _selectionMore(BuildContext context, {required bool multiple}) =>
+    showModalBottomSheet<String>(
+      context: context, showDragHandle: true,
+      builder: (ctx) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (!multiple)
+          ListTile(leading: const Icon(Icons.drive_file_rename_outline), title: const Text('Rename'), onTap: () => Navigator.pop(ctx, 'rename')),
+        ListTile(leading: const Icon(Icons.info_outline), title: const Text('Details'), onTap: () => Navigator.pop(ctx, 'details')),
+        if (!multiple)
+          ListTile(leading: const Icon(Icons.folder_open), title: const Text('File Location'), onTap: () => Navigator.pop(ctx, 'location')),
+      ])),
+    );
