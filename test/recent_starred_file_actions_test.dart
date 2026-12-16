@@ -1,3 +1,4 @@
+import 'package:docs_grid/features/documents/presentation/home_customisation_screen.dart';
 import 'package:docs_grid/features/documents/presentation/documents_screen.dart';
 import 'package:docs_grid/features/documents/presentation/phone_storage_browser_screen.dart';
 import 'package:flutter/material.dart';
@@ -74,6 +75,30 @@ void main() {
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
     expect(find.text('2 selected'), findsOneWidget);
+  });
+
+  testWidgets('Home customisation shows and persists separate activity switches', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: HomeCustomisationScreen()));
+    await tester.pumpAndSettle();
+    final recent = find.byKey(const ValueKey('tour-custom-recent'));
+    final starred = find.byKey(const ValueKey('tour-custom-starred'));
+    await tester.ensureVisible(recent);
+    expect(tester.widget<SwitchListTile>(recent).value, isTrue);
+    await tester.tap(recent);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(starred);
+    expect(tester.widget<SwitchListTile>(starred).value, isTrue);
+    await tester.tap(starred);
+    await tester.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(HomeSections.prefix + 'recent'), isFalse);
+    expect(prefs.getBool(HomeSections.prefix + 'starred'), isFalse);
+    await HomeSections.load();
+    expect(HomeSections.enabled.value.contains('recent'), isFalse);
+    expect(HomeSections.enabled.value.contains('starred'), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await HomeSections.setVisible('recent', true);
+    await HomeSections.setVisible('starred', true);
   });
 
   testWidgets('Located Phone PDF is highlighted before first-page limit', (tester) async {
