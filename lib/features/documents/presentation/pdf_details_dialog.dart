@@ -21,6 +21,32 @@ class PdfDetailsDialog {
     return '$bytes bytes';
   }
 
+  /// Read-only summary of the selected PDFs. Unknown sizes are never counted as zero.
+  static Future<void> showSelection(BuildContext context, Iterable<int?> sizes) {
+    final selected = sizes.toList(growable: false);
+    final known = selected.whereType<int>().where((size) => size >= 0).toList();
+    final total = known.fold<int>(0, (sum, size) => sum + size);
+    final unknown = selected.length - known.length;
+    return showDialog<void>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('Details'),
+      content: Column(mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start, children: [
+          ListTile(contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.picture_as_pdf_outlined),
+            title: Text('${selected.length} items')),
+          const SizedBox(height: 12),
+          Text('Total size', style: Theme.of(ctx).textTheme.labelLarge),
+          SelectableText(unknown == 0 ? sizeLabel(total)
+              : known.isEmpty ? 'Unavailable' : '${sizeLabel(total)} (known sizes only)'),
+          if (unknown > 0) Text('$unknown file(s) with unavailable size'),
+          const SizedBox(height: 12),
+          Text('Contains', style: Theme.of(ctx).textTheme.labelLarge),
+          Text('${selected.length} files'),
+        ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+    ));
+  }
+
   static String dateLabel(DateTime? value) {
     if (value == null) return 'Unavailable';
     final date = value.toLocal();
