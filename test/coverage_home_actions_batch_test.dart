@@ -701,7 +701,9 @@ void main() {
     await disposeScreen(tester);
   });
 
-  testWidgets('Grid Recent selection hides Copy and preserves single PDF details', (tester) async {
+  testWidgets('Grid Recent selection hides Copy and provides single and multiple details', (tester) async {
+    await insertPdf('second', 'Second');
+    File('${root.path}/second.pdf').writeAsStringSync('%PDF-1.4 second');
     await gridPolicy(tester);
     await tester.longPress(find.byKey(const ValueKey('recent-policy')));
     await tester.pumpAndSettle();
@@ -714,7 +716,17 @@ void main() {
     await waitFor(tester, find.text('Full PDF name'));
     await tap(tester, find.text('Close'));
     expect(find.text('1 selected'), findsOneWidget);
-    expect((await db.query('documents')).single['id'], 'policy');
+    await tap(tester, find.text('Select all'));
+    expect(find.text('2 selected'), findsOneWidget);
+    await tap(tester, find.text('More'));
+    expect(find.text('Rename'), findsNothing);
+    expect(find.text('File Location'), findsNothing);
+    await tap(tester, find.text('Details'));
+    expect(find.text('2 items'), findsOneWidget);
+    expect(find.text('200 bytes'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    expect(find.text('2 selected'), findsOneWidget);
+    expect((await db.query('documents')).map((row) => row['id']), unorderedEquals(['policy', 'second']));
     await disposeScreen(tester);
   });
 
@@ -727,8 +739,8 @@ void main() {
       await tester.pumpAndSettle();
       await waitFor(tester, find.byTooltip('Starred options'));
       await tap(tester, find.byTooltip('Starred options'));
-      expect(find.text('Recent'), findsNothing);
-      await tester.tapAt(const Offset(5, 5));
+      expect(find.descendant(of: find.byType(PopupMenuItem<String>), matching: find.text('Recent')), findsNothing);
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       await tester.runAsync(() => HomeSections.setVisible('starred', false));
       await tester.pumpAndSettle();
@@ -737,8 +749,8 @@ void main() {
       await tester.pumpAndSettle();
       await waitFor(tester, find.byTooltip('Recent options'));
       await tap(tester, find.byTooltip('Recent options'));
-      expect(find.text('Starred'), findsNothing);
-      await tester.tapAt(const Offset(5, 5));
+      expect(find.descendant(of: find.byType(PopupMenuItem<String>), matching: find.text('Starred')), findsNothing);
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect((await db.query('documents')).single['id'], 'policy');
       expect(File('${root.path}/policy.pdf').existsSync(), isTrue);
