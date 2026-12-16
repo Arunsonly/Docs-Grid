@@ -1584,7 +1584,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     final items = (starred ? _phoneStarred : _phoneRecent)
         .where((item) => item['needsRelinking'] != true).toList(growable: false);
     await Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (_) => _PhoneRecentSelectionScreen(
+      builder: (_) => PhoneRecentSelectionScreen(
         items: items,
         initialUri: first['uri'] as String,
         onOpen: (item) => _openExternalStoragePdf(
@@ -4530,8 +4530,9 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
   );
 }
 
-class _PhoneRecentSelectionScreen extends StatefulWidget {
-  const _PhoneRecentSelectionScreen({
+class PhoneRecentSelectionScreen extends StatefulWidget {
+  const PhoneRecentSelectionScreen({
+    super.key,
     required this.items,
     required this.initialUri,
     required this.onOpen,
@@ -4554,10 +4555,10 @@ class _PhoneRecentSelectionScreen extends StatefulWidget {
   final bool starred;
 
   @override
-  State<_PhoneRecentSelectionScreen> createState() => _PhoneRecentSelectionScreenState();
+  State<PhoneRecentSelectionScreen> createState() => _PhoneRecentSelectionScreenState();
 }
 
-class _PhoneRecentSelectionScreenState extends State<_PhoneRecentSelectionScreen> {
+class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen> {
   late final Set<String> _selected = {widget.initialUri};
   bool _busy = false;
 
