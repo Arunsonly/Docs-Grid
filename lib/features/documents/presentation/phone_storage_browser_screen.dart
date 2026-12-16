@@ -26,6 +26,7 @@ class PhoneStorageBrowserScreen extends StatefulWidget {
     this.starredUris = const <String>{},
     this.onTrashPdf,
     this.initialPath = '',
+    this.initialPdfUri,
     this.embedded = false,
     this.active = true,
     this.onBackAtRoot,
@@ -54,6 +55,7 @@ class PhoneStorageBrowserScreen extends StatefulWidget {
   final Set<String> starredUris;
   final Future<bool> Function(String uri, String name)? onTrashPdf;
   final String initialPath;
+  final String? initialPdfUri;
   final bool embedded;
   final bool active;
   final VoidCallback? onBackAtRoot;
@@ -69,6 +71,7 @@ class PhoneStorageBrowserScreen extends StatefulWidget {
 
 class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
   String? _selectedFolderPath;
+  String? _focusedPdfUri;
   final Set<String> _selectedPdfUris = <String>{};
   bool _isSelectingPdfs = false;
   bool _selectionBusy = false;
@@ -142,6 +145,16 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     // "Internal/" volume label; browser folder keys are root-relative.
     _selectedFolderPath =
         widget.initialPath.isEmpty ? null : _rootRelativePath(widget.initialPath);
+    _focusedPdfUri = widget.initialPdfUri;
+    if (_focusedPdfUri != null) {
+      for (final entry in widget.entries.where(_isPdfFile)) {
+        if (entry['uri'] == _focusedPdfUri) {
+          final folder = _normalizedFolderPath(entry);
+          _selectedFolderPath = folder.isEmpty ? 'Internal' : folder;
+          break;
+        }
+      }
+    }
     if (_selectedFolderPath != null) {
       unawaited(_restoreSelectedPreview(_selectedFolderPath!));
     }
@@ -171,9 +184,11 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     }
   }
 
-  void _selectFolder(String path) {
+  void _selectFolder(String path, {String? focusUri}) {
     setState(() {
       _selectedFolderPath = path;
+      _focusedPdfUri = focusUri;
+      if (focusUri != null) _searchController.clear();
       _selectedPdfUris.clear();
       _isSelectingPdfs = false;
       _savedSelectedPreview = null;
@@ -762,7 +777,8 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
       ),
     );
     if (openFolder == true && mounted) {
-      _selectFolder(folderPath.isEmpty ? 'Internal' : folderPath);
+      FocusManager.instance.primaryFocus?.unfocus();
+      _selectFolder(folderPath.isEmpty ? 'Internal' : folderPath, focusUri: entry['uri'] as String);
     }
   }
 
@@ -781,6 +797,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
   void _returnToPhoneFolders() {
     setState(() {
       _selectedFolderPath = null;
+      _focusedPdfUri = null;
       _isSelectingPdfs = false;
       _selectedPdfUris.clear();
       _savedSelectedPreview = null;
@@ -930,6 +947,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
     ].join(' · ');
     return ListTile(
       key: ValueKey('phone-pdf-$uri'),
+      tileColor: _focusedPdfUri == uri ? Theme.of(context).colorScheme.secondaryContainer : null,
       leading: SelectionPdfPreview(
         selecting: _isSelectingPdfs,
         openEnabled: !_selectionBusy,
@@ -1074,12 +1092,18 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
         );
       }
     } else {
-      final visibleFiles = isSearching
+      var visibleFiles = isSearching
           ? selectedFiles.where((entry) {
                   final name = (entry['name'] as String).toLowerCase();
                   return name.contains(query);
                 }).toList(growable: false)
           : selectedFiles;
+      if (_focusedPdfUri != null && !isSearching) {
+        visibleFiles = [
+          ...visibleFiles.where((entry) => entry['uri'] == _focusedPdfUri),
+          ...visibleFiles.where((entry) => entry['uri'] != _focusedPdfUri),
+        ];
+      }
       visiblePdfCount = visibleFiles.length;
       if (visibleFiles.isEmpty && widget.isLoading &&
           _savedSelectedPreview != null && !isSearching) {
@@ -1170,7 +1194,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
               onRefresh: widget.onRefresh ?? () async {},
               child: ListView.builder(
                 key: query.isEmpty
-                    ? PageStorageKey<String>('phone-browser-${selectedPath ?? '__root__'}-${_sortField.name}-$_sortAscending')
+                    ? PageStorageKey<String>('phone-browser-${selectedPath ?? '__root__'}-${_sortField.name}-$_sortAscending-$_focusedPdfUri')
                     : ValueKey<String>('phone-search-${selectedPath ?? '__root__'}-$query'),
                 physics: const AlwaysScrollableScrollPhysics(),
                 itemCount: children.length,
