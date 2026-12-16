@@ -665,13 +665,15 @@ void main() {
     await disposeScreen(tester);
   });
 
-  testWidgets('Recent Grid bulk copy creates distinct verified PDF and keeps source', (tester) async {
+  testWidgets('Grid copy engine creates distinct verified PDF and keeps source', (tester) async {
     await gridPolicy(tester);
-    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
-    await tester.pumpAndSettle();
-    await waitFor(tester, find.text('1 selected'));
-    await tap(tester, find.text('Copy'));
-    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
+    // Recent selection no longer exposes Copy; preserve the actual copy-engine
+    // safety assertion because other Grid views still use it.
+    await tester.runAsync(() async {
+      final repo = DocumentRepository();
+      final source = (await repo.getById('policy'))!;
+      await repo.copyDocument(source, targetFolderId: source.folderId);
+    });
     final rows = await db.query('documents');
     expect(rows, hasLength(2));
     final original = rows.singleWhere((row) => row['id'] == 'policy');
@@ -683,20 +685,69 @@ void main() {
     await disposeScreen(tester);
   });
 
-  testWidgets('Recent Grid bulk copy missing source leaves original metadata intact', (tester) async {
+  testWidgets('Grid copy engine missing source leaves original metadata intact', (tester) async {
     await gridPolicy(tester);
     File('${root.path}/policy.pdf').deleteSync();
-    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
-    await tester.pumpAndSettle();
-    await waitFor(tester, find.text('1 selected'));
-    await tap(tester, find.text('Copy'));
-    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
+    await tester.runAsync(() async {
+      final repo = DocumentRepository();
+      final source = (await repo.getById('policy'))!;
+      await expectLater(repo.copyDocument(source, targetFolderId: source.folderId), throwsStateError);
+    });
     final row = (await db.query('documents')).single;
     expect(row['id'], 'policy');
     expect(row['storage_uri'], '${root.path}/policy.pdf');
     expect(row['deleted_at'], isNull);
     expect(File('${root.path}/policy.pdf').existsSync(), isFalse);
     await disposeScreen(tester);
+  });
+
+  testWidgets('Grid Recent selection hides Copy and preserves single PDF details', (tester) async {
+    await gridPolicy(tester);
+    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    expect(find.text('Copy'), findsNothing);
+    await tap(tester, find.text('More'));
+    expect(find.text('Rename'), findsOneWidget);
+    expect(find.text('File Location'), findsOneWidget);
+    await tap(tester, find.text('Details'));
+    await waitFor(tester, find.text('Full PDF name'));
+    await tap(tester, find.text('Close'));
+    expect(find.text('1 selected'), findsOneWidget);
+    expect((await db.query('documents')).single['id'], 'policy');
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Home Recent and Starred visibility switches preserve saved data', (tester) async {
+    await gridPolicy(tester);
+    final card = find.byKey(const ValueKey('tour-recent'));
+    expect(card, findsOneWidget);
+    try {
+      await tester.runAsync(() => HomeSections.setVisible('recent', false));
+      await tester.pumpAndSettle();
+      await waitFor(tester, find.byTooltip('Starred options'));
+      await tap(tester, find.byTooltip('Starred options'));
+      expect(find.text('Recent'), findsNothing);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => HomeSections.setVisible('starred', false));
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      await tester.runAsync(() => HomeSections.setVisible('recent', true));
+      await tester.pumpAndSettle();
+      await waitFor(tester, find.byTooltip('Recent options'));
+      await tap(tester, find.byTooltip('Recent options'));
+      expect(find.text('Starred'), findsNothing);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect((await db.query('documents')).single['id'], 'policy');
+      expect(File('${root.path}/policy.pdf').existsSync(), isTrue);
+    } finally {
+      await tester.runAsync(() => HomeSections.setVisible('recent', true));
+      await tester.runAsync(() => HomeSections.setVisible('starred', true));
+      await tester.pumpAndSettle();
+      await disposeScreen(tester);
+    }
   });
 
   testWidgets('Phone Recent known folder location displays actual saved path', (tester) async {
