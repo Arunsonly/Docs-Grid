@@ -1592,8 +1592,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _openPhoneRecentSelection(Map<String, Object?> first, {bool starred = false}) async {
+    final liveByUri = {for (final row in _phoneEntries) row['uri']: row};
     final items = (starred ? _phoneStarred : _phoneRecent)
-        .where((item) => item['needsRelinking'] != true).toList(growable: false);
+        .where((item) => item['needsRelinking'] != true).map((item) {
+      final live = liveByUri[item['uri']];
+      final size = live?['sizeBytes'] ?? live?['size'];
+      return <String, Object?>{...item, if (size is num && size > 0) 'sizeBytes': size};
+    }).toList(growable: false);
     await Navigator.of(context).push<void>(MaterialPageRoute(
       builder: (_) => PhoneRecentSelectionScreen(
         items: items,
@@ -4732,7 +4737,7 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
     if (choice == 'details' && selected.length > 1) {
       await PdfDetailsDialog.showSelection(context, selected.map((item) {
         final size = item['sizeBytes'] ?? item['size'];
-        return size is num ? size.toInt() : null;
+        return size is num && size > 0 ? size.toInt() : null;
       }));
     } else if (selected.length == 1) {
       final item = selected.single;
