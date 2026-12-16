@@ -938,7 +938,13 @@ void main() {
     await tap(tester, find.text('Select all'));
     await waitFor(tester, find.text('2 selected'));
     await tap(tester, find.text('More'));
-    await tap(tester, find.text('Rename'));
+    expect(find.text('Rename'), findsNothing);
+    expect(find.text('File Location'), findsNothing);
+    expect(find.text('Details'), findsOneWidget);
+    await tap(tester, find.text('Details'));
+    expect(find.text('2 files'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    expect(find.text('2 selected'), findsOneWidget);
     expect(find.text('Rename PDF'), findsNothing);
     expect(await db.query('documents'), before);
     expect(File('${root.path}/policy.pdf').readAsStringSync(), '%PDF-1.4 policy');
