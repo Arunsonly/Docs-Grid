@@ -1751,6 +1751,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         loadItems: _showStarredRecent ? _repository.listAllStarred : _loadAllRecentGrid,
         onOpen: _open,
         onMove: _bulkMoveDocuments,
+        onCopy: _bulkCopyDocuments,
         starred: _showStarredRecent,
         onDetails: (item) => PdfDetailsDialog.showGrid(context, item),
         onLocation: _showGridFileLocation,
@@ -4281,6 +4282,7 @@ class _RecentSelectionScreen extends StatefulWidget {
     required this.loadItems,
     required this.onOpen,
     required this.onMove,
+    required this.onCopy,
     required this.starred,
     required this.onDetails,
     required this.onLocation,
@@ -4293,6 +4295,7 @@ class _RecentSelectionScreen extends StatefulWidget {
   final Future<List<DocumentRecord>> Function() loadItems;
   final Future<void> Function(DocumentRecord) onOpen;
   final Future<bool> Function(List<DocumentRecord>) onMove;
+  final Future<void> Function(List<DocumentRecord>) onCopy;
   final bool starred;
   final Future<void> Function(DocumentRecord) onDetails;
   final Future<void> Function(DocumentRecord) onLocation;
@@ -4520,6 +4523,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
                 ),
                 child: Row(children: [
                   _actionButton(Icons.drive_file_move_outline, 'Move', () => _completeSelected(widget.onMove)),
+                  _actionButton(Icons.copy_outlined, 'Copy', () => _run(widget.onCopy)),
                   _actionButton(Icons.delete_outline, 'Delete', () => _completeSelected(widget.onDelete)),
                   _actionButton(Icons.share_outlined, 'Share', () => _run(widget.onShare)),
                   _actionButton(Icons.more_vert, 'More', _more),
