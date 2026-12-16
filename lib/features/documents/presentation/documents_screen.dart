@@ -37,6 +37,7 @@ import '../../../core/storage/grid_storage_boundary.dart';
 import '../../../core/storage/portable_snapshot_events.dart';
 import '../../categories/data/category_repository.dart';
 import '../../folders/data/folder_repository.dart';
+import '../../folders/domain/folder.dart';
 import '../../tools/document_tools_service.dart';
 import 'document_thumbnail.dart';
 import 'recent_horizontal_preview.dart';
