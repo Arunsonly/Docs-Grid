@@ -91,8 +91,8 @@ void main() {
     await tester.tap(starred);
     await tester.pumpAndSettle();
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getBool(HomeSections.prefix + 'recent'), isFalse);
-    expect(prefs.getBool(HomeSections.prefix + 'starred'), isFalse);
+    expect(prefs.getBool('${HomeSections.prefix}recent'), isFalse);
+    expect(prefs.getBool('${HomeSections.prefix}starred'), isFalse);
     await HomeSections.load();
     expect(HomeSections.enabled.value.contains('recent'), isFalse);
     expect(HomeSections.enabled.value.contains('starred'), isFalse);
