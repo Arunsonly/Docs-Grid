@@ -37,6 +37,7 @@ import '../../../core/storage/grid_storage_boundary.dart';
 import '../../../core/storage/portable_snapshot_events.dart';
 import '../../categories/data/category_repository.dart';
 import '../../folders/data/folder_repository.dart';
+import '../../folders/domain/folder.dart';
 import '../../tools/document_tools_service.dart';
 import 'document_thumbnail.dart';
 import 'recent_horizontal_preview.dart';
@@ -1333,7 +1334,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
-  Future<void> _showRecursiveStoragePdfs(String rootName, List<Map<String, Object?>> entries, {String initialPath = ''}) async {
+  Future<void> _showRecursiveStoragePdfs(String rootName, List<Map<String, Object?>> entries, {String initialPath = '', String? initialPdfUri}) async {
     if (!mounted) return;
     await Navigator.of(context).push<void>(MaterialPageRoute(
       builder: (_) => PhoneStorageBrowserScreen(
@@ -1349,6 +1350,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         starredUris: _phoneStarredUris,
         onTrashPdf: _trashPhonePdf,
         initialPath: initialPath,
+        initialPdfUri: initialPdfUri,
         cacheScope: '${_phoneLastRoots.map((root) => root['uri'] ?? '').join('|')}'
             '|grid:${_gridBoundary.signature}',
       ),
@@ -1466,6 +1468,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     ];
     final rawPath = matching.isEmpty
         ? '' : (matching.first['folderPath'] ?? matching.first['path'] ?? '').toString();
+    final hasIndexedFile = _phoneEntries.any((item) => item['uri'] == uri);
     final path = rawPath.replaceAll(String.fromCharCode(92), '/').trim();
     if (!mounted) return;
     final showFolder = await showDialog<bool>(
@@ -1473,13 +1476,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       builder: (dialogContext) => AlertDialog(
         title: const Text('File Location'),
         content: SelectableText(path.isEmpty
-            ? 'Folder location unavailable for $name.' : path),
+            ? (hasIndexedFile ? 'Internal Storage' : 'Folder location unavailable for $name.') : path),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('Close'),
           ),
-          if (path.isNotEmpty)
+          if (path.isNotEmpty || hasIndexedFile)
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
               child: const Text('Open folder'),
@@ -1488,8 +1491,16 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       ),
     );
     if (showFolder == true && mounted) {
+      if (!hasIndexedFile) await _scanPhoneStorage(openBrowser: false);
+      if (!mounted) return;
+      final live = _phoneEntries.where((item) => item['uri'] == uri);
+      if (live.isEmpty) {
+        _message('PDF is not available in the indexed Phone folders. Refresh storage access.');
+        return;
+      }
+      final livePath = (live.first['folderPath'] ?? live.first['path'] ?? '').toString();
       await _showRecursiveStoragePdfs(
-        'Internal Storage', _phoneEntries, initialPath: path,
+        'Internal Storage', _phoneEntries, initialPath: livePath, initialPdfUri: uri,
       );
     }
   }
@@ -1569,19 +1580,24 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     return movedUris.isNotEmpty;
   }
 
-  Future<void> _openPhoneRecentSelection(Map<String, Object?> first) async {
-    final items = _phoneRecent;
+  Future<void> _openPhoneRecentSelection(Map<String, Object?> first, {bool starred = false}) async {
+    final items = (starred ? _phoneStarred : _phoneRecent)
+        .where((item) => item['needsRelinking'] != true).toList(growable: false);
     await Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (_) => _PhoneRecentSelectionScreen(
+      builder: (_) => PhoneRecentSelectionScreen(
         items: items,
         initialUri: first['uri'] as String,
         onOpen: (item) => _openExternalStoragePdf(
           item['uri'] as String, item['name'] as String? ?? 'PDF',
         ),
-        onShare: (chosen) => _tools.shareManyStoredPdfs(
-          chosen.map((x) => x['uri'] as String).toList(),
-          chosen.map((x) => '${x['name']}.pdf').toList(),
-        ),
+        starred: starred,
+        onShare: _sharePhoneSelectedPdfs,
+        onMove: (chosen) => _movePhoneSelectedWithinPhone(chosen.map((item) {
+          final live = _phoneEntries.where((row) => row['uri'] == item['uri']);
+          return <String, Object?>{...item, if (live.isNotEmpty) ...live.first};
+        }).toList(growable: false)),
+        onDetails: (item) => _handlePhoneRecentAction(item, 'details'),
+        onLocation: (item) => _handlePhoneRecentAction(item, 'location'),
         onDelete: _movePhoneRecentSelectionToTrash,
       ),
     ));
@@ -1610,7 +1626,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         ),
         name: '${document.name}.pdf',
         activity: subtitle,
-        onOpen: () => unawaited(_open(document)),
+        onOpen: () => unawaited(_showStarredRecent ? _openRecentSelection(document) : _open(document)),
         onHold: () => unawaited(_openRecentSelection(document)),
         actions: PopupMenuButton<String>(
           tooltip: 'Actions for ${document.name}',
@@ -1635,7 +1651,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         title: Text('${document.name}.pdf',
             maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text(subtitle),
-        onTap: () => _open(document),
+        onTap: () => _showStarredRecent ? _openRecentSelection(document) : _open(document),
         onLongPress: () => _openRecentSelection(document),
         trailing: PopupMenuButton<String>(
           tooltip: 'Actions for ${document.name}',
@@ -1656,10 +1672,39 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     const PopupMenuItem(value: 'rename', child: Text('Rename')),
     const PopupMenuItem(value: 'move', child: Text('Move to folder')),
     const PopupMenuItem(value: 'trash', child: Text('Move to Recycle Bin')),
+    const PopupMenuItem(value: 'location', child: Text('File Location')),
     const PopupMenuItem(value: 'details', child: Text('Details')),
   ];
 
+  Future<void> _showGridFileLocation(DocumentRecord document) async {
+    try {
+      final live = await _repository.getById(document.id);
+      if (!mounted) return;
+      if (live == null) { _message('PDF is no longer available.'); return; }
+      final folderId = live.folderId;
+      final path = folderId == null ? <Folder>[] : await QuickAccessRepository().folderPath(folderId);
+      if (!mounted) return;
+      final open = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+        title: const Text('File Location'),
+        content: SelectableText(['Grid Storage', ...path.map((folder) => folder.name)].join('/')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Close')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Open folder')),
+        ],
+      ));
+      if (open == true && mounted) {
+        await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Grid')),
+          body: FoldersScreen(initialPath: path, initialPdfId: live.id, returnToCallerOnBack: true),
+        )));
+      }
+    } catch (error) {
+      if (mounted) _message('Could not open file location: $error');
+    }
+  }
+
   Future<void> _handleRecentAction(DocumentRecord document, String action) async {
+    if (action == 'location') { await _showGridFileLocation(document); return; }
     if (action == 'profile') {
       await DocumentProfileScreen.show(context, document);
       return;
@@ -1707,6 +1752,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         onOpen: _open,
         onMove: _bulkMoveDocuments,
         onCopy: _bulkCopyDocuments,
+        starred: _showStarredRecent,
+        onDetails: (item) => PdfDetailsDialog.showGrid(context, item),
+        onLocation: _showGridFileLocation,
         onDelete: _bulkDeleteDocuments,
         onShare: _bulkShareDocuments,
         onRename: _rename,
@@ -1716,17 +1764,18 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     await _loadAllStarred();
   }
 
-  Future<void> _bulkMoveDocuments(List<DocumentRecord> selected) async {
+  Future<bool> _bulkMoveDocuments(List<DocumentRecord> selected) async {
     final folders = await _folderRepository.allFoldersWithPaths();
-    if (!mounted) return;
+    if (!mounted) return false;
     final destination = await showGridFolderPicker(
       context, options: folders, title: 'Move selected PDFs to',
     );
-    if (destination == null) return;
+    if (destination == null || !mounted) return false;
     final result = await _repository.moveManyToFolder(selected, destination.isEmpty ? null : destination);
     if (mounted && (result['moved'] as int? ?? 0) != selected.length) {
       _message('Some PDFs could not be moved. Check their storage access.');
     }
+    return (result['moved'] as int? ?? 0) > 0;
   }
 
   Future<void> _bulkCopyDocuments(List<DocumentRecord> selected) async {
@@ -1850,7 +1899,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(unresolved ? 'Starred · Re-link this PDF on this device' : 'Starred'),
       onTap: unresolved ? () => _relinkPendingPhonePdf(item)
-          : () => _openExternalStoragePdf(uri, name),
+          : () => _openPhoneRecentSelection(item, starred: true),
+      onLongPress: unresolved ? null : () => _openPhoneRecentSelection(item, starred: true),
       trailing: unresolved ? null : PopupMenuButton<String>(
         tooltip: 'Actions for $name',
         onSelected: (action) => _handlePhoneRecentAction(item, action),
@@ -1913,8 +1963,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       name: name,
       activity: activity,
       onOpen: unresolved ? () => unawaited(_relinkPendingPhonePdf(item))
-          : () => unawaited(_openExternalStoragePdf(uri, name)),
-      onHold: unresolved || starred ? null : () => unawaited(_openPhoneRecentSelection(item)),
+          : () => unawaited(starred ? _openPhoneRecentSelection(item, starred: true) : _openExternalStoragePdf(uri, name)),
+      onHold: unresolved ? null : () => unawaited(_openPhoneRecentSelection(item, starred: starred)),
       actions: unresolved ? null : PopupMenuButton<String>(
         tooltip: 'Actions for $name',
         padding: EdgeInsets.zero,
@@ -2510,12 +2560,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             await _showPhoneFileLocation(file.uri, file.name);
             return;
           }
-          await showDialog<void>(context: context, builder: (dialog) => AlertDialog(
-            title: const Text('File Location'),
-            content: const Text('Grid Storage'),
-            actions: [TextButton(onPressed: () => Navigator.pop(dialog),
-              child: const Text('Close'))],
-          ));
+          final document = await _repository.getById(file.id);
+          if (mounted && document != null) await _showGridFileLocation(document);
         },
         onDetails: (file) async {
           if (!mounted) return;
@@ -4081,18 +4127,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             } else if (action == 'details') {
               await PdfDetailsDialog.showPhone(context, entry);
             } else if (action == 'location') {
-              if (!mounted) return;
-              await showDialog<void>(
-                context: context,
-                builder: (dialogContext) => AlertDialog(
-                  title: const Text('File Location'),
-                  content: SelectableText(path.isEmpty ? uri : path),
-                  actions: [TextButton(
-                    onPressed: () => Navigator.pop(dialogContext),
-                    child: const Text('Close'),
-                  )],
-                ),
-              );
+              await _showPhoneFileLocation(uri, name);
             }
           },
           itemBuilder: (_) => [
@@ -4193,6 +4228,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               await _trash(document);
             } else if (value == 'profile') {
               await DocumentProfileScreen.show(context, document);
+            } else if (value == 'location') {
+              await _showGridFileLocation(document);
             } else if (value == 'details') {
               await PdfDetailsDialog.showGrid(context, document);
             }
@@ -4208,6 +4245,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             const PopupMenuItem(value: 'relink', child: Text('Relink PDF')),
             const PopupMenuItem(value: 'move', child: Text('Move to folder')),
             const PopupMenuItem(value: 'trash', child: Text('Move to Recycle Bin')),
+            const PopupMenuItem(value: 'location', child: Text('File Location')),
             const PopupMenuItem(value: 'details', child: Text('Details')),
           ],
         ),
@@ -4245,6 +4283,9 @@ class _RecentSelectionScreen extends StatefulWidget {
     required this.onOpen,
     required this.onMove,
     required this.onCopy,
+    required this.starred,
+    required this.onDetails,
+    required this.onLocation,
     required this.onDelete,
     required this.onShare,
     required this.onRename,
@@ -4253,8 +4294,11 @@ class _RecentSelectionScreen extends StatefulWidget {
   final DocumentRecord initialDocument;
   final Future<List<DocumentRecord>> Function() loadItems;
   final Future<void> Function(DocumentRecord) onOpen;
-  final Future<void> Function(List<DocumentRecord>) onMove;
+  final Future<bool> Function(List<DocumentRecord>) onMove;
   final Future<void> Function(List<DocumentRecord>) onCopy;
+  final bool starred;
+  final Future<void> Function(DocumentRecord) onDetails;
+  final Future<void> Function(DocumentRecord) onLocation;
   final Future<bool> Function(List<DocumentRecord>) onDelete;
   final Future<void> Function(List<DocumentRecord>) onShare;
   final Future<bool> Function(DocumentRecord) onRename;
@@ -4334,16 +4378,16 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
     }
   }
 
-  Future<void> _deleteSelected() async {
+  Future<void> _completeSelected(Future<bool> Function(List<DocumentRecord>) action) async {
     if (_busy || _selectedItems.isEmpty) return;
     setState(() => _busy = true);
     try {
-      final completed = await widget.onDelete(_selectedItems);
+      final completed = await action(_selectedItems);
       if (completed && mounted) Navigator.of(context).pop();
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Delete failed: $error')),
+        SnackBar(content: Text('Action failed: $error')),
       );
       }
     } finally {
@@ -4362,8 +4406,18 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
           title: const Text('Rename'),
           onTap: () => Navigator.pop(ctx, 'rename'),
         ),
+        ListTile(leading: const Icon(Icons.info_outline), title: const Text('Details'), onTap: () => Navigator.pop(ctx, 'details')),
+        ListTile(leading: const Icon(Icons.folder_open), title: const Text('File Location'), onTap: () => Navigator.pop(ctx, 'location')),
       ])),
     );
+    if (!mounted) return;
+    if (choice == 'details' || choice == 'location') {
+      final item = await _pickActionPdf(context, _selectedItems, (item) => item.name);
+      if (item != null && mounted) {
+        await (choice == 'details' ? widget.onDetails(item) : widget.onLocation(item));
+      }
+      return;
+    }
     if (choice == 'rename' && _selectedItems.length == 1 && mounted) {
       final renamed = await widget.onRename(_selectedItems.single);
       if (renamed && mounted) Navigator.of(context).pop('rename');
@@ -4397,7 +4451,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
     },
     child: Scaffold(
       appBar: AppBar(
-        title: Text(_selected.isEmpty ? 'Recent' : '${_selected.length} selected'),
+        title: Text(_selected.isEmpty ? (widget.starred ? 'Starred' : 'Recent') : '${_selected.length} selected'),
         leading: IconButton(
           icon: Icon(_selected.isEmpty ? Icons.arrow_back : Icons.close),
           onPressed: _selected.isEmpty
@@ -4468,9 +4522,9 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
                   border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
                 ),
                 child: Row(children: [
-                  _actionButton(Icons.drive_file_move_outline, 'Move', () => _run(widget.onMove)),
+                  _actionButton(Icons.drive_file_move_outline, 'Move', () => _completeSelected(widget.onMove)),
                   _actionButton(Icons.copy_outlined, 'Copy', () => _run(widget.onCopy)),
-                  _actionButton(Icons.delete_outline, 'Delete', _deleteSelected),
+                  _actionButton(Icons.delete_outline, 'Delete', () => _completeSelected(widget.onDelete)),
                   _actionButton(Icons.share_outlined, 'Share', () => _run(widget.onShare)),
                   _actionButton(Icons.more_vert, 'More', _more),
                 ]),
@@ -4480,13 +4534,18 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
   );
 }
 
-class _PhoneRecentSelectionScreen extends StatefulWidget {
-  const _PhoneRecentSelectionScreen({
+class PhoneRecentSelectionScreen extends StatefulWidget {
+  const PhoneRecentSelectionScreen({
+    super.key,
     required this.items,
     required this.initialUri,
     required this.onOpen,
     required this.onShare,
     required this.onDelete,
+    required this.onMove,
+    required this.onDetails,
+    required this.onLocation,
+    required this.starred,
   });
 
   final List<Map<String, Object?>> items;
@@ -4494,12 +4553,16 @@ class _PhoneRecentSelectionScreen extends StatefulWidget {
   final Future<void> Function(Map<String, Object?>) onOpen;
   final Future<void> Function(List<Map<String, Object?>>) onShare;
   final Future<bool> Function(List<Map<String, Object?>>) onDelete;
+  final Future<bool> Function(List<Map<String, Object?>>) onMove;
+  final Future<void> Function(Map<String, Object?>) onDetails;
+  final Future<void> Function(Map<String, Object?>) onLocation;
+  final bool starred;
 
   @override
-  State<_PhoneRecentSelectionScreen> createState() => _PhoneRecentSelectionScreenState();
+  State<PhoneRecentSelectionScreen> createState() => _PhoneRecentSelectionScreenState();
 }
 
-class _PhoneRecentSelectionScreenState extends State<_PhoneRecentSelectionScreen> {
+class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen> {
   late final Set<String> _selected = {widget.initialUri};
   bool _busy = false;
 
@@ -4539,16 +4602,16 @@ class _PhoneRecentSelectionScreenState extends State<_PhoneRecentSelectionScreen
     }
   }
 
-  Future<void> _deleteSelected() async {
+  Future<void> _completeSelected(Future<bool> Function(List<Map<String, Object?>>) action) async {
     if (_busy || _chosen.isEmpty) return;
     setState(() => _busy = true);
     try {
-      final completed = await widget.onDelete(_chosen);
+      final completed = await action(_chosen);
       if (completed && mounted) Navigator.of(context).pop();
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Delete failed: $error')),
+        SnackBar(content: Text('Action failed: $error')),
       );
       }
     } finally {
@@ -4583,7 +4646,7 @@ class _PhoneRecentSelectionScreenState extends State<_PhoneRecentSelectionScreen
     },
     child: Scaffold(
       appBar: AppBar(
-        title: Text(_selected.isEmpty ? 'Recent' : '${_selected.length} selected'),
+        title: Text(_selected.isEmpty ? (widget.starred ? 'Starred' : 'Recent') : '${_selected.length} selected'),
         leading: IconButton(
           icon: Icon(_selected.isEmpty ? Icons.arrow_back : Icons.close),
           onPressed: _selected.isEmpty
@@ -4649,20 +4712,40 @@ class _PhoneRecentSelectionScreenState extends State<_PhoneRecentSelectionScreen
                   border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
                 ),
                 child: Row(children: [
-                  _actionButton(Icons.drive_file_move_outline, 'Move', _messageDisabled),
-                  _actionButton(Icons.copy_outlined, 'Copy', _messageDisabled),
-                  _actionButton(Icons.delete_outline, 'Delete', _deleteSelected),
+                  _actionButton(Icons.drive_file_move_outline, 'Move', () => _completeSelected(widget.onMove)),
+                  _actionButton(Icons.delete_outline, 'Delete', () => _completeSelected(widget.onDelete)),
                   _actionButton(Icons.share_outlined, 'Share', () => _run(widget.onShare)),
-                  _actionButton(Icons.more_vert, 'More', _messageDisabled),
+                  _actionButton(Icons.more_vert, 'More', _more),
                 ]),
               ),
             ),
     ),
   );
 
-  void _messageDisabled() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Use the Phone folder browser for file-management actions.')),
+  Future<void> _more() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context, showDragHandle: true,
+      builder: (ctx) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.info_outline), title: const Text('Details'), onTap: () => Navigator.pop(ctx, 'details')),
+        ListTile(leading: const Icon(Icons.folder_open), title: const Text('File Location'), onTap: () => Navigator.pop(ctx, 'location')),
+      ])),
     );
+    if (choice == null || !mounted) return;
+    final item = await _pickActionPdf(context, _chosen, (item) => item['name'] as String? ?? 'PDF');
+    if (item != null && mounted) {
+      await (choice == 'details' ? widget.onDetails(item) : widget.onLocation(item));
+    }
   }
+}
+
+/// Details and location act on exactly one PDF, never an arbitrary selection.
+Future<T?> _pickActionPdf<T>(BuildContext context, List<T> items, String Function(T) name) async {
+  if (items.isEmpty) return null;
+  if (items.length == 1) return items.single;
+  return showDialog<T>(context: context, builder: (dialog) => SimpleDialog(
+    title: const Text('Choose PDF'),
+    children: [for (final item in items) SimpleDialogOption(
+      onPressed: () => Navigator.pop(dialog, item), child: Text(name(item)),
+    )],
+  ));
 }

@@ -34,6 +34,7 @@ class FoldersScreen extends StatefulWidget {
     this.active = true,
     this.onBackAtRoot,
     this.initialPath = const [],
+    this.initialPdfId,
     this.returnToCallerOnBack = false,
     this.loadTimeout = const Duration(seconds: 20),
   });
@@ -46,6 +47,7 @@ class FoldersScreen extends StatefulWidget {
   final bool active;
   final VoidCallback? onBackAtRoot;
   final List<Folder> initialPath;
+  final String? initialPdfId;
   /// A Home shortcut is a separate route, not a stack of folder visits.
   /// Back closes that route after transient search/selection UI is cleared.
   final bool returnToCallerOnBack;
@@ -86,6 +88,8 @@ class _FoldersScreenState extends State<FoldersScreen>
   List<Folder> _draftFolderOrder = <Folder>[];
   late Future<List<Folder>> _foldersFuture;
   late Future<List<DocumentRecord>> _documentsFuture;
+  String? _focusedPdfId;
+  DocumentRecord? _focusedPdf;
   static const int _gridPageSize = 60;
   bool _pagedDocumentsMode = false;
   List<DocumentRecord> _pagedDocuments = const [];
@@ -149,6 +153,7 @@ class _FoldersScreenState extends State<FoldersScreen>
       _currentFolderId = _ancestors.last.id;
       _currentTitle = _ancestors.last.name;
     }
+    _focusedPdfId = widget.initialPdfId;
     _load();
     unawaited(_restoreSortPreference());
     unawaited(_restoreViewPreference());
@@ -497,7 +502,18 @@ class _FoldersScreenState extends State<FoldersScreen>
         : _pagedDocumentsMode
             ? _getFirstPage(folderId, epoch)
             : _documents.listInFolder(folderId);
-    _documentsFuture = _boundedGridRead(read, 'Grid PDF loading');
+    final focusId = _focusedPdfId;
+    _focusedPdf = null;
+    final focusedRead = focusId == null || query.isNotEmpty ? read : () async {
+      final records = await read;
+      final target = await _documents.getById(focusId);
+      if (mounted && epoch == _folderLoadEpoch && _focusedPdfId == focusId &&
+          target != null && target.folderId == folderId) {
+        _focusedPdf = target;
+      }
+      return records;
+    }();
+    _documentsFuture = _boundedGridRead(focusedRead, 'Grid PDF loading');
   }
 
   void _load() {
@@ -893,6 +909,8 @@ class _FoldersScreenState extends State<FoldersScreen>
 
   Future<void> _openFolder(Folder folder) async {
     setState(() {
+      _focusedPdfId = null;
+      _focusedPdf = null;
       _isSelectingFolders = false;
       _selectedFolderIds.clear();
       _isSelectingDocuments = false;
@@ -906,6 +924,8 @@ class _FoldersScreenState extends State<FoldersScreen>
 
   void _goToRoot() {
     setState(() {
+      _focusedPdfId = null;
+      _focusedPdf = null;
       _isSelectingFolders = false;
       _selectedFolderIds.clear();
       _isSelectingDocuments = false;
@@ -919,6 +939,8 @@ class _FoldersScreenState extends State<FoldersScreen>
 
   void _goToAncestor(int index) {
     setState(() {
+      _focusedPdfId = null;
+      _focusedPdf = null;
       _isSelectingFolders = false;
       _selectedFolderIds.clear();
       _isSelectingDocuments = false;
@@ -2078,12 +2100,41 @@ class _FoldersScreenState extends State<FoldersScreen>
     }
   }
 
+  Future<void> _showFileLocation(DocumentRecord document) async {
+    final live = await _documents.getById(document.id);
+    if (!mounted) return;
+    if (live == null) { _message('PDF is no longer available.'); return; }
+    final folderId = live.folderId;
+    final path = folderId == null ? <Folder>[] : await QuickAccessRepository().folderPath(folderId);
+    if (!mounted) return;
+    final open = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+      title: const Text('File Location'),
+      content: SelectableText(['Grid Storage', ...path.map((folder) => folder.name)].join('/')),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Close')),
+        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Open folder')),
+      ],
+    ));
+    if (open == true && mounted) {
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => Scaffold(
+        appBar: AppBar(title: const Text('Grid')),
+        body: FoldersScreen(folderRepository: widget.folderRepository,
+          documentRepository: widget.documentRepository, initialPath: path,
+          initialPdfId: live.id, returnToCallerOnBack: true),
+      )));
+    }
+  }
+
   Widget _pdfActions(DocumentRecord document) => PopupMenuButton<String>(
         tooltip: 'PDF actions',
         onSelected: (action) async {
           try {
             if (action == 'profile') {
               await DocumentProfileScreen.show(context, document);
+              return;
+            }
+            if (action == 'location') {
+              await _showFileLocation(document);
               return;
             }
             if (action == 'details') {
@@ -2120,6 +2171,7 @@ class _FoldersScreenState extends State<FoldersScreen>
           const PopupMenuItem(value: 'move', child: Text('Move to folder')),
           const PopupMenuItem(value: 'reminder', child: Text('Add to reminder')),
           const PopupMenuItem(value: 'trash', child: Text('Move to Recycle Bin')),
+          const PopupMenuItem(value: 'location', child: Text('File Location')),
           const PopupMenuItem(value: 'details', child: Text('Details')),
         ],
       );
@@ -2156,6 +2208,7 @@ class _FoldersScreenState extends State<FoldersScreen>
         );
     return Card(
       key: ValueKey('grid-pdf-${document.id}'),
+      color: document.id == _focusedPdf?.id ? Theme.of(context).colorScheme.secondaryContainer : null,
       margin: const EdgeInsets.all(4),
       elevation: 0,
       clipBehavior: Clip.antiAlias,
@@ -2477,9 +2530,10 @@ class _FoldersScreenState extends State<FoldersScreen>
                       .where((folder) => (_isReorderingFolders || !folder.externallyEmptied) &&
                           (query.isEmpty || folder.name.toLowerCase().contains(query)))
                       .toList(growable: true);
+                  final focused = query.isEmpty && !_isReorderingFolders ? _focusedPdf : null;
                   final displayedDocuments = documents
-                      .where((document) => query.isEmpty ||
-                          document.name.toLowerCase().contains(query))
+                      .where((document) => document.id != focused?.id && (query.isEmpty ||
+                          document.name.toLowerCase().contains(query)))
                       .toList(growable: true);
                   if (_explicitSort && !_isReorderingFolders) {
                     displayedFolders.sort((a, b) => compareStorageItems(
@@ -2572,6 +2626,19 @@ class _FoldersScreenState extends State<FoldersScreen>
                               ),
                             ),
                           ),
+                          if (focused != null)
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                  const Padding(padding: EdgeInsets.all(8), child: Text('Located PDF')),
+                                  if (_showGridTiles)
+                                    SizedBox(height: 210, width: 220, child: _buildGridPdfCard(focused))
+                                  else
+                                    _buildGridPdfCard(focused),
+                                ]),
+                              ),
+                            ),
                           if (query.isNotEmpty &&
                               displayedFolders.isEmpty && displayedDocuments.isEmpty)
                             const SliverToBoxAdapter(

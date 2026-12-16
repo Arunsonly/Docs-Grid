@@ -452,35 +452,66 @@ void main() {
     await disposeScreen(tester);
   });
 
-  testWidgets('Phone Recent selection move directs user to safe folder browser', (tester) async {
+  testWidgets('Phone Recent batch Move opens one destination picker and cancellation preserves all sources', (tester) async {
+    final calls = <String>[];
+    mockNative((call) async { calls.add(call.method); throw MissingPluginException(call.method); });
     await home(tester, phone: true, two: true);
+    final prefs = await SharedPreferences.getInstance();
+    final before = List<String>.of(prefs.getStringList(PhoneRecentHistory.storageKey)!);
     await tester.longPress(find.byKey(const ValueKey('phone-recent-content://fixture/a')));
     await tester.pumpAndSettle();
     await waitFor(tester, find.text('1 selected'));
+    await tap(tester, find.text('Select all'));
+    expect(find.text('2 selected'), findsOneWidget);
     await tap(tester, find.text('Move'));
-    expect(find.text('Use the Phone folder browser for file-management actions.'), findsOneWidget);
+    await waitFor(tester, find.text('Choose Phone or Grid Storage'));
+    expect(find.byKey(const ValueKey('phone-move-grid-destination')), findsOneWidget);
+    await tap(tester, find.byTooltip('Cancel'));
+    expect(find.text('2 selected'), findsOneWidget);
+    expect(find.text('Choose Phone or Grid Storage'), findsNothing);
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), before);
+    expect(calls, isNot(contains('deletePdf')));
     expect(await db.query('documents'), isEmpty);
     await disposeScreen(tester);
   });
 
-  testWidgets('Phone Recent selection copy directs user to safe folder browser', (tester) async {
+  testWidgets('Phone Recent selection hides Copy and preserves original shortcuts', (tester) async {
     await home(tester, phone: true, two: true);
+    final prefs = await SharedPreferences.getInstance();
+    final before = List<String>.of(prefs.getStringList(PhoneRecentHistory.storageKey)!);
     await tester.longPress(find.byKey(const ValueKey('phone-recent-content://fixture/a')));
     await tester.pumpAndSettle();
     await waitFor(tester, find.text('1 selected'));
-    await tap(tester, find.text('Copy'));
-    expect(find.text('Use the Phone folder browser for file-management actions.'), findsOneWidget);
+    expect(find.text('Copy'), findsNothing);
+    expect(find.text('Move'), findsOneWidget);
+    expect(find.text('Delete'), findsOneWidget);
+    expect(find.text('Share'), findsOneWidget);
+    expect(find.text('More'), findsOneWidget);
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), before);
     expect(await db.query('documents'), isEmpty);
     await disposeScreen(tester);
   });
 
-  testWidgets('Phone Recent selection more directs user to safe folder browser', (tester) async {
+  testWidgets('Phone Recent selection More opens actual Details and File Location without mutating sources', (tester) async {
     await home(tester, phone: true, two: true);
+    final prefs = await SharedPreferences.getInstance();
+    final before = List<String>.of(prefs.getStringList(PhoneRecentHistory.storageKey)!);
     await tester.longPress(find.byKey(const ValueKey('phone-recent-content://fixture/a')));
     await tester.pumpAndSettle();
     await waitFor(tester, find.text('1 selected'));
     await tap(tester, find.text('More'));
-    expect(find.text('Use the Phone folder browser for file-management actions.'), findsOneWidget);
+    expect(find.text('Details'), findsOneWidget);
+    await tap(tester, find.text('File Location'));
+    expect(find.text('Download/Insurance'), findsOneWidget);
+    expect(find.text('Open folder'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    await tap(tester, find.text('More'));
+    await tap(tester, find.text('Details'));
+    await waitFor(tester, find.text('Full PDF name'));
+    expect(find.text('Download/Insurance/Phone policy.pdf'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), before);
     expect(await db.query('documents'), isEmpty);
     await disposeScreen(tester);
   });
