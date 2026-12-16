@@ -1534,7 +1534,12 @@ class MainActivity : FlutterActivity() {
                                 val source = Uri.parse(call.argument<String>("sourceUri")!!)
                                 val parent = Uri.parse(call.argument<String>("parentUri")!!)
                                 val name = call.argument<String>("name")!!
-                                result.success((if (parent.scheme == "file") copyFilePdf(source, parent, name) else copyPdf(source, parent, name)).toString())
+                                val preserveTime = call.argument<Boolean>("preserveLastModified") == true
+                                result.success((if (parent.scheme == "file") copyFilePdf(source, parent, name, preserveTime) else copyPdf(source, parent, name, preserveTime)).toString())
+                            }
+                            "pdfMoveMetadata" -> {
+                                val uri = Uri.parse(call.argument<String>("uri")!!)
+                                result.success(pdfMoveMetadata(uri))
                             }
                             "thumbnailSourceRevision" -> {
                                 val uri = Uri.parse(call.argument<String>("uri")!!)
@@ -1585,6 +1590,8 @@ class MainActivity : FlutterActivity() {
                                     throw IllegalStateException("The destination file already exists.")
                                 }
                                 val temporary = java.io.File(parent, ".docsgrid-copy-${java.util.UUID.randomUUID()}.tmp")
+                                val stamp = if (call.argument<Boolean>("preserveLastModified") == true)
+                                    pdfModifiedMillisForMove(source) else null
                                 try {
                                     // Source may be a granted content URI, a shared file URI,
                                     // or a DocsGrid-owned private file. The same validated
@@ -1602,6 +1609,9 @@ class MainActivity : FlutterActivity() {
                                             digest(Uri.fromFile(temporary), allowAppPrivateFile = true)
                                         )) {
                                         throw IllegalStateException("The temporary PDF copy failed SHA-256 verification.")
+                                    }
+                                    if (stamp != null && !temporary.setLastModified(stamp)) {
+                                        throw IllegalStateException("Could not preserve original PDF modification time.")
                                     }
                                     if (destination.exists() || !temporary.renameTo(destination)) {
                                         throw IllegalStateException("Could not safely publish the copied PDF.")
@@ -1752,6 +1762,22 @@ class MainActivity : FlutterActivity() {
                             }
                             "deletePdf" -> {
                                 val uri = Uri.parse(call.argument<String>("uri")!!)
+                                // Guard only verified moves; other deletion behavior is unchanged.
+                                call.argument<String>("expectedSha256")?.let { expected ->
+                                    require(Regex("^[a-f0-9]{64}$").matches(expected))
+                                    val before = phoneStat(uri)
+                                    check(digest(uri).joinToString("") { "%02x".format(it) } == expected) {
+                                        "Phone PDF changed during Move. Original retained."
+                                    }
+                                    if (before != null) {
+                                        val after = phoneStat(uri)
+                                        check(after != null && before.st_dev == after.st_dev &&
+                                            before.st_ino == after.st_ino && before.st_size == after.st_size &&
+                                            before.st_mtime == after.st_mtime && before.st_ctime == after.st_ctime) {
+                                            "Phone PDF changed during Move. Original retained."
+                                        }
+                                    }
+                                }
                                 if (uri.scheme == "file") {
                                 val target = fileForUri(uri)
                                 if (target.isDirectory && target.listFiles()?.isNotEmpty() == true) {
@@ -2267,7 +2293,72 @@ class MainActivity : FlutterActivity() {
             "lastModified" to stamp, "sizeKnown" to true, "isDirectory" to false)
     }
 
-    private fun copyFilePdf(source: Uri, parent: Uri, requestedName: String): Uri {
+    // Modification time is a Move-only option, not a global import policy.
+    private fun pdfModifiedMillisForMove(uri: Uri): Long? {
+        if (uri.scheme == "file") {
+            val local = fileForUri(uri, allowAppPrivate = true)
+            return local.lastModified().takeIf { it > 0L }
+        }
+        val local = phoneLocalSource(uri)
+        local?.lastModified()?.takeIf { it > 0L }?.let { return it }
+        val media = uri.authority == MediaStore.AUTHORITY
+        val column = if (media) MediaStore.MediaColumns.DATE_MODIFIED
+            else DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        val reported = runCatching {
+            contentResolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                    val value = cursor.getLong(0)
+                    if (media) value * 1000L else value
+                } else null
+            }
+        }.getOrNull()
+        return reported?.takeIf { it > 0L }
+            ?: phoneStat(uri)?.st_mtime?.takeIf { it > 0L }?.times(1000L)
+    }
+
+    private fun pdfMoveMetadata(uri: Uri): Map<String, Any> {
+        val row = mutableMapOf<String, Any>()
+        if (uri.scheme == "file") {
+            val file = fileForUri(uri)
+            check(file.isFile) { "Moved PDF is unavailable." }
+            row["name"] = file.name
+            row["sizeBytes"] = file.length()
+        } else {
+            val nameColumn = android.provider.OpenableColumns.DISPLAY_NAME
+            val sizeColumn = android.provider.OpenableColumns.SIZE
+            contentResolver.query(uri, arrayOf(nameColumn, sizeColumn),
+                null, null, null)?.use { cursor ->
+                check(cursor.moveToFirst()) { "Moved PDF is unavailable." }
+                val nameIndex = cursor.getColumnIndex(nameColumn)
+                check(nameIndex >= 0 && !cursor.isNull(nameIndex)) { "PDF name is unavailable." }
+                row["name"] = cursor.getString(nameIndex)
+                val sizeIndex = cursor.getColumnIndex(sizeColumn)
+                if (sizeIndex >= 0 && !cursor.isNull(sizeIndex) && cursor.getLong(sizeIndex) >= 0L)
+                    row["sizeBytes"] = cursor.getLong(sizeIndex)
+            } ?: error("Could not read moved PDF metadata.")
+        }
+        runCatching { pdfModifiedMillisForMove(uri) }.getOrNull()?.let { row["lastModified"] = it }
+        return row
+    }
+
+    // SAF exposes no standard writable LAST_MODIFIED column. Preserve time
+    // for a verified writable local equivalent, without manufacturing paths
+    // for other providers or withdrawing support for those providers.
+    private fun preserveSafMoveTime(uri: Uri, parent: Uri, stamp: Long) {
+        val directoryUri = localFileBackedRestoreDirectory(resolveParentUri(parent).toString()) ?: return
+        val target = runCatching {
+            val directory = fileForUri(Uri.parse(directoryUri))
+            val name = pdfMoveMetadata(uri)["name"] as? String ?: return
+            validateLeafName(name)
+            val file = fileForUri(Uri.fromFile(java.io.File(directory, name)))
+            check(file.parentFile == directory && file.isFile &&
+                pdfPhysicalIdentity(uri) == pdfPhysicalIdentity(Uri.fromFile(file)))
+            file
+        }.getOrNull() ?: return
+        check(target.setLastModified(stamp)) { "Could not preserve original PDF modification time." }
+    }
+
+    private fun copyFilePdf(source: Uri, parent: Uri, requestedName: String, preserveLastModified: Boolean = false): Uri {
         validateLeafName(requestedName)
         // A local destination can receive a MediaStore/SAF source. Keep
         // fileForUri restrictions for local files, including picker staging.
@@ -2275,6 +2366,7 @@ class MainActivity : FlutterActivity() {
             "Unsupported PDF source URI."
         }
         val destinationFolder = fileForUri(parent)
+        val stamp = if (preserveLastModified) pdfModifiedMillisForMove(source) else null
         val base = requestedName.removeSuffix(".pdf")
         var candidate = "$base.pdf"
         var suffix = 1
@@ -2291,8 +2383,13 @@ class MainActivity : FlutterActivity() {
                 temporary.outputStream().buffered().use { output -> input.copyTo(output, 64 * 1024); output.flush() }
             }
             if (!digest(source, allowAppPrivateFile = true)
-                    .contentEquals(digest(Uri.fromFile(temporary))) ||
-                !temporary.renameTo(destination)) {
+                    .contentEquals(digest(Uri.fromFile(temporary)))) {
+                throw IllegalStateException("PDF copy verification or publish failed.")
+            }
+            if (stamp != null && !temporary.setLastModified(stamp)) {
+                throw IllegalStateException("Could not preserve original PDF modification time.")
+            }
+            if (!temporary.renameTo(destination)) {
                 throw IllegalStateException("PDF copy verification or publish failed.")
             }
             return Uri.fromFile(destination)
@@ -2789,8 +2886,9 @@ class MainActivity : FlutterActivity() {
 
     // Copy and verify without deleting the source. Dart updates SQLite first,
     // then explicitly deletes the source after the metadata transaction commits.
-    private fun copyPdf(source: Uri, parentUri: Uri, name: String): Uri {
+    private fun copyPdf(source: Uri, parentUri: Uri, name: String, preserveLastModified: Boolean = false): Uri {
         validateLeafName(name)
+        val stamp = if (preserveLastModified) pdfModifiedMillisForMove(source) else null
         val parent = resolveParentUri(parentUri)
         val parentId = DocumentsContract.getDocumentId(parent)
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(parentUri, parentId)
@@ -2823,6 +2921,7 @@ class MainActivity : FlutterActivity() {
             if (!digest(source, allowAppPrivateFile = true).contentEquals(digest(destination))) {
                 throw IllegalStateException("PDF verification failed; both source and destination were retained.")
             }
+            if (stamp != null) preserveSafMoveTime(destination, parentUri, stamp)
             return destination
         } catch (error: Exception) {
             try { DocumentsContract.deleteDocument(contentResolver, destination) } catch (_: Exception) {}

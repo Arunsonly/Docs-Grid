@@ -94,6 +94,8 @@ void main() {
         return sha256.convert(await source.readAsBytes()).toString();
       }
       if (call.method == 'deletePdf') {
+        // The move must pass the exact archived revision to native deletion.
+        expect(args['expectedSha256'], sha256.convert(await source.readAsBytes()).toString());
         if (failDelete) throw PlatformException(code: 'DENIED');
         await source.delete();
         return true;
@@ -258,7 +260,7 @@ void main() {
     final repo = DocumentRepository(database: database);
     final result = await repo.moveExternalPdfToGrid(sourceUri: 'content://fixture/source', displayName: 'Policy.pdf');
     expect(result.added, 1);
-    expect(calls, ['copyPdfToPath', 'deletePdf']);
+    expect(calls, ['copyPdfToPath', 'sha256Pdf', 'deletePdf']);
     expect(await source.exists(), isFalse);
     final row = (await db.query('documents')).single;
     expect(await File(row['storage_uri'] as String).readAsBytes(), bytes);
@@ -298,7 +300,7 @@ void main() {
     mockProvider(source, calls, failDelete: true);
     final repo = DocumentRepository(database: database);
     await expectLater(repo.moveExternalPdfToGrid(sourceUri: 'content://fixture/source', displayName: 'Policy.pdf'), throwsA(isA<PlatformException>()));
-    expect(calls, ['copyPdfToPath', 'deletePdf']);
+    expect(calls, ['copyPdfToPath', 'sha256Pdf', 'deletePdf']);
     expect(await source.readAsBytes(), bytes);
     final row = (await db.query('documents')).single;
     expect(await File(row['storage_uri'] as String).readAsBytes(), bytes);

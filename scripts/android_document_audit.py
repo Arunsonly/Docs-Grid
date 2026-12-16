@@ -247,7 +247,7 @@ def database():
             require(db.execute("pragma quick_check").fetchall() == [("ok",)], "SQLite corruption")
             db.row_factory = sqlite3.Row
             return [dict(r) for r in db.execute(
-                "select id,name,storage_uri,sha256,size_bytes,is_favorite,deleted_at,source,category_id, "
+                "select id,name,storage_uri,sha256,size_bytes,is_favorite,deleted_at,source,category_id, created_at, updated_at, "
                 "(select count(*) from reminders where document_id=documents.id) as reminders from documents")]
         finally:
             db.close()
@@ -444,6 +444,17 @@ def grid():
     visible(C)
     wait("Phone no longer lists Grid import", lambda: removed(capture(), A, C))
     identity = record(A)
+    imported = wait("stable Grid move database", database)[0]
+    uri = imported["storage_uri"]
+    require(uri.startswith("file://") or uri.startswith("/"),
+            "Default emulator Grid import should use local file storage")
+    path = unquote(urlparse(uri).path)
+    size, stamp = disk_metadata(path)
+    expected_size, source_stamp, _ = originals[A]
+    now = int(adb("shell", "date", "+%s"))
+    require(size == expected_size and stamp != source_stamp and abs(now - stamp) < 300,
+            f"Phone to Grid must use new import time: {stamp}, source={source_stamp}, now={now}")
+    passed(f"Phone-to-Grid new physical mtime {stamp}; original={source_stamp}")
     tab("Grid")
     action(A, "Set category", "PDF actions")
     click("Insurance")
@@ -479,6 +490,35 @@ def grid():
     tab("Grid")
     visible(R)
     record(R, True, identity=identity)
+    # Exercise the production Grid Move dialog, not a repository mock.
+    old_row = wait("stable Grid record before folder move", database)[0]
+    old_uri = old_row["storage_uri"]
+    require(old_uri.startswith("file://") or old_uri.startswith("/"), "Expected local Grid PDF")
+    old_path = unquote(urlparse(old_uri).path)
+    old_metadata = disk_metadata(old_path)
+    tab("Home")
+    shortcut("Recent", "Grid", R)
+    click("Actions for " + R[:-4])
+    click("Move to folder")
+    see("Move PDF")
+    click("Create folder")
+    see("Create")
+    adb("shell", "input", "text", "AuditMoveFolder")
+    click("Create")
+    click("Move")
+    def moved_record():
+        rows = database()
+        return rows and len(rows) == 1 and rows[0]["storage_uri"] != old_uri
+    wait("Grid move committed new location", moved_record)
+    record(R, True, identity=identity)
+    new_row = wait("stable Grid record after folder move", database)[0]
+    new_uri = new_row["storage_uri"]
+    new_path = unquote(urlparse(new_uri).path)
+    require(new_row["created_at"] == old_row["created_at"] and new_row["updated_at"] == old_row["updated_at"],
+            "Grid Move changed displayed document date")
+    require(disk_metadata(new_path) == old_metadata, "Grid Move changed physical size or mtime")
+    check_file(old_path, None)
+    passed(f"Grid-to-Grid preserved ID, links and physical size/mtime={old_metadata}")
 
 
 def trash():
@@ -584,7 +624,7 @@ CASES = {f.__name__: f for f in (phone, batch, rootmove, grid, trash, duplicates
 
 
 def run(case, apk):
-    case_needs_metadata = case in ("phone", "batch", "rootmove")
+    case_needs_metadata = case in ("phone", "batch", "rootmove", "grid")
     require(adb("shell", "getprop", "ro.kernel.qemu") == "1"
             and adb("shell", "id", "-u") == "0", "Require rooted disposable AVD")
     require(PACKAGE not in adb("shell", "pm", "list", "packages"), "Require fresh install")

@@ -1117,6 +1117,15 @@ void main() {
             providerFiles[movedUri] = target;
             rows.add(pdf(movedUri, args['name'] as String, path: 'Internal/Destination'));
             return movedUri;
+          case 'pdfMoveMetadata':
+            final uri = (call.arguments as Map)['uri'];
+            final file = providerFiles[uri];
+            if (file == null) throw PlatformException(code: 'NOT_FOUND');
+            final row = rows.singleWhere((entry) => entry['uri'] == uri);
+            // The actual published provider item is authoritative, including
+            // any provider-assigned collision suffix.
+            return {'name': row['name'], 'sizeBytes': file.lengthSync(),
+              'lastModified': file.lastModifiedSync().millisecondsSinceEpoch};
           case 'samePhysicalPdf':
             return false;
           case 'deletePdf':
