@@ -2100,12 +2100,41 @@ class _FoldersScreenState extends State<FoldersScreen>
     }
   }
 
+  Future<void> _showFileLocation(DocumentRecord document) async {
+    final live = await _documents.getById(document.id);
+    if (!mounted) return;
+    if (live == null) { _message('PDF is no longer available.'); return; }
+    final folderId = live.folderId;
+    final path = folderId == null ? <Folder>[] : await QuickAccessRepository().folderPath(folderId);
+    if (!mounted) return;
+    final open = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+      title: const Text('File Location'),
+      content: SelectableText(['Grid Storage', ...path.map((folder) => folder.name)].join('/')),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Close')),
+        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Open folder')),
+      ],
+    ));
+    if (open == true && mounted) {
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => Scaffold(
+        appBar: AppBar(title: const Text('Grid')),
+        body: FoldersScreen(folderRepository: widget.folderRepository,
+          documentRepository: widget.documentRepository, initialPath: path,
+          initialPdfId: live.id, returnToCallerOnBack: true),
+      )));
+    }
+  }
+
   Widget _pdfActions(DocumentRecord document) => PopupMenuButton<String>(
         tooltip: 'PDF actions',
         onSelected: (action) async {
           try {
             if (action == 'profile') {
               await DocumentProfileScreen.show(context, document);
+              return;
+            }
+            if (action == 'location') {
+              await _showFileLocation(document);
               return;
             }
             if (action == 'details') {
@@ -2142,6 +2171,7 @@ class _FoldersScreenState extends State<FoldersScreen>
           const PopupMenuItem(value: 'move', child: Text('Move to folder')),
           const PopupMenuItem(value: 'reminder', child: Text('Add to reminder')),
           const PopupMenuItem(value: 'trash', child: Text('Move to Recycle Bin')),
+          const PopupMenuItem(value: 'location', child: Text('File Location')),
           const PopupMenuItem(value: 'details', child: Text('Details')),
         ],
       );
