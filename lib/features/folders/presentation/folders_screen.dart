@@ -1777,19 +1777,25 @@ class _FoldersScreenState extends State<FoldersScreen>
   ) async {
     final folderId = _currentFolderId;
     final epoch = _folderLoadEpoch;
-    final all = await _allSelectableDocuments(currentlyLoaded);
-    if (!mounted || epoch != _folderLoadEpoch ||
-        folderId != _currentFolderId) {
-      return;
+    try {
+      final all = await _allSelectableDocuments(currentlyLoaded);
+      if (!mounted || epoch != _folderLoadEpoch ||
+          folderId != _currentFolderId) {
+        return;
+      }
+      final selected = all.where(
+        (item) => _selectedDocumentIds.contains(item.id),
+      ).toList(growable: false);
+      if (selected.isEmpty) return;
+      await DocumentToolsService().shareManyStoredPdfs(
+        selected.map((item) => item.storagePath).toList(growable: false),
+        selected.map((item) => '${item.name}.pdf').toList(growable: false),
+      );
+    } catch (error) {
+      if (mounted && epoch == _folderLoadEpoch && folderId == _currentFolderId) {
+        _message('Could not share selected PDFs. Check file access and try again.');
+      }
     }
-    final selected = all.where(
-      (item) => _selectedDocumentIds.contains(item.id),
-    ).toList(growable: false);
-    if (selected.isEmpty) return;
-    await DocumentToolsService().shareManyStoredPdfs(
-      selected.map((item) => item.storagePath).toList(growable: false),
-      selected.map((item) => '${item.name}.pdf').toList(growable: false),
-    );
   }
 
   Future<void> _moveSelected(List<DocumentRecord> currentlyLoaded) async {
