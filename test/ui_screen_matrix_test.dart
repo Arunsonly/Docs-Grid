@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'dart:io';
 
@@ -195,6 +197,60 @@ void main() {
     await settleData(t);
   }
 
+
+  for (final entry in screens.entries) {
+    for (final config in [
+      (320.0, 660.0, 1.5, Brightness.dark),
+      (800.0, 360.0, 1.2, Brightness.light),
+      (768.0, 1024.0, 0.85, Brightness.light),
+      (390.0, 844.0, 1.0, Brightness.light),
+    ]) {
+      testWidgets('DEF matrix ${entry.key} ${config.$1}', (tester) async {
+        await tester.runAsync(() => insertPdf('policy', 'Vehicle insurance renewal'));
+        final view = tester.view;
+        view.devicePixelRatio = 1;
+        view.physicalSize = Size(config.$1, config.$2);
+        addTearDown(view.resetPhysicalSize);
+        addTearDown(view.resetDevicePixelRatio);
+        final screen = entry.value();
+        final key = GlobalKey();
+        final semantics = tester.ensureSemantics();
+        addTearDown(semantics.dispose);
+        await tester.pumpWidget(RepaintBoundary(key: key, child: MaterialApp(
+          theme: ThemeData(brightness: config.$4),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(config.$3)),
+            child: child!),
+          home: screen is DocumentsScreen || screen is FoldersScreen ||
+                  screen is CategoriesScreen || screen is DocumentToolsScreen
+              ? Scaffold(body: screen) : screen,
+        )));
+        await settleData(tester);
+        expect(find.byType(screen.runtimeType), findsWidgets);
+        expect(find.byType(ErrorWidget), findsNothing);
+        final out = Platform.environment['DEF_OUT'];
+        if (out != null) {
+          final id = '${entry.key}-${config.$1.toInt()}';
+          final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+          await tester.runAsync(() async {
+            final image = await boundary.toImage();
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            File('$out/$id.png').writeAsBytesSync(data!.buffer.asUint8List());
+            image.dispose();
+          });
+          if (config.$1 == 390 || config.$1 == 320) {
+            for (final check in [labeledTapTargetGuideline, androidTapTargetGuideline, textContrastGuideline]) {
+              final result = await check.evaluate(tester);
+              if (!result.passed) debugPrint('DEF guideline $id ${check.runtimeType} ${result.reason}');
+            }
+          }
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 2));
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
 
   testWidgets('ABC save category using keyboard persists after reopening', (t) async {
     const screen=MaterialApp(home: Scaffold(body:CategoriesScreen(categoriesOnly:true)));
