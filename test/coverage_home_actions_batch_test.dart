@@ -2007,11 +2007,43 @@ void main() {
       await disposeScreen(tester);
     });
 
+
+    testWidgets('ABC Home Phone search checkbox and exit clear only the selection',(tester) async {
+      rows.add(pdf(two,'Policy two.pdf'));
+      await startSearch(tester);
+      await hold(tester,one);
+      await tap(tester,find.descendant(of:phoneRow(two),matching:find.byType(Checkbox)));
+      expect(find.text('2 selected'),findsOneWidget);
+      await tap(tester,find.byTooltip('Clear selection'));
+      expect(find.byKey(const ValueKey('home-phone-search-selection-toolbar')),findsNothing);
+      expect(phoneRow(one),findsOneWidget);
+      expect(phoneRow(two),findsOneWidget);
+      expect(count('deletePdf'),0);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('ABC Home search expands from 40 to 41 Phone results without a new scan',(tester) async {
+      for(var j=0;j<40;j++){
+        rows.add(pdf('content://fixture/$j','Policy $j.pdf'));
+      }
+      await startSearch(tester);
+      final more=find.byKey(const ValueKey('home-phone-more-results'));
+      await ready(tester,()=>more.evaluate().isNotEmpty);
+      final countBefore=count('queryPhonePdfIndex');
+      expect(find.text('Show more Phone PDFs (1 remaining)'),findsOneWidget);
+      await tap(tester,more);
+      expect(more,findsNothing);
+      expect(count('queryPhonePdfIndex'),countBefore);
+      expect(find.byWidgetPredicate((w)=>w is ListTile && w.key.toString().contains('home-phone-pdf-')),findsNWidgets(41));
+      await disposeScreen(tester);
+    });
+
     testWidgets('ABC Home Grid tile enters folder browser and returns to Home',(tester) async {
       await startHomePhone(tester);
       await bulkTap(tester,find.text('Grid PDFs'));
       await ready(tester,()=>find.byType(FoldersScreen).evaluate().length==1);
-      await tester.pageBack();
+      // Grid root is a full-screen Material route without an AppBar.
+      await tester.binding.handlePopRoute();
       await tick(tester);
       expect(find.byType(FoldersScreen),findsNothing);
       expect(find.text('Grid PDFs'),findsOneWidget);
