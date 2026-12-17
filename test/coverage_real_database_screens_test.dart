@@ -850,6 +850,8 @@ void main() {
     await abcUnavailable('documents',() async {
       await open(t,const Scaffold(body:DocumentsScreen(favoritesOnly:true)));
       await waitFor(t,find.text('Try again'));
+      expect(find.textContaining('SELECT COUNT'),findsNothing);
+      expect(t.takeException(),isNull);
     });
     await tap(t,find.text('Try again'));
     await waitFor(t,find.text('No starred PDFs yet'));

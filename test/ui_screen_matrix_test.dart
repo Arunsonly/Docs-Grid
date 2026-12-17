@@ -1,3 +1,4 @@
+import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'dart:io';
 
 import 'package:docs_grid/core/security/app_lock.dart';
@@ -343,6 +344,48 @@ void main() {
     expect(await t.runAsync(() => db.query('documents')), hasLength(1));
   });
 
+
+
+  testWidgets('ABC Apple Files folder cancellation leaves the Phone tab and records intact',(t) async {
+    const native=MethodChannel('docsgrid/storage');
+    var choices=0;
+    messenger.setMockMethodCallHandler(native,(call) async {
+      if(call.method=='choosePhoneFolder'){choices++;return null;}
+      if(call.method=='consumeSharedPdfs')return <Object?>[];
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+    await t.pumpWidget(MaterialApp(home:DocsGridHome(darkMode:false,onDarkModeChanged:(_){},
+      iosPhoneStorage:StorageLocationService.forTesting(TargetPlatform.iOS))));
+    await settleData(t);
+    await press(t,find.byKey(const ValueKey('tour-phone-tab')));
+    await press(t,find.byTooltip('Choose Apple Files folder'));
+    expect(choices,1);
+    expect(t.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,0);
+    expect(await t.runAsync(()=>db.query('documents')),isEmpty);
+  });
+
+  testWidgets('ABC notification permission, disabled sound settings and precision fallback',(t) async {
+    const native=MethodChannel('docsgrid/notifications');
+    var opens=0;
+    var reads=0;
+    messenger.setMockMethodCallHandler(native,(call) async {
+      if(call.method=='openSettings'){opens++;return true;}
+      if(call.method=='isReminderSoundEnabled'){reads++;return false;}
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+    await t.pumpWidget(const MaterialApp(home:RemindersScreen(platformForTesting:TargetPlatform.android)));
+    await settleData(t);
+    final before=reads;
+    await press(t,find.text('Allow notifications'));
+    expect(reads,greaterThan(before));
+    await press(t,find.text('Open settings'));
+    expect(opens,1);
+    await press(t,find.text('Enable precise reminders'));
+    expect(find.text('Enable precise reminders'),findsOneWidget);
+    expect(await t.runAsync(()=>db.query('reminders')),isEmpty);
+  });
 
   testWidgets('ABC backup usage row recovers from inaccessible storage',(t) async {
     final probe=_ArchiveProbe();

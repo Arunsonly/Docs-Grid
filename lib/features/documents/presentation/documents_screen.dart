@@ -3865,8 +3865,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           if (_loading)
             const SizedBox(height: 220, child: Center(child: CircularProgressIndicator()))
         else if (_error != null)
-          SizedBox(
-            height: 220,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 220),
             child: Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -3879,7 +3879,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                       style: TextStyle(fontWeight: FontWeight.w600),
                       textAlign: TextAlign.center),
                     const SizedBox(height: 6),
-                    Text(_error!, textAlign: TextAlign.center),
+                    const Text('Check storage access and try again.', textAlign: TextAlign.center),
                     const SizedBox(height: 14),
                     FilledButton.icon(
                       onPressed: _load,

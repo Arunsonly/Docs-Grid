@@ -6,7 +6,8 @@ import '../data/reminder_repository.dart';
 import '../data/reminder_notifications.dart';
 
 class RemindersScreen extends StatefulWidget {
-  const RemindersScreen({super.key});
+  const RemindersScreen({super.key, @visibleForTesting this.platformForTesting});
+  final TargetPlatform? platformForTesting;
   @override
   State<RemindersScreen> createState() => _RemindersScreenState();
 }
@@ -17,6 +18,8 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
   bool? _notificationsEnabled;
   bool? _soundEnabled;
   bool _preciseEnabled = false;
+  bool get _android => widget.platformForTesting == null
+      ? Platform.isAndroid : widget.platformForTesting == TargetPlatform.android;
   bool _changingPrecision = false;
   Set<int>? _pendingAlertIds;
   int _notificationCheckGeneration = 0;
@@ -48,7 +51,7 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
       final enabled = await ReminderNotifications.instance.areNotificationsEnabled();
       final sound = await ReminderNotifications.instance.isReminderSoundEnabled();
       var precise = false;
-      if (Platform.isAndroid) {
+      if (_android) {
         try { precise = await ReminderNotifications.instance.preciseRemindersEnabled(); } catch (_) {}
       }
       if (mounted && generation == _notificationCheckGeneration) {
@@ -251,7 +254,7 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
               icon: const Icon(Icons.notifications_active_outlined),
               label: const Text('Allow notifications'),
             )),
-            if (Platform.isAndroid) ...[
+            if (_android) ...[
               Text(_preciseEnabled
                   ? 'Precise reminder timing enabled. Device restrictions can still affect delivery.'
                   : 'Standard reminders may arrive late. Precise timing requires optional Android alarm access.'),

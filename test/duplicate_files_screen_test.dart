@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _SavedIndex extends DuplicateIndex {
   int scans = 0;
+  bool slow=false;
+  bool stopped=false;
   static const first = DuplicateFile(id:'p1',uri:'one',name:'Motor.pdf',
     path:'Internal/Download',size:100,grid:false);
   static const second = DuplicateFile(id:'p2',uri:'two',name:'Motor Copy.pdf',
@@ -46,6 +48,10 @@ class _SavedIndex extends DuplicateIndex {
     required bool Function() cancelled,void Function(int,int)? progress,
     Duration yieldDelay = const Duration(milliseconds:35),bool force=false,
     String indexEpoch=''}) async {
+    if(slow){
+      await Future<void>.delayed(const Duration(seconds:2));
+      stopped=cancelled();
+    }
     lastForce=force;
     scans++;
     return saved();
@@ -83,6 +89,28 @@ void main() {
     await tester.pumpAndSettle();
     expect(check,findsNothing);
     expect(index.groups.single.files,hasLength(2));
+  });
+
+  testWidgets('ABC pause cancels the in-flight scan and preserves the saved copies',
+      (tester) async {
+    final index = _SavedIndex()..groups.removeLast()..slow=true;
+    var ready = true;
+    await tester.pumpWidget(MaterialApp(home: DuplicateFilesScreen(
+      index: index, phoneEntries: () => [], indexReady: () => ready, indexEpoch: () => '',
+      onOpen: (_) async {}, onLocation: (_) async {}, onDetails: (_) async {},
+      onTrash: (file, keeper, digest) async => file.uri == 'two' && keeper.uri == 'one',
+      onTrashBatchFinished: () async { ready = false; },
+    )));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    await tester.pump();
+    await tester.tap(find.text('Pause'));
+    await tester.pump(const Duration(seconds:3));
+    await tester.pumpAndSettle();
+    expect(index.stopped,isTrue);
+    expect(index.groups.single.files,hasLength(2));
+    expect(find.text('Pause'),findsNothing);
   });
 
   testWidgets('ABC full recheck forces a new scan without removing copies',
