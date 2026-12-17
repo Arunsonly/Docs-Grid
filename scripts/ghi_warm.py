@@ -8,25 +8,30 @@ from android_document_audit import restart
 out=Path('startup-results')
 r={'HOT':[],'WARM':[],'observations':[]}
 def shell(*a): return adb("shell",*a)
-def start():
-    return shell('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',ACTIVITY)
+def start(flags):
+    return shell('am','start','-W','-f',flags,'-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',ACTIVITY)
 def run():
     restart()
-    for value in ['0','1']:
-        shell('settings','put','global','always_finish_activities',value)
-        time.sleep(1)
+    # Recreate the launch activity while retaining the application process.
+    # CLEAR_TASK affects the task stack only, never files or application data.
+    # NO_HISTORY ensures HOME finishes that activity on the disposable AVD.
+    for flags in ['0x10000000', '0x50008000', '0x10008000']:
+        if flags == '0x50008000':
+            start(flags)
+            time.sleep(5)
+        if flags == '0x10008000' and len(r['WARM']) >= 7:
+            break
         for i in range(7):
             pid=shell('pidof',PACKAGE)
             shell('input','keyevent','HOME')
             time.sleep(2)
-            response=start()
-            same=pid and pid==shell('pidof',PACKAGE)
+            response=start(flags)
+            same=bool(pid) and pid==shell('pidof',PACKAGE)
             state=re.search(r'LaunchState:\s*(\w+)',response)[1]
             duration=int(re.search(r'TotalTime:\s*(\d+)',response)[1])
-            r['observations'].append([state,duration,same])
+            r['observations'].append([state,duration,same,flags])
             if same and state in ('HOT','WARM'): r[state].append(duration)
-            time.sleep(2)
-    shell('settings','put','global','always_finish_activities','0')
+            time.sleep(3)
     restart()
     pid=shell('pidof',PACKAGE)
     ui=nodes()
@@ -48,4 +53,3 @@ assert shell('getprop','ro.kernel.qemu')=='1'
 try:run()
 finally:
     (out/'warm.json').write_text(json.dumps(r,indent=2))
-    shell('settings','put','global','always_finish_activities','0')
