@@ -1,0 +1,124 @@
+name: DocsGrid 13001 one-time signed verification
+on:
+  push:
+    branches: [verify/docsgrid-13001-j]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50175598605
+          name: docsgrid-android-release-evaluation-apk
+          path: input
+      - run: |
+          echo "c7d4e22a78c23a4c4ea0eda3c946493c32ff86ca781fd0291846ac1a3ba99e2b  input/app-release.apk" | sha256sum -c
+      - name: Sign and verify permanent release certificate
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${ANDROID_KEYSTORE_BASE64:?Missing keystore}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Missing store password}"
+          : "${ANDROID_KEY_PASSWORD:?Missing key password}"
+          : "${ANDROID_KEY_ALIAS:?Missing alias}"
+          KEY="$(mktemp)"
+          trap 'rm -f "$KEY"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEY"
+          unset ANDROID_KEYSTORE_BASE64
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SIGNER="$(find "$SDK/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          TOOLS="$(dirname "$SIGNER")"
+          mkdir -p signed
+          "$SIGNER" sign --ks "$KEY" --ks-type PKCS12 --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out signed/DocsGrid-signed.apk input/app-release.apk
+          "$SIGNER" verify --verbose --print-certs signed/DocsGrid-signed.apk > signed/signing-verification.txt
+          echo 'APK signing and cryptographic verification completed.'
+          cat signed/signing-verification.txt
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          report = Path('signed/signing-verification.txt').read_text()
+          expected = '6bdcf7b2702812d6bdb38b3dddc45d998004c08dd7935bd9b720b696241b74c8'
+          counts = re.findall(r'^Number of signers: *([0-9]+) *$', report, re.M)
+          digests = re.findall(r'^(?:Signer #1|V[0-9]+(?:\.[0-9]+)* Signer): certificate SHA-256 digest: *([0-9a-fA-F:]+) *$', report, re.M)
+          if counts != ['1'] or not digests or any(d.replace(':', '').lower() != expected for d in digests):
+              raise SystemExit('ERROR: unexpected signer count or certificate fingerprint')
+          print('Permanent certificate fingerprint verified.')
+          PY
+          echo 'Checking APK alignment'
+          "$TOOLS/zipalign" -c -P 16 4 signed/DocsGrid-signed.apk
+          echo 'Checking APK package identity'
+          "$TOOLS/aapt" dump badging signed/DocsGrid-signed.apk > signed/package-verification.txt
+          grep -F "package: name='com.docsgrid.mobile'" signed/package-verification.txt
+          EXPECTED_VERSION_CODE=13001
+          grep -F "versionCode='$EXPECTED_VERSION_CODE'" signed/package-verification.txt
+          sha256sum signed/DocsGrid-signed.apk > signed/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docsgrid-13001-signed
+          path: signed/
+          retention-days: 14
+  verify:
+    needs: sign
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: upgrade, api: 34, command: 'python3 scripts/smoke_android_upgrade.py --input-dir inputs --output evidence/upgrade.json'}
+          - {name: stress, api: 33, command: 'python3 scripts/def_device.py inputs/candidate.apk'}
+          - {name: load, api: 33, command: 'python3 scripts/smoke_android_fresh_grid.py --apk inputs/candidate.apk --output startup-results/fresh-grid.json && python3 scripts/ghi_load.py'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: docsgrid-13001-signed
+          path: signed
+      - uses: actions/download-artifact@v4
+        if: matrix.name == 'upgrade'
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49824476461
+          name: docsgrid-permanent-signed-apk
+          path: baseline
+      - run: |
+          mkdir inputs evidence startup-results
+          sha256sum -c signed/SHA256SUMS
+          cp signed/DocsGrid-signed.apk inputs/candidate.apk
+          sha256sum inputs/candidate.apk > evidence/apk.sha256
+          if test -d baseline; then
+            cp baseline/DocsGrid-signed.apk inputs/previous.apk
+            echo '5fa2dac695a59b04c02d4248bfb52956df9a2054c6cb6e5f22701b9c4cfabc1a  inputs/previous.apk' | sha256sum -c
+            echo "{\"previous_test_sha256\":\"$(sha256sum inputs/previous.apk|cut -d' ' -f1)\",\"candidate_test_sha256\":\"$(sha256sum inputs/candidate.apk|cut -d' ' -f1)\"}" > inputs/prepare.json
+          fi
+          sudo chmod 0666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot -wipe-data
+          script: |
+            adb root
+            adb wait-for-device
+            ${{ matrix.command }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: final-${{ matrix.name }}
+          path: |
+            evidence/
+            startup-results/
+            document-audit/def.json
