@@ -235,6 +235,80 @@ void main() {
     await disposeScreen(tester);
   });
 
+
+  testWidgets('ABC Recent Grid file location opens the correct highlighted PDF',(t) async {
+    await gridPolicy(t);
+    await action(t,'Policy','File Location');
+    await waitFor(t,find.text('Open folder'));
+    await tap(t,find.text('Open folder'));
+    final row=find.byKey(const ValueKey('grid-pdf-policy'));
+    await waitFor(t,row);
+    expect(t.widget<Card>(row).color,Theme.of(t.element(row)).colorScheme.secondaryContainer);
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Recent Grid row long hold and checkbox maintain individual selection',(t) async {
+    await insertPdf('policy','Policy');
+    await insertPdf('other','Invoice');
+    await home(t);
+    await t.longPress(find.byKey(const ValueKey('recent-policy')));
+    await t.pumpAndSettle();
+    await tap(t,find.byTooltip('Clear selection'));
+    await t.longPress(find.text('Invoice.pdf'));
+    await t.pumpAndSettle();
+    expect(find.text('1 selected'),findsOneWidget);
+    await tap(t,find.descendant(of:find.widgetWithText(ListTile,'Policy.pdf'),matching:find.byType(Checkbox)));
+    expect(find.text('2 selected'),findsOneWidget);
+    await disposeScreen(t);
+  });
+
+  for(final phone in [false,true]){
+    testWidgets('ABC horizontal Recent menu details phone=$phone',(t) async {
+      if(phone){await home(t,phone:true);}else{await gridPolicy(t);}
+      await tap(t,find.byTooltip('Switch to grid view'));
+      await action(t,phone?'Phone policy.pdf':'Policy','Details');
+      await waitFor(t,find.text('Full PDF name'));
+      expect(find.textContaining(phone?'Phone policy.pdf':'Policy.pdf'),findsWidgets);
+      await disposeScreen(t);
+    });
+  }
+  testWidgets('ABC Starred Phone list opens and handles long press and details',(t) async {
+    await home(t,phone:true);
+    await PhoneStarRepository.toggle(uri:'content://fixture/a',name:'Phone policy.pdf',folderPath:'Download/Insurance');
+    await tap(t,find.byTooltip('Recent options'));
+    await tap(t,find.text('Starred'));
+    final tile=find.byKey(const ValueKey('phone-starred-content://fixture/a'));
+    await waitFor(t,tile);
+    await action(t,'Phone policy.pdf','Details');
+    await waitFor(t,find.text('Full PDF name'));
+    await tap(t,find.text('Close'));
+    await tap(t,tile);
+    await waitFor(t,find.text('1 selected'));
+    await leaveSelection(t);
+    await t.longPress(tile);
+    await t.pumpAndSettle();
+    expect(find.text('1 selected'),findsOneWidget);
+    expect((await PhoneStarRepository.list()).single['uri'],'content://fixture/a');
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Recent Grid move chooses and confirms a specific destination',(t) async {
+    await gridPolicy(t);
+    await db.insert('folders',{'id':'new-dest','name':'Selected folder','sort_order':0,'created_at':stamp,'updated_at':stamp});
+    await action(t,'Policy','Move to folder');
+    await tap(t,find.text('Destination folder'));
+    await tap(t,find.byKey(const ValueKey('grid-destination-new-dest')));
+    await tap(t,find.byKey(const ValueKey('grid-confirm-destination')));
+    await tap(t,find.widgetWithText(FilledButton,'Move'));
+    for(var i=0;i<80;i++){
+      if((await db.query('documents')).single['folder_id']=='new-dest')break;
+      await t.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:20)));
+      await t.pump(const Duration(milliseconds:50));
+    }
+    expect((await db.query('documents')).single['folder_id'],'new-dest');
+    await disposeScreen(t);
+  });
+
   testWidgets('Recent Grid details opens metadata without changing bytes or identity', (tester) async {
     await gridPolicy(tester);
     final before = await db.query('documents');
@@ -2038,6 +2112,26 @@ void main() {
       await disposeScreen(tester);
     });
 
+
+    testWidgets('ABC choose Phone and an internal subfolder then cancel without moving the Grid PDF',(t) async {
+      await insertPdf('policy','Policy');
+      final before=await db.query('documents');
+      tree[primary]=[{'name':'Reports','uri':'content://fixture/reports','isDirectory':true}];
+      await startHomePhone(t);
+      await bulkTap(t,find.descendant(of:find.byKey(const ValueKey('tour-recent')),matching:find.text('Grid')));
+      await ready(t,()=>find.byTooltip('Actions for Policy').evaluate().isNotEmpty);
+      await action(t,'Policy','Move to folder');
+      await waitFor(t,find.text('Location'));
+      await tap(t,find.descendant(of:find.byType(AlertDialog),matching:find.text('Grid')).first);
+      await tap(t,find.text('Internal storage').last);
+      await tick(t);
+      await tap(t,find.text('Root').first);
+      await tap(t,find.text('Reports').last);
+      await tap(t,find.text('Cancel'));
+      expect(await db.query('documents'),before);
+      expect(count('deletePdf'),0);
+      await disposeScreen(t);
+    });
     testWidgets('ABC Home Grid tile enters folder browser and returns to Home',(tester) async {
       await startHomePhone(tester);
       await bulkTap(tester,find.text('Grid PDFs'));

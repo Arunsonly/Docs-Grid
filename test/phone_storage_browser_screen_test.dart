@@ -1077,6 +1077,18 @@ void main() {
       });
     }
 
+
+    testWidgets('ABC Phone explicit Load more reveals remaining files',(t) async {
+      await mount(t,[for(var i=0;i<61;i++)pdf('content://paged/$i','Contract $i.pdf','Internal/Policies')]);
+      await folder(t,'Policies');
+      t.view.physicalSize=Size(1000,16000*t.view.devicePixelRatio);
+      await t.pumpAndSettle();
+      final next=find.byKey(const ValueKey('phone-next-page'));
+      await press(t,next);
+      expect(next,findsNothing);
+      expect(find.textContaining('Contract '),findsNWidgets(61));
+    });
+
     testWidgets('ABC Phone Clear search restores both matching and hidden siblings',(t) async {
       await mount(t,[pdf('content://a','Alpha.pdf','Internal/Policies'),pdf('content://b','Beta.pdf','Internal/Policies')]);
       await folder(t,'Policies');

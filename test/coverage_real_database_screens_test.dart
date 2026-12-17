@@ -1,3 +1,4 @@
+import 'package:docs_grid/features/documents/presentation/recycle_bin_dialog.dart';
 import 'package:docs_grid/features/documents/presentation/document_expiry_screen.dart';
 import 'package:docs_grid/features/documents/presentation/upcoming_expiry_card.dart';
 import 'dart:io';
@@ -751,6 +752,59 @@ void main() {
     await db.execute('ALTER TABLE $table RENAME TO abc_unavailable');
     try {await during();} finally {await db.execute('ALTER TABLE abc_unavailable RENAME TO $table');}
   }
+
+
+  testWidgets('ABC bin checkboxes and close preserve both items',(t) async {
+    await insertPdf('test','Test');
+    final doc=await DocumentRepository().getById('test');
+    var changes=0;
+    await open(t,Scaffold(body:Builder(builder:(ctx)=>TextButton(onPressed:()=>showDialog<void>(context:ctx,
+      builder:(_)=>RecycleBinDialog(folders:const [{'id':'x','name':'X'}],pdfs:[doc!],
+        inspectFolder:(_) async => {},restoreFolder:(_) async {changes++;},deleteFolder:(_) async {changes++;},
+        restorePdf:(_) async {changes++;},deletePdf:(_) async {changes++;},
+        onChanged:({required bool pdfChanged}) async {changes++;})),child:const Text('Show')))));
+    await tap(t,find.text('Show'));
+    await t.longPress(find.byKey(const ValueKey('recycle-folder-x')));
+    await t.pumpAndSettle();
+    final box=find.byKey(const ValueKey('recycle-pdf-check-test'));
+    await tap(t,box);
+    await tap(t,find.byKey(const ValueKey('recycle-folder-check-x')));
+    expect(t.widget<Checkbox>(box).value,true);
+    final close=find.byKey(const ValueKey('recycle-close'));
+    await tap(t,close);
+    expect(box,findsNothing);
+    await tap(t,close);
+    expect(close,findsNothing);
+    expect(changes,0);
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Smart Collection results retry after unavailable data',(t) async {
+    await insertPdf('important','Important policy');
+    await db.insert('document_tags',{'document_id':'important','tag_id':DocumentDefaults.tagId('Important')});
+    await open(t,const SmartCollectionsScreen());
+    final retry=find.text('Could not load PDFs. Retry');
+    await abcUnavailable('documents',() async {
+      await tap(t,find.text('Important Documents'));
+      await waitFor(t,retry);
+    });
+    await tap(t,retry);
+    await waitFor(t,find.text('Important policy.pdf'));
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Grid explicit paging includes document 61',(t) async {
+    for(var i=0;i<61;i++){await insertPdf('abc$i','Item $i');}
+    await open(t,const Scaffold(body:FoldersScreen()));
+    t.view.physicalSize=const Size(800,15000);
+    await t.pumpAndSettle();
+    await waitFor(t,find.text('Load more PDFs'));
+    await tap(t,find.text('Load more PDFs'));
+    await t.pumpAndSettle();
+    expect(find.text('Load more PDFs'),findsNothing);
+    expect(find.byWidgetPredicate((w)=>w is Card && w.key.toString().contains('grid-pdf-')),findsNWidgets(61));
+    await disposeScreen(t);
+  });
 
   testWidgets('ABC storage refresh keeps the retry state for an offline provider',(t) async {
     await t.pumpWidget(const MaterialApp(home:StorageInformationScreen()));
@@ -1946,6 +2000,19 @@ void main() {
       });
     }
 
+
+    testWidgets('ABC restore detected data opens the previous storage flow',(t) async {
+      final file=oldPdf();
+      final bytes=file.readAsBytesSync();
+      granted=true;
+      await mount(t);
+      await click(t,'Restore My Data');
+      await waitFor(t,find.text('Restore previous DocsGrid data'));
+      expect(count('chooseRecoveryFolder'),0);
+      expect(file.readAsBytesSync(),bytes);
+      await disposeScreen(t);
+    });
+
     for (final denied in [false, true]) {
       testWidgets('Choose another old storage source respects cancel or provider denial: $denied', (tester) async {
         final file = oldPdf();
@@ -2243,6 +2310,20 @@ void main() {
       await disposeScreen(tester);
     });
 
+
+
+    testWidgets('ABC organization explicit next page loads the last policy',(t) async {
+      for(var i=0;i<61;i++){await addPolicy('org-$i','Policy $i');}
+      await showInsurance(t);
+      t.view.physicalSize=const Size(800,13000);
+      await t.pumpAndSettle();
+      await waitFor(t,find.text('Load more PDFs'));
+      await tap(t,find.text('Load more PDFs'));
+      await settleData(t);
+      expect(find.text('Load more PDFs'),findsNothing);
+      expect(find.textContaining('.pdf'),findsNWidgets(61));
+      await disposeScreen(t);
+    });
 
     testWidgets('ABC pin by icon and long hold leave no pin when cancelled',(t) async {
       await addPolicy('org-a','Insurance policy');

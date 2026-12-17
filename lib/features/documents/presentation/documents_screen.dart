@@ -655,6 +655,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     // useful screen wait for a full-library summary query.
     if (_isStartupHome) StartupTimeline.mark('home_summary_start');
     final summaryFuture = _repository.dashboardSummary();
+    // Observe failures immediately, even if the page fails or becomes stale
+    // before the separate summary await below can attach an error handler.
+    summaryFuture.ignore();
     try {
       final page = await _repository.listPage(
         query: _search.text,
@@ -3261,7 +3264,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _moveToFolder(DocumentRecord document) async {
-    final storage = StorageLocationService.instance;
+    final storage = _phoneStorage;
     final gridFolders = await _folderRepository.allFoldersWithPaths();
     final roots = await storage.accessibleStorageRoots();
     if (!mounted) return;
