@@ -70,6 +70,18 @@ class PhoneStorageBrowserScreen extends StatefulWidget {
 }
 
 class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
+  // Row and thumbnail share a single launch while the platform is busy.
+  final _openingUris = <String>{};
+
+  Future<void> _openOnce(String uri, String name) async {
+    if (!_openingUris.add(uri)) return;
+    try {
+      await widget.onOpenPdf(uri, name);
+    } finally {
+      _openingUris.remove(uri);
+    }
+  }
+
   String? _selectedFolderPath;
   String? _focusedPdfUri;
   final Set<String> _selectedPdfUris = <String>{};
@@ -951,7 +963,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
       leading: SelectionPdfPreview(
         selecting: _isSelectingPdfs,
         openEnabled: !_selectionBusy,
-        onOpen: () => unawaited(widget.onOpenPdf(uri, entry['name'] as String)),
+        onOpen: () => unawaited(_openOnce(uri, entry['name'] as String)),
         checkbox: Checkbox(
           key: ValueKey('phone-pdf-checkbox-$uri'),
           value: _selectedPdfUris.contains(uri),
@@ -997,7 +1009,7 @@ class _PhoneStorageBrowserScreenState extends State<PhoneStorageBrowserScreen> {
       onLongPress: () => _startPdfSelection(entry),
       onTap: () => _isSelectingPdfs
           ? _togglePdfSelection(entry)
-          : widget.onOpenPdf(
+          : _openOnce(
               entry['uri'] as String,
               entry['name'] as String,
             ),

@@ -2354,7 +2354,9 @@ class _FoldersScreenState extends State<FoldersScreen>
                         child: InkWell(
                           borderRadius: BorderRadius.circular(8),
                           onTap: _showFolderTree,
-                          child: Padding(
+                          child: Container(
+                            constraints: const BoxConstraints(minHeight: 48),
+                            alignment: AlignmentDirectional.centerStart,
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             child: Row(children: [
                               Flexible(
@@ -2470,7 +2472,7 @@ class _FoldersScreenState extends State<FoldersScreen>
         ),
         if (_ancestors.isNotEmpty && !keyboardVisible)
           SizedBox(
-            height: 44,
+            height: 48,
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12),

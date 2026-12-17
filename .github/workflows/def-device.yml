@@ -410,3 +410,6 @@ jobs:
         with:
           name: docsgrid-upgrade-evidence
           overwrite: true
+          path: upgrade-results/*.json
+          if-no-files-found: warn
+          retention-days: 14

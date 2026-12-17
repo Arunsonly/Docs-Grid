@@ -56,6 +56,17 @@ void main() {
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   setUpAll(() async {
+    final typeface = Platform.environment['DEF_FONT'];
+    if (typeface != null) {
+      for (final family in ['Roboto', 'AuditSans']) {
+        final loader = FontLoader(family)
+          ..addFont(Future.value(ByteData.sublistView(File(typeface).readAsBytesSync())));
+        await loader.load();
+      }
+      final icons = FontLoader('MaterialIcons')
+        ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+      await icons.load();
+    }
     sqfliteFfiInit();
     // The library's supported widget-test factory keeps SQLite calls in the
     // test isolate; exercise production schema and repositories, not mock SQL.
@@ -215,10 +226,10 @@ void main() {
         addTearDown(view.resetDevicePixelRatio);
         final screen = entry.value();
         final key = GlobalKey();
-        final semantics = tester.ensureSemantics();
-        addTearDown(semantics.dispose);
+
         await tester.pumpWidget(RepaintBoundary(key: key, child: MaterialApp(
-          theme: ThemeData(brightness: config.$4),
+          theme: ThemeData(brightness: config.$4,
+              fontFamily: Platform.environment.containsKey('DEF_FONT') ? 'AuditSans' : null),
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(config.$3)),
             child: child!),

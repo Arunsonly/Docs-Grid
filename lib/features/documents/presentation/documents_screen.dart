@@ -3595,15 +3595,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(children: [
-                      Text(_showStarredRecent ? 'Starred' : 'Recent',
-                          style: const TextStyle(fontWeight: FontWeight.w700)),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: AlignmentDirectional.centerEnd,
-                          child: SegmentedButton<String>(
+                    LayoutBuilder(builder: (context, constraints) {
+                      final title = Text(_showStarredRecent ? 'Starred' : 'Recent',
+                          style: const TextStyle(fontWeight: FontWeight.w700));
+                      final storage = SegmentedButton<String>(
                             showSelectedIcon: false,
                             segments: const [
                               ButtonSegment(value: 'phone', label: Text('Phone')),
@@ -3617,10 +3612,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                                 _recentFilter = selection.first;
                               }
                             }),
-                          ),
-                        ),
-                      ),
-                      PopupMenuButton<String>(
+                          );
+                      final options = PopupMenuButton<String>(
                         tooltip: _showStarredRecent ? 'Starred options' : 'Recent options',
                         onSelected: (value) async {
                           if (value == 'starred') {
@@ -3647,8 +3640,20 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                                   const PopupMenuItem(value: 'starred', child: Text('Starred')),
                                 const PopupMenuItem(value: 'refresh', child: Text('Refresh Recent')),
                               ],
-                      ),
-                    ]),
+                      );
+                      // Never shrink the tap area to squeeze all three into one row.
+                      if (constraints.maxWidth < 355 * MediaQuery.textScalerOf(context).scale(1)) {
+                        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                          Row(children: [Expanded(child: title), options]),
+                          storage,
+                        ]);
+                      }
+                      return Row(children: [
+                        Expanded(child: title),
+                        storage,
+                        options,
+                      ]);
+                    }),
                     const SizedBox(height: 8),
                     if (_gridView)
                       _recentHorizontalPanel()

@@ -96,8 +96,7 @@ class _QuickAccessCardState extends State<QuickAccessCard> {
     child: Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(
       crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          const Text('Quick Access', style: TextStyle(fontWeight: FontWeight.w700)),
-          const Spacer(),
+          const Expanded(child: Text('Quick Access', style: TextStyle(fontWeight: FontWeight.w700))),
           PopupMenuButton<String>(
             key: const ValueKey('quick-access-options'),
             tooltip: 'Quick Access options',
