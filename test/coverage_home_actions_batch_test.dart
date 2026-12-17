@@ -293,19 +293,32 @@ void main() {
   });
 
   testWidgets('ABC Recent Grid move chooses and confirms a specific destination',(t) async {
-    await gridPolicy(t);
+    await insertPdf('move-recent', 'Policy');
+    File('${root.path}/move-recent.pdf').writeAsStringSync('%PDF-1.4 move');
+    await home(t, gridId: 'move-recent');
     await db.insert('folders',{'id':'new-dest','name':'Selected folder','sort_order':0,'created_at':stamp,'updated_at':stamp});
     await action(t,'Policy','Move to folder');
     await tap(t,find.text('Destination folder'));
     await tap(t,find.byKey(const ValueKey('grid-destination-new-dest')));
     await tap(t,find.byKey(const ValueKey('grid-confirm-destination')));
     await tap(t,find.widgetWithText(FilledButton,'Move'));
-    for(var i=0;i<80;i++){
-      if((await db.query('documents')).single['folder_id']=='new-dest')break;
-      await t.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:20)));
-      await t.pump(const Duration(milliseconds:50));
+    // The folder ID changes before the source cleanup and journal finalization.
+    // Keep pumping until the move has released ownership of its fixture.
+    Future<bool> complete() async => (await db.query(
+      'file_operation_journal',
+      where: 'resource_key = ? AND state = ?',
+      whereArgs: ['document:move-recent', 'completed'],
+    )).isNotEmpty;
+    for (var i = 0; i < 150 && !await complete(); i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump(const Duration(milliseconds: 50));
     }
-    expect((await db.query('documents')).single['folder_id'],'new-dest');
+    expect(await complete(), isTrue);
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await t.pumpAndSettle();
+    final moved = (await db.query('documents')).single;
+    expect(moved['folder_id'], 'new-dest');
+    expect(File(moved['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 move');
     await disposeScreen(t);
   });
 
