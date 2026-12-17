@@ -45,6 +45,44 @@ jobs:
         run: |
           set -eo pipefail
           flutter test test/major_feature_heap_leak_test.dart test/app_database_migration_test.dart test/app_database_concurrency_test.dart test/document_search_query_test.dart --reporter expanded | tee proof/review.txt
+      - name: Check redaction boundaries with synthetic identifiers and inventory source imports
+        run: |
+          cat > test/ghi_ephemeral_test.dart <<'DART'
+          import 'dart:convert';
+          import 'dart:io';
+          import 'package:flutter_test/flutter_test.dart';
+          import 'package:docs_grid/core/diagnostics/diagnostic_log_store.dart';
+          void main() {
+            test('GHI synthetic privacy observations', () {
+              const inputs = {
+                'single PDF': '/storage/emulated/0/PrivateX1.pdf',
+                'path with spaces': '/storage/emulated/0/My Folder/PrivateX1 Statement.pdf',
+                'quoted path': "Cannot open '/storage/emulated/0/My Folder/PrivateX1 Statement.pdf'",
+                'content URI': 'content://docs/provider/PrivateX1.pdf',
+                'backup name': 'PrivateX1 Final Copy.zip',
+                'token': 'token=PrivateX1',
+              };
+              final seen = <String, bool>{};
+              for (final input in inputs.entries) {
+                final value = DiagnosticLogStore.redact(input.value);
+                seen[input.key] = value.contains('PrivateX1');
+              }
+              File('proof/visible_marker.json').writeAsStringSync(jsonEncode(seen));
+              expect(seen.length, inputs.length);
+            });
+          }
+          DART
+          flutter test test/ghi_ephemeral_test.dart
+          python3 - <<'PY'
+          import re,json,pathlib,collections
+          paths=list(pathlib.Path('.').glob('**/*.dart'))
+          paths=[p for p in paths if p.parts[0] in ('test','lib','integration_test','tool','scripts')]
+          count=collections.Counter()
+          for path in paths:
+              names=set(re.findall(r"""(?:import|export)\s+['"]package:([^/]+)/""",path.read_text()))
+              count.update(names)
+          pathlib.Path('proof/imports.json').write_text(json.dumps(count,indent=2))
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
