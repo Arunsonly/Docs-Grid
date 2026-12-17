@@ -329,11 +329,21 @@ void main() {
     expect(find.textContaining('0 ZIP files'), findsOneWidget);
     await press(t, find.text('Clean'));
     expect(find.text('No manual backups to clean.'), findsOneWidget);
-    await press(t, find.text('Close'));
+    // The indeterminate progress animation runs behind both dialogs until
+    // the user dismisses them. Wait for the button, not for global idleness.
+    Future<void> dismiss(String label) async {
+      final button = find.text(label).hitTestable();
+      expect(button, findsOneWidget);
+      await t.tap(button);
+      await settleData(t);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+    }
+    await dismiss('Close');
     await press(t, find.text('Export'));
     expect(find.text('No manual backups available.'), findsOneWidget);
     expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Continue')).onPressed, isNull);
-    await press(t, find.text('Cancel'));
+    await dismiss('Cancel');
     expect(find.text('Full Backup'), findsOneWidget);
   });
 
