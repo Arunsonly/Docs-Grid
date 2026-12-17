@@ -30,8 +30,9 @@ void main() {
     ).readAsStringSync();
 
     expect(service, contains('await storage.sha256Pdf(destinationUri)'));
-    expect(service, contains('await storage.deletePdf(sourceUri)'));
-    expect(service.indexOf('await storage.deletePdf(sourceUri)'),
+    const guardedDelete = 'await storage.deletePdf(sourceUri, expectedSha256: sourceDigest)';
+    expect(service, contains(guardedDelete));
+    expect(service.indexOf(guardedDelete),
         greaterThan(service.indexOf('await storage.sha256Pdf(destinationUri)')));
     expect(screen.indexOf("value: 'move_phone'"),
         lessThan(screen.indexOf("value: 'move', child: Text('Move to Grid')")));

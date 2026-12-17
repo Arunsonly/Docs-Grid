@@ -1763,7 +1763,9 @@ void main() {
             expect(calls.lastWhere((c) => c.method == 'deletePdf').arguments, {'uri': movedUri});
           } else {
             expect(providerFiles[movedUri]!.readAsBytesSync(), bytes);
-            expect(calls.lastWhere((c) => c.method == 'deletePdf').arguments, {'uri': one});
+            expect(calls.lastWhere((c) => c.method == 'deletePdf').arguments, {
+              'uri': one, 'expectedSha256': sha256.convert(bytes).toString(),
+            });
           }
         }
         expect(await db.query('documents'), isEmpty);
