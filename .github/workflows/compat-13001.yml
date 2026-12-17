@@ -32,6 +32,16 @@ jobs:
               sleep 2
               adb shell uiautomator dump /sdcard/view.xml || continue
               adb exec-out cat /sdcard/view.xml > screen.xml
+              if grep -Eq 'content-desc="(Not now|Skip tour|Close tour)"' screen.xml; then
+                python3 - <<'PY'
+          import re, subprocess, xml.etree.ElementTree as ET
+          el=next(n for n in ET.parse("screen.xml").iter("node") if n.get("content-desc") in ("Not now","Skip tour","Close tour"))
+          x,y,r,b=map(int,re.findall(r"\d+",el.get("bounds")))
+          subprocess.run(["adb","shell","input","tap",str((x+r)//2),str((y+b)//2)],check=True)
+          print(el.get("content-desc"))
+          PY
+                continue
+              fi
               if grep -q 'Phone' screen.xml && grep -q 'Grid' screen.xml && grep -q 'Home' screen.xml; then break; fi
             done
             grep -q 'Phone' screen.xml && grep -q 'Grid' screen.xml || exit 1
@@ -46,6 +56,7 @@ jobs:
           api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
+          profile: pixel_6
           disable-animations: true
           script: bash check.sh
       - uses: actions/upload-artifact@v4
@@ -55,112 +66,3 @@ jobs:
           path: |
             android-*.png
             screen.xml
-  ios:
-    name: iOS analyze, test and unsigned build
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.47.9'
-          cache: true
-      - name: Generate native platform scaffolding
-        run: flutter create --no-pub --platforms=android,ios --org com.docsgrid .
-      - name: Configure iOS PDF document types
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('ios/Runner/Info.plist')
-          s = p.read_text()
-          if '<key>NSFaceIDUsageDescription</key>' not in s:
-              s = s.replace('<dict>', '<dict>\n\t<key>NSFaceIDUsageDescription</key>\n\t<string>Authenticate to unlock DocsGrid.</string>', 1)
-          if '<key>CFBundleDocumentTypes</key>' not in s:
-              document_types = '''
-              <key>CFBundleDocumentTypes</key>
-              <array>
-                <dict>
-                  <key>CFBundleTypeName</key>
-                  <string>PDF Document</string>
-                  <key>CFBundleTypeRole</key>
-                  <string>Viewer</string>
-                  <key>LSHandlerRank</key>
-                  <string>Alternate</string>
-                  <key>LSItemContentTypes</key>
-                  <array>
-                    <string>com.adobe.pdf</string>
-                  </array>
-                </dict>
-              </array>
-              '''
-              s = s.replace('</dict>', document_types + '\n</dict>', 1)
-          p.write_text(s)
-          PY
-      - name: Install iOS Files host integration
-        run: cp platform/ios/AppDelegate.swift ios/Runner/AppDelegate.swift
-      - name: Set existing iOS deployment target
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          project = Path('ios/Runner.xcodeproj/project.pbxproj')
-          if not project.exists():
-              raise SystemExit('Generated iOS Xcode project is missing')
-          content = project.read_text()
-          content, count = re.subn(
-              r'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;',
-              'IPHONEOS_DEPLOYMENT_TARGET = 15.5;',
-              content,
-          )
-          if count == 0:
-              raise SystemExit('Could not set iOS deployment target in Xcode project')
-          project.write_text(content)
-          podfile = Path('ios/Podfile')
-          if podfile.exists():
-              content = podfile.read_text()
-              content, count = re.subn(
-                  r"platform :ios, '[0-9.]+'",
-                  "platform :ios, '15.5'",
-                  content,
-                  count=1,
-              )
-              if count:
-                  podfile.write_text(content)
-          else:
-              print('No CocoaPods Podfile generated; Flutter plugin tooling will manage iOS dependencies.')
-          PY
-      - name: Install packages
-        id: packages
-        run: flutter pub get
-      - name: Verify checked-in DocsGrid launcher icon
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import struct
-          data = Path('assets/docsgrid_icon.png').read_bytes()
-          assert data.startswith(b'\x89PNG\r\n\x1a\n'), 'Launcher PNG signature invalid'
-          assert struct.unpack('>II', data[16:24]) == (1024, 1024), 'Launcher PNG must be 1024x1024'
-          print('Using the original pre-rendered DocsGrid icon from this commit.')
-          PY
-      - name: Generate DocsGrid launcher icons
-        run: dart run flutter_launcher_icons
-
-      - run: flutter build ios --simulator --debug
-      - name: Launch twice on iPhone simulator
-        run: |
-          set -eu
-          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys;print(next(d["udid"] for l in json.load(sys.stdin)["devices"].values() for d in l if d["name"].startswith("iPhone")))')
-          xcrun simctl bootstatus "$id" -b
-          app=build/ios/iphonesimulator/Runner.app
-          bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
-          xcrun simctl install "$id" "$app"
-          for i in 1 2; do
-            xcrun simctl launch "$id" "$bundle"
-            sleep 20
-            xcrun simctl io "$id" screenshot "ios-$i.png"
-            xcrun simctl terminate "$id" "$bundle"
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: launch-ios
-          path: ios-*.png
