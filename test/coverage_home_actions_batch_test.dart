@@ -1647,17 +1647,6 @@ void main() {
       await disposeScreen(tester);
     });
 
-    testWidgets('ABC Home Grid tile enters folder browser and returns to Home',(tester) async {
-      await startHomePhone(tester);
-      await bulkTap(tester,find.text('Grid PDFs'));
-      await ready(tester,()=>find.byType(FoldersScreen).evaluate().length==1);
-      await tester.pageBack();
-      await tick(tester);
-      expect(find.byType(FoldersScreen),findsNothing);
-      expect(find.text('Grid PDFs'),findsOneWidget);
-      await disposeScreen(tester);
-    });
-
     testWidgets('Home Phone details and location display exact source and do not change metadata', (tester) async {
       await startSearch(tester);
       await action(tester, 'Policy one.pdf', 'File Location');
@@ -2015,6 +2004,17 @@ void main() {
       expect(pdfUris(tester),unorderedEquals([one,file.uri.toString()]));
       expect(file.readAsStringSync(),'%PDF-1.4 business');
       expect(await db.query('documents'),isEmpty);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('ABC Home Grid tile enters folder browser and returns to Home',(tester) async {
+      await startHomePhone(tester);
+      await bulkTap(tester,find.text('Grid PDFs'));
+      await ready(tester,()=>find.byType(FoldersScreen).evaluate().length==1);
+      await tester.pageBack();
+      await tick(tester);
+      expect(find.byType(FoldersScreen),findsNothing);
+      expect(find.text('Grid PDFs'),findsOneWidget);
       await disposeScreen(tester);
     });
 

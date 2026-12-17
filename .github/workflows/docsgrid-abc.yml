@@ -33,9 +33,8 @@ jobs:
           dart /tmp/probe/trace_abc.dart
       - name: Run tests
         run: |
-          files=(test/{app_tour,grid_folder_picker,home_organization_card,reminder_inbox_sheet,ui_screen_matrix,coverage_home_actions_batch}_test.dart)
           if [[ "${{ matrix.mode }}" == original ]]; then
-            flutter test --no-pub --machine "${files[@]}" >evidence/tests.jsonl
+            flutter test --no-pub --machine >evidence/tests.jsonl
           else
             mapfile -t widgets < <(grep -rl 'testWidgets(' test --include='*_test.dart')
             flutter test --no-pub --machine "${widgets[@]}" >evidence/tests.jsonl

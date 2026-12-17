@@ -921,6 +921,27 @@ void main() {
       await tester.pump();
     }
 
+
+    for(final option in ['Scan DocsGrid Storage','Choose Folder','PDF folder','Incremental series folder']){
+      testWidgets('ABC Emergency Recovery opens $option and leaves the library intact on cancel',(t) async {
+        final service=_BackupService();
+        await showAndroid(t,service);
+        await tap(t,find.text('Emergency Recovery'));
+        if(option=='Incremental series folder'){
+          await tap(t,find.text('Older backup formats'));
+        }
+        await tap(t,find.text(option));
+        if(option=='PDF folder'){
+          expect(count('choosePdfRecoveryFolder'),1);
+        }else{
+          expect(find.text(option=='Incremental series folder'?'ZIP restore needs storage access':'Allow storage access to restore'),findsOneWidget);
+          await tap(t,find.text('Not now'));
+        }
+        expect(service.scans,0);
+        expect(service.snapshotRestores,0);
+        expect(count('requestAllFilesAccess'),0);
+      });
+    }
     testWidgets('Selected metadata recovery denied permission does not inspect or mutate source', (tester) async {
       final service = _BackupService();
       await showAndroid(tester, service, quickAction: 'restore_selected_portable', source: oldSource);

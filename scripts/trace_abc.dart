@@ -20,7 +20,13 @@ class Probe extends RecursiveAstVisitor<void> {
       inventory.add([id,e.toSource(),call?.beginToken.lexeme,call?.toSource().split('').take(400).join()]);
       if (['onTap','onPressed','onLongPress','onDeleted','onChanged','onSelected','onSubmitted','onDestinationSelected'].contains(k)) {
         final block=e is FunctionExpression ? e.body : null;
-        if(block is BlockFunctionBody){
+        if(e.toSource()=="_toggleDocumentView"){
+          // This unique tear-off is measured at the method entry to retain source contracts.
+          final marker="Future<void> _toggleDocumentView() async {";
+          final source=File(path).readAsStringSync();
+          if(marker.allMatches(source).length!=1) throw StateError(id);
+          edits[source.indexOf(marker)+marker.length]="print('ABC@$id');";
+        } else if(block is BlockFunctionBody){
           edits[block.block.leftBracket.end]="print('ABC@$id');";
         } else {
         final fn=['onTap','onPressed','onLongPress','onDeleted'].contains(k)||e.toSource().startsWith('()')?'_abcTap':'_abcValue';
