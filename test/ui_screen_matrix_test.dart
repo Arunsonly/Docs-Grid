@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:docs_grid/core/storage/storage_location_service.dart';
@@ -251,6 +252,67 @@ void main() {
       });
     }
   }
+
+  testWidgets('DEF keyboard on a compact category dialog saves a single row', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(340, 640);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetViewInsets);
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: CategoriesScreen(categoriesOnly: true))));
+    await settleData(t);
+    await press(t, find.text('Add'));
+    t.view.viewInsets = const FakeViewPadding(bottom: 310);
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'DEF renewal');
+    final save = find.text('Save');
+    await t.ensureVisible(save);
+    await t.pumpAndSettle();
+    expect(t.getBottomRight(save).dy, lessThanOrEqualTo(330));
+    await press(t, save);
+    t.view.resetViewInsets();
+    await settleData(t);
+    expect(find.text('DEF renewal'), findsOneWidget);
+    expect(await t.runAsync(() => db.rawQuery('PRAGMA integrity_check')), [{'integrity_check': 'ok'}]);
+    expect(await t.runAsync(() => db.rawQuery('PRAGMA foreign_key_check')), isEmpty);
+  });
+
+  testWidgets('DEF Phone loading, search, rapid open and retry with long title', (t) async {
+    final pending = Completer<void>();
+    var opens = 0;
+    const title = 'Underwriting guidelines and policy endorsements 2026-27.pdf';
+    Widget phone(bool loading) => MaterialApp(home: Scaffold(body: PhoneStorageBrowserScreen(
+      rootName: 'Internal', embedded: true, isLoading: loading,
+      entries: loading ? const [] : const [
+        {'name': title, 'uri':'content://audit/1', 'folderPath':'Internal/ad', 'sizeBytes': 90},
+      ],
+      onOpenPdf: (uri, name) async {
+        expect(uri, 'content://audit/1');
+        opens++;
+        await pending.future;
+      },
+    )));
+    await t.pumpWidget(phone(true));
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await t.pumpWidget(phone(false));
+    await t.pumpAndSettle();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    await t.enterText(find.byKey(const ValueKey('tour-phone-search')), 'underwriting');
+    await t.pumpAndSettle();
+    final row = find.byKey(const ValueKey('phone-pdf-content://audit/1'));
+    expect(row.hitTestable(), findsOneWidget);
+    for (var i = 0; i < 4; i++) {
+      await t.tap(row);
+      await t.pump(const Duration(milliseconds: 40));
+    }
+    final count = opens;
+    pending.complete();
+    await t.pumpAndSettle();
+    expect(count, 1);
+    await t.tap(row);
+    await t.pumpAndSettle();
+    expect(opens, 2);
+  });
 
   testWidgets('ABC save category using keyboard persists after reopening', (t) async {
     const screen=MaterialApp(home: Scaffold(body:CategoriesScreen(categoriesOnly:true)));
