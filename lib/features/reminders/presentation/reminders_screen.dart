@@ -214,8 +214,10 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
       }
       await _refresh();
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not save reminder: $error')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save reminder: $error')));
+      }
     }
   }
 
@@ -297,7 +299,7 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
       if (snapshot.hasError) return SliverToBoxAdapter(child: Center(child: Text('Could not load reminders: ${snapshot.error}')));
       final items = snapshot.data ?? [];
       if (items.isEmpty) return const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.fromLTRB(16, 24, 16, 100), child: Center(child: Text('No reminders yet. Add a reminder for a date and time.'))));
-      return SliverPadding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 100), child: SliverList.separated(itemCount: items.length,
+      return SliverPadding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 100), sliver: SliverList.separated(itemCount: items.length,
         separatorBuilder: (_, _) => const SizedBox(height: 6), itemBuilder: (context, index) {
           final item = items[index]; final date = item.remindAt;
           final label = '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year} · ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
