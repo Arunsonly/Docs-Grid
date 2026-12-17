@@ -1,4 +1,3 @@
-import 'package:docs_grid/features/documents/presentation/quick_access_card.dart';
 import 'dart:io';
 
 import 'package:docs_grid/core/security/app_lock.dart';
@@ -28,7 +27,20 @@ import 'package:docs_grid/features/documents/presentation/smart_collections_scre
 import 'package:docs_grid/features/folders/presentation/folders_screen.dart';
 import 'package:docs_grid/features/history/presentation/history_screen.dart';
 import 'package:docs_grid/features/reminders/presentation/reminders_screen.dart';
+import 'package:docs_grid/features/documents/presentation/quick_access_card.dart';
+import 'package:docs_grid/features/tools/backup_chain.dart';
 import 'package:docs_grid/features/tools/document_tools_screen.dart';
+import 'package:docs_grid/features/tools/document_tools_service.dart';
+
+class _ArchiveProbe extends DocumentToolsService {
+  bool available = false;
+
+  @override
+  Future<List<BackupChainUsage>> manualBackupUsage() async {
+    if (!available) throw StateError('Folder inaccessible');
+    return const [];
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -306,8 +318,15 @@ void main() {
   });
 
   testWidgets('Backup cleanup and export explain an empty archive directory', (t) async {
-    await t.pumpWidget(const MaterialApp(home: Scaffold(body: DocumentToolsScreen())));
+    final probe = _ArchiveProbe();
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: DocumentToolsScreen(service: probe))));
     await settleData(t);
+    expect(find.textContaining('Backup storage unavailable'), findsOneWidget);
+    expect(find.textContaining('checking availability'), findsNothing);
+    probe.available = true;
+    await press(t, find.byTooltip('Retry backup storage'));
+    expect(find.textContaining('Backup storage unavailable'), findsNothing);
+    expect(find.textContaining('0 ZIP files'), findsOneWidget);
     await press(t, find.text('Clean'));
     expect(find.text('No manual backups to clean.'), findsOneWidget);
     await press(t, find.text('Close'));
@@ -392,4 +411,26 @@ void main() {
       expect(managed, section);
     });
   }
+
+  testWidgets('First launch on compact Home can postpone recovery without a reset', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(340, 740);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(data: MediaQuery.of(context)
+          .copyWith(textScaler: TextScaler.linear(1.25)), child: child!),
+      home: DocsGridHome(darkMode: false, onDarkModeChanged: (_) {}),
+    ));
+    await settleData(t);
+    await press(t, find.text('Later'));
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('docsgrid_restore_prompt_shown'), isNot(true));
+    expect(DateTime.parse(prefs.getString('docsgrid_restore_prompt_snoozed_until')!)
+        .isAfter(DateTime.now()), isTrue);
+    expect(find.byTooltip('Settings'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pump(const Duration(seconds: 3));
+  });
 }

@@ -57,6 +57,8 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
   Map<String, String>? _resumeRecoverySource;
   List<BackupChainUsage> _manualBackupSets = const [];
   bool _backupUsageReady = false;
+  bool _backupUsageFailed = false;
+  int _usageRequest = 0;
   DateTime? _lastDatabaseBackup;
   String? _iosProtectionName;
   String? _iosProtectionError;
@@ -119,17 +121,22 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
   }
 
   Future<void> _refreshBackupUsage() async {
+    final request = ++_usageRequest;
     try {
       final sets = await _tools.manualBackupUsage()
           .timeout(const Duration(seconds: 20));
-      if (mounted) {
-        setState(() {
+      if (!mounted || request != _usageRequest) return;
+      setState(() {
         _manualBackupSets = sets;
         _backupUsageReady = true;
+        _backupUsageFailed = false;
       });
-      }
     } catch (_) {
-      if (mounted) setState(() => _backupUsageReady = false);
+      if (!mounted || request != _usageRequest) return;
+      setState(() {
+        _backupUsageReady = false;
+        _backupUsageFailed = true;
+      });
     }
   }
 
@@ -1297,7 +1304,15 @@ class _DocumentToolsScreenState extends State<DocumentToolsScreen>
                 ? 'Storage used: ${_formatSize(
                       _manualBackupSets.fold<int>(0, (n, e) => n + e.bytes))} · ${_manualBackupSets.fold<int>(
                       0, (n, e) => n + e.files)} ZIP files'
-                : 'Backup storage: checking availability…'),
+                : _backupUsageFailed
+                    ? 'Backup storage unavailable. Check folder access.'
+                    : 'Backup storage: checking availability…'),
+            onTap: _backupUsageFailed && !_busy ? _refreshBackupUsage : null,
+            trailing: _backupUsageFailed ? IconButton(
+              onPressed: _busy ? null : _refreshBackupUsage,
+              tooltip: 'Retry backup storage',
+              icon: const Icon(Icons.refresh),
+            ) : null,
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),

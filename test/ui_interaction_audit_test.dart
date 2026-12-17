@@ -129,8 +129,6 @@ void main() {
   });
 
   testWidgets('Toolbar visual layout, minimum target size and labels survive resize', (t) async {
-    final handle = t.ensureSemantics();
-    addTearDown(handle.dispose);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
