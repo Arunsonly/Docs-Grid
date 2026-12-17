@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
@@ -264,9 +265,32 @@ void main() {
             File('$out/$id.png').writeAsBytesSync(data!.buffer.asUint8List());
             image.dispose();
           });
+          // Flutter's heuristic can choose antialiased edge pixels from a
+          // merged icon + label. Preserve text bounds and actual paint color
+          // so a warning can be checked against the captured background.
+          if (ratio > 1) {
+            final labels = <Map<String, Object>>[];
+            for (final element in find.byType(RichText).evaluate()) {
+              final span = (element.widget as RichText).text;
+              final color = span.style?.color;
+              final render = element.renderObject;
+              if (color == null || render is! RenderBox || !render.hasSize) continue;
+              final bounds = render.localToGlobal(Offset.zero) & render.size;
+              labels.add({
+                'label': span.toPlainText(),
+                'color': color.toARGB32(),
+                'bounds': [bounds.left, bounds.top, bounds.right, bounds.bottom]
+                    .map((v) => (v * ratio).round()).toList(),
+              });
+            }
+            File('$out/$id.json').writeAsStringSync(jsonEncode(labels));
+          }
           if (config.$1 == 390 || config.$1 == 320) {
             for (final check in [labeledTapTargetGuideline, androidTapTargetGuideline, textContrastGuideline]) {
               final result = await check.evaluate(tester);
+              if (check != textContrastGuideline) {
+                expect(result.passed, isTrue, reason: result.reason);
+              }
               if (!result.passed) debugPrint('DEF guideline $id ${check.runtimeType} ${result.reason}');
             }
           }

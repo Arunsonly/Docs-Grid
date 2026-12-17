@@ -11,6 +11,7 @@ a.OUT.mkdir(exist_ok=True)
 adb = a.adb
 report = {'passed': a.checks}
 try:
+    adb("logcat", "-c")
     a.run('grid', sys.argv[1])
     identity = a.record(a.R, True)
     def retain(stage):
@@ -22,6 +23,8 @@ try:
     adb('shell', 'svc', 'wifi', 'disable')
     adb('shell', 'svc', 'data', 'disable')
     retain('offline startup')
+    before = adb("logcat", "-d", "-v", "brief")
+    (a.OUT/"before-reboot.txt").write_text(before)
     adb('reboot')
     time.sleep(6)
     adb('wait-for-device')
@@ -31,12 +34,11 @@ try:
     adb('shell','wm','dismiss-keyguard')
     a.wait('shared volume', lambda: 'auditC.pdf' in adb('shell','ls',a.SRC), 60)
     retain('emulator restart')
-    adb('shell', 'logcat', '-c')
     log = adb('shell','monkey','-p',a.PACKAGE,'-s','12148','--pct-syskeys','0','--pct-appswitch','0','--throttle','100','250')
     (a.OUT/'monkey.txt').write_text(log)
     a.require('Events injected: 250' in log and 'aborted' not in log.lower(), 'Monkey incomplete')
     retain('after 250 events')
-    lines=adb('logcat','-d','-v','brief')
+    lines=before+'\n'+adb('logcat','-d','-v','brief')
     (a.OUT/'runtime.txt').write_text(lines)
     errors=[s for s in lines.splitlines() if re.search(r'ANR in com.docsgrid.mobile|FATAL EXCEPTION|Unhandled Exception|E/flutter.*ERROR:flutter|Fatal signal',s)]
     a.require(not errors, str(errors[:10]))

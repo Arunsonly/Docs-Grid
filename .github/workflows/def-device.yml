@@ -2,7 +2,7 @@ name: DocsGrid DEF device
 on:
   push:
     branches: [audit/abc-12148]
-    paths: ['lib/**', 'platform/**', 'scripts/def_device.py', '.github/workflows/def-device.yml']
+    paths: ['lib/**', 'platform/**', 'scripts/def_device.py', 'scripts/prepare_android_upgrade_apks.py', '.github/workflows/def-device.yml']
 permissions:
   contents: read
   actions: read
