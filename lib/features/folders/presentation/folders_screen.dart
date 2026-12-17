@@ -907,7 +907,7 @@ class _FoldersScreenState extends State<FoldersScreen>
     }
   }
 
-  Future<void> _openFolder(Folder folder) async {
+  Future<void> _openFolder(Folder folder, {List<Folder>? parents}) async {
     setState(() {
       _focusedPdfId = null;
       _focusedPdf = null;
@@ -915,6 +915,11 @@ class _FoldersScreenState extends State<FoldersScreen>
       _selectedFolderIds.clear();
       _isSelectingDocuments = false;
       _selectedDocumentIds.clear();
+      if (parents != null) {
+        _ancestors
+          ..clear()
+          ..addAll(parents);
+      }
       _ancestors.add(folder);
       _currentFolderId = folder.id;
       _currentTitle = folder.name;
@@ -1247,14 +1252,24 @@ class _FoldersScreenState extends State<FoldersScreen>
       _goToRoot();
       return;
     }
-    final selected = folders.where((folder) => folder.id == selectedId).firstOrNull;
+    // A tree jump can skip several levels. Resolve the complete path
+    // from the same snapshot before changing the current folder.
+    final byId = {for (final folder in folders) folder.id: folder};
+    final selected = byId[selectedId];
     if (selected == null) return;
-    final ancestorIndex = _ancestors.indexWhere((folder) => folder.id == selectedId);
-    if (ancestorIndex >= 0) {
-      _goToAncestor(ancestorIndex);
-    } else {
-      await _openFolder(selected);
+    final parents = <Folder>[];
+    final seen = {selected.id};
+    var parentId = selected.parentId;
+    while (parentId != null) {
+      final parent = byId[parentId];
+      if (parent == null || !seen.add(parent.id)) {
+        _message('Folder path unavailable. Refresh and try again.');
+        return;
+      }
+      parents.add(parent);
+      parentId = parent.parentId;
     }
+    await _openFolder(selected, parents: parents.reversed.toList());
   }
 
   Future<void> _createFolder() async {
