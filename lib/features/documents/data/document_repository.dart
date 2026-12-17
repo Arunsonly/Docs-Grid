@@ -738,12 +738,7 @@ class DocumentRepository {
     if (copiedToNewLocation && newStorageUri != sourceUri) {
       // A second logical PDF may intentionally point to the same physical
       // provider item. Never remove bytes another document still references.
-      final otherReferences = await db.query(
-        'documents', columns: ['id'],
-        where: 'id != ? AND storage_uri = ?',
-        whereArgs: [document.id, sourceUri], limit: 1,
-      );
-      if (otherReferences.isNotEmpty) return;
+      if (await _hasOtherReferences(db, document.id, sourceUri)) return;
       try {
         if (sourceIsShared) {
           await storage.deletePdf(sourceUri, expectedSha256: verifiedSourceDigest);
@@ -2510,8 +2505,9 @@ class DocumentRepository {
       await db.transaction((txn) async {
         final existing = await txn.query(
           'documents', columns: ['id'],
-          where: 'id = ? AND deleted_at IS NOT NULL AND source = ?',
-          whereArgs: [document.id, 'phone_storage_recycle_bin'],
+          where: 'id = ? AND deleted_at IS NOT NULL AND source = ? '
+              'AND storage_uri = ? AND sha256 = ?',
+          whereArgs: [document.id, 'phone_storage_recycle_bin', archivedUri, expectedDigest],
           limit: 1,
         );
         if (existing.isEmpty) {
@@ -2546,7 +2542,14 @@ class DocumentRepository {
 
     // Recycle Bin entry has been removed only after a verified Phone restore.
     // Deleting the obsolete Grid archive is best-effort post-commit cleanup.
-    try { await storage.deletePdf(archivedUri); } catch (_) {}
+    try {
+      if (archivedUri != restoredUri &&
+          !await _hasOtherReferences(db, document.id, archivedUri)) {
+        await storage.deletePdf(archivedUri, expectedSha256: expectedDigest);
+      }
+    } catch (_) {
+      // Leave the archive in place if ownership or contents cannot be confirmed.
+    }
     PortableSnapshotEvents.notifyDataChanged(); // Cross-storage restore: conservative fallback.
     await _reconcileReminders();
   }
@@ -2679,6 +2682,28 @@ class DocumentRepository {
     );
   }
 
+  // Active and recycled records can share bytes, including across URI formats.
+  static Future<bool> _hasOtherReferences(
+      Database db, String id, String currentStoragePath) async {
+    final locatorVariants = <String>{currentStoragePath};
+    // Legacy records may store a bare path while new records store file://.
+    // Both identify the same local bytes; neither may be deleted separately.
+    if (currentStoragePath.startsWith('/') ||
+        currentStoragePath.startsWith('file://')) {
+      final localPath = p.normalize(currentStoragePath.startsWith('/')
+          ? currentStoragePath : Uri.parse(currentStoragePath).toFilePath());
+      locatorVariants.add(localPath);
+      locatorVariants.add(Uri.file(localPath).toString());
+    }
+    final placeholders = List.filled(locatorVariants.length, '?').join(',');
+    final otherReferences = await db.query(
+      'documents', columns: ['id'],
+      where: 'id != ? AND storage_uri IN ($placeholders)',
+      whereArgs: [id, ...locatorVariants], limit: 1,
+    );
+    return otherReferences.isNotEmpty;
+  }
+
   Future<void> permanentlyDelete(DocumentRecord document) async {
     await StorageMigrationGate.waitUntilReady();
     final db = await _database.database;
@@ -2727,26 +2752,7 @@ class DocumentRepository {
       whereArgs: [document.id],
     );
 
-    // Another logical record, active or recycled, may own the same bytes.
-    // Match the stored locator just as the verified Move path does. Removing
-    // this recycle entry must not destroy another document's physical PDF.
-    final locatorVariants = <String>{currentStoragePath};
-    // Legacy records may store a bare path while new records store file://.
-    // Both identify the same local bytes; neither may be deleted separately.
-    if (currentStoragePath.startsWith('/') ||
-        currentStoragePath.startsWith('file://')) {
-      final localPath = p.normalize(currentStoragePath.startsWith('/')
-          ? currentStoragePath : Uri.parse(currentStoragePath).toFilePath());
-      locatorVariants.add(localPath);
-      locatorVariants.add(Uri.file(localPath).toString());
-    }
-    final placeholders = List.filled(locatorVariants.length, '?').join(',');
-    final otherReferences = await db.query(
-      'documents', columns: ['id'],
-      where: 'id != ? AND storage_uri IN ($placeholders)',
-      whereArgs: [document.id, ...locatorVariants], limit: 1,
-    );
-    if (otherReferences.isEmpty) {
+    if (!await _hasOtherReferences(db, document.id, currentStoragePath)) {
       await lease.phase('deleting-pdf-bytes');
       // Keep the record until physical deletion succeeds.
       if (currentStoragePath.startsWith('content://') ||

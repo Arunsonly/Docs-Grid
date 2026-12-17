@@ -291,6 +291,25 @@ void main() {
       expect((await destination.lastModified()).toUtc(), stamp);
     });
 
+    test('Grid move retains bytes referenced through a file URI', () async {
+      final source = await _makeExistingPdf(temp);
+      await _insertExistingDocument(db, pdfFile: source);
+      final repo = DocumentRepository(database: AppDatabase.forTesting(() async => db));
+      final before = (await repo.list()).single;
+      await _insertExistingDocument(db, id: 'shared', pdfFile: source);
+      await db.update('documents', {'storage_uri': source.uri.toString()},
+          where: 'id = ?', whereArgs: ['shared']);
+      await db.insert('folders', {
+        'id': 'target', 'name': 'Target', 'sort_order': 0,
+        'created_at': '2026-01-01T00:00:00Z', 'updated_at': '2026-01-01T00:00:00Z',
+      });
+      await repo.moveToFolder(before, 'target');
+      expect(await source.exists(), isTrue);
+      final moved = await repo.getById(before.id);
+      expect(moved!.folderId, 'target');
+      expect(await File(moved.storagePath).readAsBytes(), await source.readAsBytes());
+    });
+
     test('a stale selection rolls back the whole trash operation', () async {
       final source = await _makeExistingPdf(temp);
       await _insertExistingDocument(db, pdfFile: source);
