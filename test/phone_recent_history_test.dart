@@ -14,6 +14,19 @@ void main() {
         'uri': uri, 'name': name, 'openedAt': '2026-11-17T11:00:00Z',
       });
 
+  test('batch archive keeps off-screen history and opaque entries intact', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final keep = [
+      ...List.generate(25, (i) => item('content://media/$i', 'Policy.pdf')),
+      'older metadata', item('', 'Unknown'),
+    ];
+    await prefs.setStringList(PhoneRecentHistory.storageKey, [
+      item('a', 'A'), ...keep, item('b', 'B'), item('a', 'Previous A'),
+    ]);
+    expect(await PhoneRecentHistory.removeMovedSources(['a', 'b', '']), isTrue);
+    expect(prefs.getStringList(PhoneRecentHistory.storageKey), keep);
+  });
+
   test('successful open publishes a durable Recent change to other tabs', () async {
     const uri = 'content://media/external_primary/file/101';
     final observed = PhoneRecentHistory.openedChanges.first.then((_) async {

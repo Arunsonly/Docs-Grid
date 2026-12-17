@@ -15,6 +15,7 @@ void main() {
   late Directory downloads;
   late Directory insurance;
   late File phone;
+  late bool changeBeforeDelete;
   late bool denyOriginalDelete;
   late bool corruptCopiedFile;
   late bool claimAlias;
@@ -35,6 +36,7 @@ void main() {
     await insurance.create();
     phone = File('${downloads.path}/Policy.pdf');
     await phone.writeAsString('%PDF-1.7 unique source');
+    changeBeforeDelete = false;
     denyOriginalDelete = false;
     corruptCopiedFile = false;
     claimAlias = false;
@@ -67,6 +69,12 @@ void main() {
           final destination = File(local(args['uri'] as String));
           if (destination.path == phone.path) {
             sourceDeleteCount++;
+            if (changeBeforeDelete) await phone.writeAsString('%PDF-1.7 edited');
+            final expected = args['expectedSha256'];
+            if (expected != null &&
+                (await sha256.bind(phone.openRead()).first).toString() != expected) {
+              return false;
+            }
             if (denyOriginalDelete) return false;
           }
           if (!await destination.exists()) return false;
@@ -146,6 +154,18 @@ void main() {
     expect(sourceDeleteCount, 0);
     expect(await phone.exists(), isTrue);
     expect(await insurance.list().toList(), isEmpty);
+  });
+
+  test('a late source edit preserves both the edit and the verified copy', () async {
+    changeBeforeDelete = true;
+    await expectLater(const PhonePdfMoveService().move(
+      sourceUri: phone.uri.toString(),
+      displayName: 'Policy.pdf',
+      destinationFolderUri: insurance.uri.toString(),
+    ), throwsStateError);
+    expect(await phone.readAsString(), '%PDF-1.7 edited');
+    final copy = await insurance.list().single;
+    expect(await File(copy.path).readAsString(), '%PDF-1.7 unique source');
   });
 
   test('Move copies, hashes, deletes Phone source and leaves independent Grid copy',

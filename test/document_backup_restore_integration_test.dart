@@ -291,6 +291,22 @@ void main() {
       expect((await destination.lastModified()).toUtc(), stamp);
     });
 
+    test('a stale selection rolls back the whole trash operation', () async {
+      final source = await _makeExistingPdf(temp);
+      await _insertExistingDocument(db, pdfFile: source);
+      await _insertExistingDocument(db, id: 'second', pdfFile: await source.copy('${temp.path}/second.pdf'));
+      final repo = DocumentRepository(database: AppDatabase.forTesting(() async => db));
+      final selection = await repo.list();
+      expect(selection, hasLength(2));
+      await db.update('documents', {'storage_uri': 'changed.pdf'},
+          where: 'id = ?', whereArgs: [selection.last.id]);
+      await expectLater(repo.moveManyToTrash(selection), throwsStateError);
+      expect(await db.query('documents', where: 'deleted_at IS NOT NULL'), isEmpty);
+      await expectLater(repo.moveToTrash(selection.last), throwsStateError);
+      expect(await db.query('documents', where: 'deleted_at IS NOT NULL'), isEmpty);
+      expect(await source.exists(), isTrue);
+    });
+
     test('Same Grid folder is reported as no move in a batch', () async {
       final source = await _makeExistingPdf(temp);
       await _insertExistingDocument(db, pdfFile: source);
@@ -425,6 +441,24 @@ void main() {
       expect(result['sizeBytes'], await copied.length());
       expect(result['lastModified'], (await copied.lastModified()).millisecondsSinceEpoch);
     });
+  });
+
+  test('database retention preserves full and unknown ZIPs in a mixed folder', () async {
+    final first = await service.createBackup(includePdfs: false);
+    final directory = first.parent;
+    final full = await (await _makeBackup(temp)).copy('${directory.path}/DocsGrid_full.zip');
+    final unknown = File('${directory.path}/DocsGrid_unknown.zip');
+    await unknown.writeAsString('unrelated');
+    for (final file in [full, unknown]) {
+      await file.setLastModified(DateTime.utc(2020));
+    }
+    for (var i = 0; i < 14; i++) {
+      await first.copy('${directory.path}/DocsGrid_db_$i.zip');
+    }
+    await service.createBackup(includePdfs: false);
+    expect(await full.exists(), isTrue);
+    expect(await unknown.readAsString(), 'unrelated');
+    expect(await directory.list().where((file) => file.path.endsWith('.zip')).length, 16);
   });
 
   test('interrupted restore removes only its pending copy and preserves complete PDFs', () async {
@@ -1707,6 +1741,9 @@ void main() {
           return Uri.file(destination.path).toString();
         case 'deletePdf':
           final file = File(filePathFor(args['uri'] as String));
+          if (file.path == a.path || file.path == b.path) {
+            expect(args['expectedSha256'], (await sha256.bind(file.openRead()).first).toString());
+          }
           if (await file.exists()) await file.delete();
           return true;
         default:
@@ -1843,7 +1880,10 @@ void main() {
           return destination.uri.toString();
         case 'deletePdf':
           final target = File(local(args['uri'] as String));
-          if (target.path == original.path) originalDeleteCount++;
+          if (target.path == original.path) {
+            expect(args['expectedSha256'], (await sha256.bind(target.openRead()).first).toString());
+            originalDeleteCount++;
+          }
           return target.exists().then((exists) async {
             if (exists) await target.delete();
             return exists;

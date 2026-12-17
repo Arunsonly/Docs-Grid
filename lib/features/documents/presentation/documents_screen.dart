@@ -1574,15 +1574,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         try { await PhoneStarRepository.remove(uri); } catch (_) {}
       }
       await _loadPhoneStarred();
-      final keep = _phoneRecent
-          .where((item) => !movedUris.contains(item['uri']))
-          .toList(growable: false);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(
-        'docsgrid_phone_recent_v1',
-        keep.map(jsonEncode).toList(),
-      );
-      if (mounted) setState(() => _phoneRecent = keep);
+      await _removeTrashedPhoneRecents(movedUris);
       await _scanPhoneStorage(openBrowser: false);
       await _loadTrashSummary();
       await _refreshDashboardSummary();
@@ -1790,10 +1782,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     );
     if (destination == null || !mounted) return false;
     final result = await _repository.moveManyToFolder(selected, destination.isEmpty ? null : destination);
-    if (mounted && (result['moved'] as int? ?? 0) != selected.length) {
+    final moved = result['moved'] as int;
+    if (mounted && (result['failures'] as List<String>).isNotEmpty) {
       _message('Some PDFs could not be moved. Check their storage access.');
+    } else if (mounted && moved == 0) {
+      _message('Selected PDFs are already in this folder.');
     }
-    return (result['moved'] as int? ?? 0) > 0;
+    return moved > 0;
   }
 
   Future<void> _bulkCopyDocuments(List<DocumentRecord> selected) async {
@@ -2062,6 +2057,20 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
+  Future<void> _removeTrashedPhoneRecents(Set<String> uris) async {
+    // The visible list is capped and includes pending relinks. Never persist it.
+    try {
+      await PhoneRecentHistory.removeMovedSources(uris);
+    } catch (_) {
+      if (mounted) _message('PDF archived. Could not update Recent.');
+    }
+    if (!mounted) return;
+    _phoneRecentLoadGeneration++;
+    setState(() => _phoneRecent = _phoneRecent
+        .where((row) => !uris.contains(row['uri'])).toList(growable: false));
+    await _loadPhoneRecent();
+  }
+
   Future<void> _loadPhoneRecent() async {
     final generation = ++_phoneRecentLoadGeneration;
     try {
@@ -2286,7 +2295,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       details: 'The selected PDFs will be hidden from the library. Files are kept in Recycle Bin and can be restored.',
     );
     if (!confirmed) return;
-    await _repository.moveManyToTrash(selected);
+    try {
+      await _repository.moveManyToTrash(selected);
+    } catch (error) {
+      if (mounted) _message('Could not move to Recycle Bin. $error');
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _selectedIds.clear();
@@ -2798,22 +2812,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         retainedGridId: retainedGridId,
         explicitAllCopies: explicitAllCopies,
       );
-      if (!mounted) return false;
       if (moved) {
         try { await PhoneStarRepository.remove(uri); } catch (_) {}
-        await _loadPhoneStarred();
-        final prefs = await SharedPreferences.getInstance();
-        final keep = _phoneRecent
-            .where((item) => item['uri'] != uri)
-            .toList(growable: false);
-        await prefs.setStringList(
-          'docsgrid_phone_recent_v1',
-          keep.map(jsonEncode).toList(),
-        );
-        if (mounted) setState(() => _phoneRecent = keep);
-      } else {
+        await _removeTrashedPhoneRecents({uri});
+        if (mounted) await _loadPhoneStarred();
+      } else if (mounted) {
         _message('A matching PDF already exists in Grid. The Phone original was kept.');
       }
+      if (!mounted) return moved;
       if (!deferDuplicateRefresh) {
         await _scanPhoneStorage(openBrowser: false);
         await _loadTrashSummary();
@@ -3054,15 +3060,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
     }
     if (movedSources.isNotEmpty) {
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        final keep = _phoneRecent.where(
-            (row) => !movedSources.contains(row['uri']))
-            .toList(growable: false);
-        await prefs.setStringList('docsgrid_phone_recent_v1',
-            keep.map(jsonEncode).toList());
-        if (mounted) setState(() => _phoneRecent = keep);
-      } catch (_) {}
+      await _removeTrashedPhoneRecents(movedSources);
       try { await _loadPhoneStarred(); } catch (_) {}
     }
     try {
@@ -3393,7 +3391,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       ),
     );
     if (confirmed != true) return;
-    await _repository.moveToTrash(document);
+    try {
+      await _repository.moveToTrash(document);
+    } catch (error) {
+      if (deferDuplicateRefresh) rethrow;
+      if (mounted) _message('Could not move to Recycle Bin. $error');
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _documents.removeWhere((item) => item.id == document.id);

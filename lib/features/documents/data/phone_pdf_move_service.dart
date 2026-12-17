@@ -86,7 +86,7 @@ class PhonePdfMoveService {
       rethrow;
     }
     try {
-      await storage.deletePdf(sourceUri);
+      await storage.deletePdf(sourceUri, expectedSha256: sourceDigest);
     } catch (error) {
       // The provider may have deleted the source before reporting an error.
       // Keep the VERIFIED destination copy in all cases.

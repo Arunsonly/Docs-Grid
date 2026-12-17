@@ -299,22 +299,28 @@ class PhoneRecentHistory {
   /// A move is considered complete only after the source was deleted by the
   /// storage provider. Remove that *exact* URI without disturbing any other
   /// recent items, including entries in older or unknown formats.
-  static Future<bool> removeMovedSource(String uri) async {
-    if (uri.isEmpty) return false;
+  static Future<bool> removeMovedSource(String uri) => removeMovedSources([uri]);
+
+  static Future<bool> removeMovedSources(Iterable<String> uris) {
+    final targets = uris.where((uri) => uri.isNotEmpty).toSet();
+    if (targets.isEmpty) return Future.value(false);
     return _exclusive(() async {
       final prefs = await SharedPreferences.getInstance();
-      return removeMovedSourceFromPreferences(prefs, uri);
+      return _removeSources(prefs, targets);
     });
   }
 
   static Future<bool> removeMovedSourceFromPreferences(
-      SharedPreferences prefs, String uri) async {
+      SharedPreferences prefs, String uri) => _removeSources(prefs, {uri});
+
+  static Future<bool> _removeSources(
+      SharedPreferences prefs, Set<String> targets) async {
     final saved = prefs.getStringList(storageKey) ?? const <String>[];
     final kept = <String>[];
     for (final raw in saved) {
       try {
         final decoded = jsonDecode(raw);
-        if (decoded is Map && decoded['uri'] == uri) continue;
+        if (decoded is Map && targets.contains(decoded['uri'])) continue;
       } catch (_) {
         // Unknown older preference entries should be left untouched.
       }

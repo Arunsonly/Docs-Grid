@@ -946,12 +946,12 @@ class DocumentToolsService {
       files.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
       var retained = 0;
       for (final file in files) {
-        if (file.path == newestPath || retained < keep) {
-          retained++;
-          continue;
-        }
+        if (file.path == newestPath) continue;
         try {
-          // Never prune an archive until the new archive has passed validation.
+          // Legacy storage can put full and database backups in one directory.
+          // Unknown, unreadable and full archives must never count or expire.
+          if (await _readPortableBackupType(file) != 'database') continue;
+          if (++retained < keep) continue; // Reserve one slot for newestPath.
           await file.delete();
         } catch (_) {
           // Retention is best-effort; failed cleanup never invalidates a backup.

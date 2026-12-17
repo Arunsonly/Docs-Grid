@@ -1746,7 +1746,12 @@ class _FoldersScreenState extends State<FoldersScreen>
     final selected = all.where((d) => _selectedDocumentIds.contains(d.id))
         .toList();
     if (selected.isEmpty) return;
-    await _documents.moveManyToTrash(selected);
+    try {
+      await _documents.moveManyToTrash(selected);
+    } catch (error) {
+      if (mounted) _message('Could not move to Recycle Bin. $error');
+      return;
+    }
     if (!mounted) return;
     _clearDocumentSelection();
     await _refresh();
