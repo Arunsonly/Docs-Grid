@@ -1,0 +1,52 @@
+name: GHI dependency provenance and heap
+on:
+  push:
+    branches: [audit/abc-12148]
+    paths: ['.github/workflows/ghi-review.yml']
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - run: |
+          mkdir -p proof
+          flutter create --no-pub --platforms=android,ios --org com.docsgrid .
+          flutter pub get
+          sudo apt-get install -y libsqlite3-dev
+      - name: Map the local iOS pod to its resolved pub archive
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,re,hashlib,urllib.parse
+          packages=json.loads(Path('.dart_tool/package_config.json').read_text())['packages']
+          root=Path(urllib.parse.unquote(urllib.parse.urlparse(next(p['rootUri'] for p in packages if p['name']=='open_filex')).path))
+          lock=Path('pubspec.lock').read_text().split('  open_filex:\n',1)[1].split('\n  path:',1)[0]
+          version=re.search('version: "([^"]+)"',lock)[1]
+          assert root.name=='open_filex-'+version
+          assert (root/'ios').is_dir()
+          ios=[p for p in (root/'ios').rglob('*') if p.is_file()]
+          inventory={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in ios}
+          Path('proof/source.json').write_text(json.dumps({'package':root.name,'files':inventory,'resolution':lock[:300]},indent=2))
+          manifest=next(p for p in ios if p.suffix=='.podspec')
+          assert '0.0.2' in manifest.read_text()
+          Path('proof/ios.txt').write_text('\n'.join(p.read_text() for p in ios if p.suffix in ['.podspec','.m','.swift','.h']))
+          Path('proof/query.json').write_text(json.dumps({'package':{'ecosystem':'Pub','name':'open_filex'},'version':version}))
+          PY
+          curl -fsS --retry 3 -H 'Content-Type: application/json' --data @proof/query.json https://api.osv.dev/v1/query >proof/advisories.json
+          python3 -c 'import json; assert not json.load(open("proof/advisories.json")).get("vulns")'
+      - name: Verify leak tracking and query plans
+        if: always()
+        run: |
+          set -eo pipefail
+          flutter test test/major_feature_heap_leak_test.dart test/app_database_migration_test.dart test/app_database_concurrency_test.dart test/document_search_query_test.dart --reporter expanded | tee proof/review.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghi-review
+          path: proof
