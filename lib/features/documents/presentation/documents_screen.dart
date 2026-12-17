@@ -3582,21 +3582,27 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                     Row(children: [
                       Text(_showStarredRecent ? 'Starred' : 'Recent',
                           style: const TextStyle(fontWeight: FontWeight.w700)),
-                      const Spacer(),
-                      SegmentedButton<String>(
-                        showSelectedIcon: false,
-                        segments: const [
-                          ButtonSegment(value: 'phone', label: Text('Phone')),
-                          ButtonSegment(value: 'grid', label: Text('Grid')),
-                        ],
-                        selected: {_showStarredRecent ? _starredFilter : _recentFilter},
-                        onSelectionChanged: (selection) => setState(() {
-                          if (_showStarredRecent) {
-                            _starredFilter = selection.first;
-                          } else {
-                            _recentFilter = selection.first;
-                          }
-                        }),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: SegmentedButton<String>(
+                            showSelectedIcon: false,
+                            segments: const [
+                              ButtonSegment(value: 'phone', label: Text('Phone')),
+                              ButtonSegment(value: 'grid', label: Text('Grid')),
+                            ],
+                            selected: {_showStarredRecent ? _starredFilter : _recentFilter},
+                            onSelectionChanged: (selection) => setState(() {
+                              if (_showStarredRecent) {
+                                _starredFilter = selection.first;
+                              } else {
+                                _recentFilter = selection.first;
+                              }
+                            }),
+                          ),
+                        ),
                       ),
                       PopupMenuButton<String>(
                         tooltip: _showStarredRecent ? 'Starred options' : 'Recent options',
