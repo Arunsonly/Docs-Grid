@@ -77,8 +77,13 @@ def bench():
     r['surface_timestamps']=sorted(frames)
     (out/'gfx.txt').write_text(shell('dumpsys','gfxinfo',PACKAGE,'framestats'))
     r['thumbnail_log_count']=log().count('DOCSGRID_THUMBNAIL')
-    shell('input','keyevent','HOME')
+    # RUNNING_CRITICAL is a foreground signal. HOME can already set a
+    # background trim level and make Android reject a foreground request.
     shell('am','send-trim-memory',PACKAGE,'RUNNING_CRITICAL')
+    r['foreground_trim_sent']=True
+    time.sleep(1)
+    alive()
+    shell('input','keyevent','HOME')
     time.sleep(5)
     shell('am','start','-W','-n',ACTIVITY)
     time.sleep(3)
