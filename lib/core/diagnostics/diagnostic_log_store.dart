@@ -43,15 +43,18 @@ class DiagnosticLogStore {
         ? '${error.code}: ${error.message ?? 'Storage operation failed'}'
         : error.toString();
     var value = raw.replaceAll(RegExp(r'[\r\n\t]+'), ' ');
-    value = value.replaceAll(
-        RegExp(r'(?:content|file)://[^\s,;]+', caseSensitive: false),
-        '[storage URI]');
-    value = value.replaceAll(
-        RegExp(r'/(?:storage|data|mnt|sdcard|emulated|Android)/[^\s,;]+',
-            caseSensitive: false), '[storage path]');
-    value = value.replaceAll(
-        RegExp(r'\b[^\s/\\,:;]+\.(?:pdf|zip|jpg|jpeg|png|db|sqlite)\b',
-            caseSensitive: false), '[file]');
+    // A filename may contain spaces, punctuation, or other delimiters. Do
+    // not guess where the user's name ends and the diagnostic text begins.
+    if (RegExp(
+      r'(?:content|file)://|/(?:storage|data|mnt|sdcard|emulated|Android|private|var|Users)/|\.(?:pdf|zip|jpg|jpeg|png|db|sqlite)\b',
+      caseSensitive: false,
+    ).hasMatch(value)) {
+      final code = error is PlatformException &&
+              RegExp(r'^[A-Z][A-Z0-9_]{0,48}$').hasMatch(error.code)
+          ? error.code
+          : 'File operation';
+      return '$code: [file details hidden]';
+    }
     value = value.replaceAll(RegExp(r"'[^']{1,200}'"), '[item]');
     value = value.replaceAll(RegExp(r'"[^"]{1,200}"'), '[item]');
     value = value.replaceAll(RegExp(r'\b\d{10,}\b'), '[number]');

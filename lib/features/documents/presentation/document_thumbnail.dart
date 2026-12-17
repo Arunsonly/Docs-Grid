@@ -498,11 +498,9 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
           if (await partial.exists()) await partial.delete();
         } catch (_) {}
       }
-    } catch (error, trace) {
-      // Include the exception message in debug logs; the old runtimeType-only
-      // log obscured the Android storage permission/verification root cause.
-      debugPrint('DocsGrid PDF preview failed: $error');
-      debugPrintStack(stackTrace: trace);
+    } catch (error) {
+      // Provider exceptions can include document names, paths and URIs.
+      debugPrint('DocsGrid PDF preview failed: ${error.runtimeType}');
       return null;
     } finally {
       if (page != null) {

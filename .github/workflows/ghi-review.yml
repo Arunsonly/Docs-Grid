@@ -69,6 +69,7 @@ jobs:
               }
               File('proof/visible_marker.json').writeAsStringSync(jsonEncode(seen));
               expect(seen.length, inputs.length);
+              expect(seen.values, everyElement(isFalse));
             });
           }
           DART
