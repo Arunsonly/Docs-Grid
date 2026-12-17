@@ -2,6 +2,7 @@ name: DocsGrid ABC audit
 on:
   push:
     branches: [audit/abc-12148]
+    paths: ["test/**", "lib/**", ".github/workflows/docsgrid-abc.yml"]
 permissions:
   contents: read
 jobs:

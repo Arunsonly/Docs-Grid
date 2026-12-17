@@ -1,0 +1,412 @@
+name: DocsGrid DEF device
+on:
+  push:
+    branches: [audit/abc-12148]
+    paths: ['lib/**', 'platform/**', 'scripts/def_device.py', '.github/workflows/def-device.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Generate native platform scaffolding
+        run: flutter create --no-pub --platforms=android,ios --org com.docsgrid .
+      - name: Cache Gradle distributions and dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}-9.3.1-kotlin-resolution-v2
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - name: Cache checksum-pinned Kotlin compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/docsgrid/kotlin
+          key: docsgrid-kotlin-compiler-2.2.21-sha256-9588fa696ac5507af764fd5660df6894185e12704ec1bc3f5cb772af4987f295
+      - name: Configure verified Kotlin compiler mirror
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          ARTIFACT='org/jetbrains/kotlin/kotlin-compiler-embeddable/2.2.21/kotlin-compiler-embeddable-2.2.21.jar'
+          EXPECTED='9588fa696ac5507af764fd5660df6894185e12704ec1bc3f5cb772af4987f295'
+          # Restore caches before this step. A verified existing compiler
+          # needs no extra request to a rate-limited dependency server.
+          mkdir -p "$HOME/.cache/docsgrid/kotlin"
+          VERIFIED="$HOME/.cache/docsgrid/kotlin/kotlin-compiler-embeddable-2.2.21.jar"
+          verify_compiler() {
+            printf '%s  %s\n' "$EXPECTED" "$1" | sha256sum --check --status
+          }
+          MIRROR='https://repo.maven.apache.org/maven2/'
+          if ! verify_compiler "$VERIFIED" 2>/dev/null; then
+            rm -f "$VERIFIED"
+            while IFS= read -r -d '' candidate; do
+              if verify_compiler "$candidate"; then
+                cp "$candidate" "$VERIFIED"
+                break
+              fi
+            done < <(find "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/2.2.21" -name 'kotlin-compiler-embeddable-2.2.21.jar' -type f -print0 2>/dev/null || true)
+          fi
+          if ! verify_compiler "$VERIFIED" 2>/dev/null; then
+            TEMP="$(mktemp)"
+            trap 'rm -f "$TEMP"' EXIT
+            for candidate in 'https://repo.maven.apache.org/maven2/' 'https://repo1.maven.org/maven2/' 'https://maven-central.storage-download.googleapis.com/maven2/'; do
+              echo "Checking Kotlin artifact source: $candidate"
+              if curl --fail --location --silent --show-error --connect-timeout 15 --max-time 180 --retry 1 --retry-delay 3 "$candidate$ARTIFACT" -o "$TEMP" &&
+                 verify_compiler "$TEMP"; then
+                mv "$TEMP" "$VERIFIED"
+                MIRROR="$candidate"
+                break
+              fi
+            done
+          fi
+          verify_compiler "$VERIFIED"
+          # Compiler cache validation is not proof that the Kotlin Gradle
+          # plugin repository is currently reachable. Probe the actual plugin
+          # implementation POM used by Flutter's included Gradle build.
+          PLUGIN_POM='org/jetbrains/kotlin/kotlin-gradle-plugin/2.2.20/kotlin-gradle-plugin-2.2.20.pom'
+          for candidate in "$MIRROR" 'https://repo.maven.apache.org/maven2/' 'https://repo1.maven.org/maven2/' 'https://maven-central.storage-download.googleapis.com/maven2/'; do
+            if curl --fail --location --silent --show-error --connect-timeout 5 --max-time 15 "$candidate$PLUGIN_POM" | grep -q '<artifactId>kotlin-gradle-plugin</artifactId>'; then
+              MIRROR="$candidate"
+              break
+            fi
+          done
+          echo "Kotlin Gradle plugin preferred Maven source: $MIRROR"
+          echo "DOCSGRID_KOTLIN_MIRROR=$MIRROR" >> "$GITHUB_ENV"
+          echo 'Kotlin 2.2.21 compiler SHA-256 verified.'
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/docsgrid-kotlin-mirror.gradle" <<'GRADLE'
+          def addKotlinMirrors = { repositories ->
+            def mirrors = [
+              System.getenv('DOCSGRID_KOTLIN_MIRROR') ?: 'https://repo.maven.apache.org/maven2/',
+              'https://repo.maven.apache.org/maven2/',
+              'https://repo1.maven.org/maven2/',
+              'https://maven-central.storage-download.googleapis.com/maven2/'
+            ].unique()
+            mirrors.eachWithIndex { source, index ->
+              def repoName = index == 0 ? 'docsGridVerifiedKotlinMirror' : "docsGridKotlinFallback${index}"
+              if (!repositories.find { it.name == repoName }) {
+                repositories.maven {
+                  name = repoName
+                  url = uri(source)
+                  content { includeGroupByRegex('org\\.jetbrains\\.kotlin(\\..*)?') }
+                }
+              }
+            }
+          }
+          gradle.beforeSettings { settings ->
+            // Resolve the exact requested Kotlin JVM plugin implementation
+            // directly rather than relying on its separate marker artifact.
+            // Keep the Flutter/Gradle-selected version unchanged.
+            settings.pluginManagement.resolutionStrategy.eachPlugin {
+              if (requested.id.id == 'org.jetbrains.kotlin.jvm' && requested.version) {
+                useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:${requested.version}")
+              }
+            }
+            // Apply to the root and Flutter's included Gradle builds.
+            addKotlinMirrors(settings.pluginManagement.repositories)
+            addKotlinMirrors(settings.dependencyResolutionManagement.repositories)
+            settings.pluginManagement.repositories {
+              gradlePluginPortal()
+              google()
+              mavenCentral()
+            }
+            settings.dependencyResolutionManagement.repositories {
+              google()
+              mavenCentral()
+            }
+          }
+          GRADLE
+      - name: Route Gradle distribution through the official direct download host
+        if: runner.os == 'Linux'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          wrapper = Path('android/gradle/wrapper/gradle-wrapper.properties')
+          if not wrapper.exists():
+              raise SystemExit('Gradle wrapper properties were not generated')
+          content = wrapper.read_text()
+          match = re.search(r'(?m)^distributionUrl=(.+)$', content)
+          if not match:
+              raise SystemExit('Gradle distributionUrl is missing')
+          url = match.group(1).replace(r'\:', ':')
+          filename = url.rsplit('/', 1)[-1]
+          if (not filename.startswith('gradle-') or not filename.endswith('.zip') or
+                  '/' in filename or '\\' in filename):
+              raise SystemExit('Unexpected Gradle distribution filename: ' + filename)
+          direct_url = r'https\://downloads.gradle.org/distributions/' + filename
+          content = content[:match.start(1)] + direct_url + content[match.end(1):]
+          wrapper.write_text(content)
+          print('Using official direct Gradle distribution: ' + direct_url)
+          PY
+      - name: Use non-conflicting DocsGrid Android package ID
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          candidates = [Path('android/app/build.gradle.kts'), Path('android/app/build.gradle')]
+          gradle = next((p for p in candidates if p.exists()), None)
+          if gradle is None:
+              raise SystemExit('Android app Gradle file was not generated')
+          source = gradle.read_text()
+          if gradle.suffix == '.kts':
+              source, count = re.subn(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "com.docsgrid.mobile"', source, count=1)
+          else:
+              source, count = re.subn(r'applicationId\s+"[^"]+"', 'applicationId "com.docsgrid.mobile"', source, count=1)
+          if count != 1:
+              raise SystemExit('Could not set stable DocsGrid applicationId')
+          gradle.write_text(source)
+          print('Android applicationId: com.docsgrid.mobile')
+          PY
+      - name: Set DocsGrid app display name on Android and iOS
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          android = Path('android/app/src/main/AndroidManifest.xml')
+          text = android.read_text()
+          text, count = re.subn(r'<application([^>]*?)android:label="[^"]*"',
+                                r'<application\1android:label="DocsGrid"', text, count=1)
+          if count != 1:
+              raise SystemExit('Could not set Android application label')
+          # Request Android's optional Keep app data choice during uninstall.
+          # The choice is OS-controlled and does not guarantee shared media survival.
+          if 'android:hasFragileUserData=' not in text:
+              text = text.replace('android:label="DocsGrid"',
+                                  'android:label="DocsGrid" android:hasFragileUserData="true"', 1)
+          if 'android:hasFragileUserData="true"' not in text:
+              raise SystemExit('DocsGrid fragile-user-data manifest setting was not applied')
+          android.write_text(text)
+          ios = Path('ios/Runner/Info.plist')
+          text = ios.read_text()
+          if '<key>CFBundleDisplayName</key>' in text:
+              text = re.sub(r'<key>CFBundleDisplayName</key>\s*<string>.*?</string>',
+                            '<key>CFBundleDisplayName</key>\n\t<string>DocsGrid</string>', text, count=1, flags=re.S)
+          else:
+              text = text.replace('</dict>', '<key>CFBundleDisplayName</key>\n\t<string>DocsGrid</string>\n</dict>', 1)
+          ios.write_text(text)
+          PY
+      - name: Set Android compile SDK for image cropper dependencies
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          candidates = [Path('android/app/build.gradle.kts'), Path('android/app/build.gradle')]
+          gradle = next((p for p in candidates if p.exists()), None)
+          if gradle is None:
+              raise SystemExit('Flutter did not generate android/app/build.gradle(.kts)')
+          s = gradle.read_text()
+          if gradle.suffix == '.kts':
+              s, count = re.subn(r'compileSdk\s*=\s*(?:flutter\.compileSdkVersion|[0-9]+)', 'compileSdk = 36', s, count=1)
+          else:
+              s, count = re.subn(r'compileSdkVersion\s+(?:flutter\.compileSdkVersion|[0-9]+)', 'compileSdkVersion 36', s, count=1)
+          if count != 1:
+              raise SystemExit(f'Could not locate compileSdk declaration in {gradle}')
+          gradle.write_text(s)
+          print(f'Configured app compileSdk 36 in {gradle}')
+          PY
+      - name: Enable Android core library desugaring for scheduled notifications
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          candidates = [Path('android/app/build.gradle.kts'), Path('android/app/build.gradle')]
+          gradle = next((p for p in candidates if p.exists()), None)
+          if gradle is None:
+              raise SystemExit('Flutter did not generate android/app/build.gradle(.kts)')
+          s = gradle.read_text()
+          if gradle.suffix == '.kts':
+              if 'isCoreLibraryDesugaringEnabled' not in s:
+                  s, count = re.subn(r'(compileOptions\s*\{)', r'\1\n        isCoreLibraryDesugaringEnabled = true', s, count=1)
+                  if count != 1:
+                      raise SystemExit('Could not locate Android compileOptions block')
+              dependency = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
+          else:
+              if 'coreLibraryDesugaringEnabled' not in s:
+                  s, count = re.subn(r'(compileOptions\s*\{)', r'\1\n        coreLibraryDesugaringEnabled true', s, count=1)
+                  if count != 1:
+                      raise SystemExit('Could not locate Android compileOptions block')
+              dependency = "coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+          if dependency not in s:
+              match = re.search(r'dependencies\s*\{', s)
+              if match:
+                  s = s[:match.end()] + '\n    ' + dependency + s[match.end():]
+              else:
+                  s += '\ndependencies {\n    ' + dependency + '\n}\n'
+          gradle.write_text(s)
+          print(f'Enabled core library desugaring in {gradle}')
+          PY
+      - name: Configure Android storage and notification permissions
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          marker = '<application'
+          permissions = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    '
+          # DocsGrid manages PDFs, not image, video or audio libraries.
+          # Suppress transitive library declarations at manifest merge time.
+          # Keep All Files Access and legacy storage permissions unchanged.
+          if 'xmlns:tools=' not in s:
+              s = s.replace('<manifest', '<manifest xmlns:tools="http://schemas.android.com/tools"', 1)
+          for media in ('IMAGES', 'VIDEO', 'AUDIO'):
+              permissions += f'<uses-permission android:name="android.permission.READ_MEDIA_{media}" tools:node="remove"/>\n    '
+          if marker not in s:
+              raise SystemExit('Missing Android application manifest marker')
+          s = s.replace(marker, permissions + marker, 1)
+          receivers = '''\n    <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"/>\n    <receiver android:enabled="true" android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">\n        <intent-filter>\n            <action android:name="android.intent.action.BOOT_COMPLETED"/>\n            <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>\n            <action android:name="android.intent.action.QUICKBOOT_POWERON"/>\n        </intent-filter>\n    </receiver>\n    '''
+          if 'ScheduledNotificationReceiver' not in s:
+              s = s.replace('</application>', receivers + '\n</application>', 1)
+          # Make DocsGrid appear in Android's Share sheet for PDF attachments.
+          # The incoming URI is granted by the sending app; users can then
+          # choose DocsGrid and import the shared PDF from the picker.
+          if 'android.intent.action.SEND' not in s:
+              share_filter = '''
+                  <intent-filter>
+                      <action android:name="android.intent.action.SEND"/>
+                      <category android:name="android.intent.category.DEFAULT"/>
+                      <data android:mimeType="application/pdf"/>
+                  </intent-filter>
+                  <intent-filter>
+                      <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                      <category android:name="android.intent.category.DEFAULT"/>
+                      <data android:mimeType="application/pdf"/>
+                  </intent-filter>
+              '''
+              s = s.replace('</activity>', share_filter + '\n            </activity>', 1)
+          # Share only this explicitly scoped cache directory with chosen
+          # Android PDF readers. Never publish the whole app cache.
+          provider = '''
+              <provider
+                  android:name="androidx.core.content.FileProvider"
+                  android:authorities="${applicationId}.docsgrid_grid_pdf"
+                  android:exported="false"
+                  android:grantUriPermissions="true">
+                  <meta-data
+                      android:name="android.support.FILE_PROVIDER_PATHS"
+                      android:resource="@xml/docsgrid_grid_pdf_paths" />
+              </provider>
+          '''
+          if 'docsgrid_grid_pdf_paths' not in s:
+              s = s.replace('</application>', provider + '\n</application>', 1)
+          p.write_text(s)
+          paths = Path('android/app/src/main/res/xml/docsgrid_grid_pdf_paths.xml')
+          paths.parent.mkdir(parents=True, exist_ok=True)
+          paths.write_text('''<?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <cache-path name="grid_pdf" path="docsgrid_grid_pdf/" />
+          </paths>
+          ''')
+          PY
+      - name: Install Android SAF host integration
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p android/app/src/main/kotlin/com/docsgrid/docs_grid
+          cp platform/android/MainActivity.kt android/app/src/main/kotlin/com/docsgrid/docs_grid/MainActivity.kt
+      - name: Install packages
+        id: packages
+        run: flutter pub get
+      - name: Internal test build
+        run: |
+          flutter build apk --release --build-number=13001 || flutter build apk --release --build-number=13001
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docsgrid-android-release-evaluation-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 2
+  device:
+    runs-on: ubuntu-24.04
+    needs: android
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: docsgrid-android-release-evaluation-apk
+          path: artifacts/release
+      - run: sudo chmod 0666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot -wipe-data
+          script: |
+            adb root
+            adb wait-for-device
+            python3 scripts/def_device.py artifacts/release/app-release.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: device
+          path: document-audit/
+  android_upgrade:
+    name: Android in-place upgrade and data retention
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download verified candidate APK
+        uses: actions/download-artifact@v4
+        with:
+          name: docsgrid-android-release-evaluation-apk
+          path: artifacts/release
+      - name: Prepare previous authentic release and disposable upgrade signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/prepare_android_upgrade_apks.py --candidate artifacts/release/app-release.apk --output-dir upgrade-input
+      - name: Enable hardware-accelerated Android virtualization
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          # Hosted runner images do not always run a persistent udev daemon.
+          # These two commands may fail even when /dev/kvm exists and is usable.
+          sudo udevadm control --reload-rules || echo 'udev reload unavailable; checking device directly'
+          sudo udevadm trigger --name-match=kvm || echo 'udev trigger unavailable; checking device directly'
+          if ! test -c /dev/kvm; then
+            echo '::error::This Linux runner does not expose /dev/kvm; emulator benchmark cannot run.'
+            ls -l /dev/kvm || true
+            exit 1
+          fi
+          # Same effective permission as the udev rule, on this disposable CI VM.
+          sudo chmod 0666 /dev/kvm
+          ls -l /dev/kvm
+          if ! test -r /dev/kvm || ! test -w /dev/kvm; then
+            echo '::error::KVM exists, but the CI runner cannot read/write it.'
+            exit 1
+          fi
+      - name: Verify in-place upgrade, permission recovery and force-stop retention
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot -wipe-data
+          script: python3 scripts/smoke_android_upgrade.py --input-dir upgrade-input --output upgrade-results/upgrade.json
+      - name: Upload upgrade evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docsgrid-upgrade-evidence
+          overwrite: true
