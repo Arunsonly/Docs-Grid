@@ -1,0 +1,42 @@
+name: DocsGrid ABC audit
+on:
+  push:
+    branches: [audit/abc-12148]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [original, trace]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - run: |
+          mkdir -p evidence
+          flutter create --no-pub --platforms=android,ios --org com.docsgrid .
+          flutter pub get
+          sudo apt-get install -y libsqlite3-dev
+      - name: Instrument temporary checkout
+        if: matrix.mode == 'trace'
+        run: |
+          mkdir /tmp/probe
+          cp scripts/trace_abc.dart /tmp/probe/
+          printf 'name: probe\nenvironment:\n  sdk: ^3.9.0\ndependencies:\n  analyzer: 8.4.1\n' >/tmp/probe/pubspec.yaml
+          (cd /tmp/probe && dart pub get)
+          dart /tmp/probe/trace_abc.dart
+      - name: Run tests
+        run: |
+          flutter test --no-pub --machine >evidence/tests.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: abc-${{ matrix.mode }}
+          path: evidence
+          retention-days: 14
