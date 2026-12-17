@@ -1,0 +1,166 @@
+name: DocsGrid cross-version launch
+on:
+  push:
+    branches: [verify/docsgrid-13001-compat]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 31, 35, 36]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: docsgrid-13001-signed
+          run-id: 50181628061
+          github-token: ${{ github.token }}
+          path: signed
+      - run: |
+          echo '3f12ee64f66de04b56d1f2748739b02cb0049ff4e9a83a5df851f27d36a79706  signed/DocsGrid-signed.apk' | sha256sum -c
+          sudo chmod 666 /dev/kvm
+          cat > check.sh <<'SH'
+          set -eu
+          adb install signed/DocsGrid-signed.apk
+          for i in 1 2; do
+            adb shell am force-stop com.docsgrid.mobile
+            adb shell am start -W -n com.docsgrid.mobile/com.docsgrid.docs_grid.MainActivity
+            for t in {1..20}; do
+              sleep 2
+              adb shell uiautomator dump /sdcard/view.xml || continue
+              adb exec-out cat /sdcard/view.xml > screen.xml
+              if grep -q 'Phone' screen.xml && grep -q 'Grid' screen.xml && grep -q 'Home' screen.xml; then break; fi
+            done
+            grep -q 'Phone' screen.xml && grep -q 'Grid' screen.xml || exit 1
+            grep -q 'Home' screen.xml
+            adb shell pidof com.docsgrid.mobile
+            adb exec-out screencap -p > android-$i.png
+            rm screen.xml
+          done
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash check.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: launch-${{ matrix.api }}
+          path: |
+            android-*.png
+            screen.xml
+  ios:
+    name: iOS analyze, test and unsigned build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Generate native platform scaffolding
+        run: flutter create --no-pub --platforms=android,ios --org com.docsgrid .
+      - name: Configure iOS PDF document types
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('ios/Runner/Info.plist')
+          s = p.read_text()
+          if '<key>NSFaceIDUsageDescription</key>' not in s:
+              s = s.replace('<dict>', '<dict>\n\t<key>NSFaceIDUsageDescription</key>\n\t<string>Authenticate to unlock DocsGrid.</string>', 1)
+          if '<key>CFBundleDocumentTypes</key>' not in s:
+              document_types = '''
+              <key>CFBundleDocumentTypes</key>
+              <array>
+                <dict>
+                  <key>CFBundleTypeName</key>
+                  <string>PDF Document</string>
+                  <key>CFBundleTypeRole</key>
+                  <string>Viewer</string>
+                  <key>LSHandlerRank</key>
+                  <string>Alternate</string>
+                  <key>LSItemContentTypes</key>
+                  <array>
+                    <string>com.adobe.pdf</string>
+                  </array>
+                </dict>
+              </array>
+              '''
+              s = s.replace('</dict>', document_types + '\n</dict>', 1)
+          p.write_text(s)
+          PY
+      - name: Install iOS Files host integration
+        run: cp platform/ios/AppDelegate.swift ios/Runner/AppDelegate.swift
+      - name: Set existing iOS deployment target
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          project = Path('ios/Runner.xcodeproj/project.pbxproj')
+          if not project.exists():
+              raise SystemExit('Generated iOS Xcode project is missing')
+          content = project.read_text()
+          content, count = re.subn(
+              r'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;',
+              'IPHONEOS_DEPLOYMENT_TARGET = 15.5;',
+              content,
+          )
+          if count == 0:
+              raise SystemExit('Could not set iOS deployment target in Xcode project')
+          project.write_text(content)
+          podfile = Path('ios/Podfile')
+          if podfile.exists():
+              content = podfile.read_text()
+              content, count = re.subn(
+                  r"platform :ios, '[0-9.]+'",
+                  "platform :ios, '15.5'",
+                  content,
+                  count=1,
+              )
+              if count:
+                  podfile.write_text(content)
+          else:
+              print('No CocoaPods Podfile generated; Flutter plugin tooling will manage iOS dependencies.')
+          PY
+      - name: Install packages
+        id: packages
+        run: flutter pub get
+      - name: Verify checked-in DocsGrid launcher icon
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct
+          data = Path('assets/docsgrid_icon.png').read_bytes()
+          assert data.startswith(b'\x89PNG\r\n\x1a\n'), 'Launcher PNG signature invalid'
+          assert struct.unpack('>II', data[16:24]) == (1024, 1024), 'Launcher PNG must be 1024x1024'
+          print('Using the original pre-rendered DocsGrid icon from this commit.')
+          PY
+      - name: Generate DocsGrid launcher icons
+        run: dart run flutter_launcher_icons
+
+      - run: flutter build ios --simulator --debug
+      - name: Launch twice on iPhone simulator
+        run: |
+          set -eu
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys;print(next(d["udid"] for l in json.load(sys.stdin)["devices"].values() for d in l if d["name"].startswith("iPhone")))')
+          xcrun simctl bootstatus "$id" -b
+          app=build/ios/iphonesimulator/Runner.app
+          bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+          xcrun simctl install "$id" "$app"
+          for i in 1 2; do
+            xcrun simctl launch "$id" "$bundle"
+            sleep 20
+            xcrun simctl io "$id" screenshot "ios-$i.png"
+            xcrun simctl terminate "$id" "$bundle"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: launch-ios
+          path: ios-*.png
