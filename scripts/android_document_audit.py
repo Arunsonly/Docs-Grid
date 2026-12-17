@@ -219,7 +219,15 @@ def scan(path):
 
 def file_hash(path):
     quoted = shlex.quote(path)
-    result = adb("shell", f"if test -e {quoted}; then sha256sum {quoted}; else echo ABSENT; fi")
+    probe = f"if test -e {quoted}; then sha256sum {quoted}; else echo ABSENT; fi"
+    try:
+        result = adb("shell", probe)
+    except RuntimeError as error:
+        # A move can unlink the source between test -e and sha256sum.
+        # Recheck once. Never infer absence from an adb error alone.
+        if f"sha256sum: {path}: No such file or directory" not in str(error):
+            raise
+        result = adb("shell", probe)
     return None if result == "ABSENT" else result.split()[0]
 
 

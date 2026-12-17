@@ -11,6 +11,28 @@ def node(text, rect="[0,10][500,100]", enabled=True):
                             "package": audit.PACKAGE, "enabled": str(enabled).lower()})
 
 
+class FileProbeTests(unittest.TestCase):
+    path = "/sdcard/Download/auditA.pdf"
+
+    def test_move_during_hash_requires_fresh_observation(self):
+        missing = RuntimeError(f"sha256sum: {self.path}: No such file or directory")
+        digest = audit.digest(audit.pdf("A"))
+        for observation, expected in [("ABSENT", None), (f"{digest}  {self.path}", digest)]:
+            with self.subTest(observation=observation), patch.object(
+                    audit, "adb", side_effect=[missing, observation]) as adb:
+                self.assertEqual(audit.file_hash(self.path), expected)
+                self.assertEqual(adb.call_count, 2)
+                self.assertEqual(adb.call_args_list[0], adb.call_args_list[1])
+
+    def test_access_failure_or_repeated_disappearance_cannot_pass_as_absence(self):
+        missing = RuntimeError(f"sha256sum: {self.path}: No such file or directory")
+        for failures in [[RuntimeError("Permission denied")], [missing, missing]]:
+            with patch.object(audit, "adb", side_effect=failures) as adb:
+                with self.assertRaises(RuntimeError):
+                    audit.file_hash(self.path)
+                self.assertEqual(adb.call_count, len(failures))
+
+
 class ScreenTests(unittest.TestCase):
     def test_rename_waits_for_focus_and_retries_a_dropped_delete(self):
         def frame(value, focused="true"):
