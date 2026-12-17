@@ -2429,6 +2429,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     var reminderTitle = 'Renewal - ${document.name}';
     var reminderNote = '';
     var selected = DateTime.now().add(const Duration(days: 1));
+    String? validationError;
     final saved = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
@@ -2455,9 +2456,17 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             ),
           ]),
           actions: [
+          if (validationError != null)
+            Semantics(liveRegion: true, child: Text(validationError!,
+                style: TextStyle(color: Theme.of(dialogContext).colorScheme.error))),
             TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
             FilledButton(onPressed: () {
-              if (reminderTitle.trim().isNotEmpty && selected.isAfter(DateTime.now())) Navigator.pop(dialogContext, true);
+              if (reminderTitle.trim().isEmpty || !selected.isAfter(DateTime.now())) {
+                refresh(() => validationError = reminderTitle.trim().isEmpty
+                    ? 'Enter a reminder title.' : 'Choose a future date and time.');
+                return;
+              }
+              Navigator.pop(dialogContext, true);
             }, child: const Text('Save')),
           ],
         ),
@@ -4378,7 +4387,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
       _items.where((item) => _selected.contains(item.id)).toList(growable: false);
 
   void _clearSelection() {
-    if (_selected.isEmpty) return;
+    if (_busy || _selected.isEmpty) return;
     setState(_selected.clear);
   }
 
@@ -4427,6 +4436,22 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
   }
 
   Future<void> _more() async {
+    if (_busy || _selected.isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      await _showOptions();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Action failed: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _showOptions() async {
     final selected = _selectedItems;
     if (selected.isEmpty) return;
     final choice = await _selectionMore(context, multiple: selected.length > 1);
@@ -4449,7 +4474,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
         child: TextButton(
           style: TextButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
-            minimumSize: Size.zero,
+            minimumSize: const Size(48, 48),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
           onPressed: _busy || _selected.isEmpty ? null : onPressed,
@@ -4465,7 +4490,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
-    canPop: _selected.isEmpty,
+    canPop: !_busy && _selected.isEmpty,
     onPopInvokedWithResult: (didPop, result) {
       if (!didPop && _selected.isNotEmpty && mounted) _clearSelection();
     },
@@ -4474,13 +4499,14 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
         title: Text(_selected.isEmpty ? (widget.starred ? 'Starred' : 'Recent') : '${_selected.length} selected'),
         leading: IconButton(
           icon: Icon(_selected.isEmpty ? Icons.arrow_back : Icons.close),
-          onPressed: _selected.isEmpty
+          tooltip: _selected.isEmpty ? 'Back' : 'Clear selection',
+          onPressed: _busy ? null : _selected.isEmpty
               ? () => Navigator.of(context).pop()
               : _clearSelection,
         ),
         actions: [
           TextButton(
-            onPressed: () => setState(() {
+            onPressed: _busy ? null : () => setState(() {
               if (_selected.length == _items.length) {
                 _selected.clear();
               } else {
@@ -4518,7 +4544,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
                   subtitle: Text(
                     '${(item.sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB',
                   ),
-                  onLongPress: () {
+                  onLongPress: _busy ? null : () {
                     if (_selected.isEmpty) {
                       setState(() => _selected.add(item.id));
                     }
@@ -4527,7 +4553,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
                       ? null
                       : Checkbox(
                           value: _selected.contains(item.id),
-                          onChanged: (value) => _toggleSelection(item, value),
+                          onChanged: _busy ? null : (value) => _toggleSelection(item, value),
                         ),
                 );
               },
@@ -4592,7 +4618,7 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
       .toList(growable: false);
 
   void _clearSelection() {
-    if (_selected.isEmpty) return;
+    if (_busy || _selected.isEmpty) return;
     setState(_selected.clear);
   }
 
@@ -4645,7 +4671,7 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
         child: TextButton(
           style: TextButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
-            minimumSize: Size.zero,
+            minimumSize: const Size(48, 48),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
           onPressed: _busy || _selected.isEmpty ? null : onPressed,
@@ -4661,7 +4687,7 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
-    canPop: _selected.isEmpty,
+    canPop: !_busy && _selected.isEmpty,
     onPopInvokedWithResult: (didPop, result) {
       if (!didPop && _selected.isNotEmpty && mounted) _clearSelection();
     },
@@ -4670,13 +4696,14 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
         title: Text(_selected.isEmpty ? (widget.starred ? 'Starred' : 'Recent') : '${_selected.length} selected'),
         leading: IconButton(
           icon: Icon(_selected.isEmpty ? Icons.arrow_back : Icons.close),
-          onPressed: _selected.isEmpty
+          tooltip: _selected.isEmpty ? 'Back' : 'Clear selection',
+          onPressed: _busy ? null : _selected.isEmpty
               ? () => Navigator.of(context).pop()
               : _clearSelection,
         ),
         actions: [
           TextButton(
-            onPressed: () => setState(() {
+            onPressed: _busy ? null : () => setState(() {
               if (_selected.length == widget.items.length) {
                 _selected.clear();
               } else {
@@ -4709,7 +4736,7 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
             ),
             title: Text(item['name'] as String? ?? 'PDF'),
             subtitle: Text('Phone · ${item['openedAt'] ?? ''}'),
-            onLongPress: () {
+            onLongPress: _busy ? null : () {
               if (_selected.isEmpty) {
                 setState(() => _selected.add(uri));
               }
@@ -4718,7 +4745,7 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
                 ? null
                 : Checkbox(
                     value: _selected.contains(uri),
-                    onChanged: (value) => _toggleSelection(uri, value),
+                    onChanged: _busy ? null : (value) => _toggleSelection(uri, value),
                   ),
           );
         },
@@ -4744,6 +4771,22 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
   );
 
   Future<void> _more() async {
+    if (_busy || _selected.isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      await _showOptions();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Action failed: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _showOptions() async {
     final selected = _chosen;
     if (selected.isEmpty) return;
     final choice = await _selectionMore(context, multiple: selected.length > 1);
@@ -4768,12 +4811,12 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
 /// Identical selection menu for Phone and Grid, including Starred.
 Future<String?> _selectionMore(BuildContext context, {required bool multiple}) =>
     showModalBottomSheet<String>(
-      context: context, showDragHandle: true,
-      builder: (ctx) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      context: context, showDragHandle: true, isScrollControlled: true,
+      builder: (ctx) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
         if (!multiple)
           ListTile(leading: const Icon(Icons.drive_file_rename_outline), title: const Text('Rename'), onTap: () => Navigator.pop(ctx, 'rename')),
         ListTile(leading: const Icon(Icons.info_outline), title: const Text('Details'), onTap: () => Navigator.pop(ctx, 'details')),
         if (!multiple)
           ListTile(leading: const Icon(Icons.folder_open), title: const Text('File Location'), onTap: () => Navigator.pop(ctx, 'location')),
-      ])),
+      ]))),
     );

@@ -1,4 +1,7 @@
+import 'package:docs_grid/features/documents/presentation/quick_access_card.dart';
 import 'dart:io';
+
+import 'package:docs_grid/core/security/app_lock.dart';
 
 import 'package:docs_grid/core/database/app_database.dart';
 import 'package:docs_grid/core/database/document_defaults.dart';
@@ -61,7 +64,7 @@ void main() {
   });
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'docsgrid_restore_prompt_shown': true});
     // The host widget runner does not register Android's EventChannel.
     // Keep the real Dart listener and acknowledge only native subscription calls.
     messenger.setMockMethodCallHandler(storageChanges, (call) async {
@@ -90,6 +93,7 @@ void main() {
     'Phone': () => PhoneStorageBrowserScreen(rootName: 'Internal', entries: const [],
         onOpenPdf: (_, _) async {}),
     'Grid': () => const FoldersScreen(),
+    'App Lock': () => const AppLockScreen(),
     'About': () => const AboutDocsGridScreen(),
     'Categories': () => const CategoriesScreen(),
     'Tags': () => const CategoriesScreen(tagsOnly: true),
@@ -131,7 +135,9 @@ void main() {
             data: MediaQuery.of(context).copyWith(
               textScaler: TextScaler.linear(compact ? 1.25 : 1)),
             child: child!),
-          home: screen,
+          home: screen is DocumentsScreen || screen is FoldersScreen ||
+                  screen is CategoriesScreen || screen is DocumentToolsScreen
+              ? Scaffold(body: screen) : screen,
         ));
         for (var i = 0; i < 4; i++) {
           await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
@@ -157,6 +163,233 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 2));
       expect(tester.takeException(), isNull);
+    });
+  }
+
+  Future<void> settleData(WidgetTester t) async {
+    for (var i = 0; i < 6; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(t.takeException(), isNull);
+  }
+
+  Future<void> press(WidgetTester t, Finder target) async {
+    await t.ensureVisible(target);
+    await t.pumpAndSettle();
+    expect(target.hitTestable(), findsOneWidget);
+    await t.tap(target);
+    await settleData(t);
+  }
+
+  testWidgets('Reminder blank save explains the error and cancel writes nothing', (t) async {
+    await t.pumpWidget(const MaterialApp(home: RemindersScreen()));
+    await settleData(t);
+    await press(t, find.text('Add reminder'));
+    await press(t, find.text('Save'));
+    expect(find.text('Enter a reminder title.'), findsOneWidget);
+    expect(find.text('New reminder'), findsOneWidget);
+    await press(t, find.text('Cancel'));
+    expect(find.text('New reminder'), findsNothing);
+    expect(await t.runAsync(() => db.query('reminders')), isEmpty);
+  });
+
+  testWidgets('Overdue reminder remains editable and date picker can be cancelled', (t) async {
+    await t.runAsync(() => db.insert('reminders', {
+      'id': 'expired', 'title': 'Expired policy', 'remind_at_utc': '2020-01-01T12:00:00Z',
+      'next_fire_at_utc': '2020-01-01T12:00:00Z', 'timezone_id': 'UTC',
+      'enabled': 0, 'status': 'scheduled', 'created_at': stamp, 'updated_at': stamp,
+    }));
+    await t.pumpWidget(const MaterialApp(home: RemindersScreen()));
+    await settleData(t);
+    await press(t, find.byType(PopupMenuButton<String>));
+    await press(t, find.text('Edit'));
+    await press(t, find.text('Update'));
+    expect(find.text('Choose a future date and time.'), findsOneWidget);
+    await press(t, find.text('Date & time'));
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await press(t, find.text('Cancel'));
+    final rows = await t.runAsync(() => db.query('reminders'));
+    expect(rows!.single['enabled'], 0);
+    expect(rows.single['remind_at_utc'], '2020-01-01T12:00:00Z');
+  });
+
+  testWidgets('Tag creation persists across route recreation and dark text stays readable', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(480, 1100);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    Future<void> mount() async {
+      await t.pumpWidget(MaterialApp(theme: ThemeData.dark(),
+          home: const Scaffold(body: CategoriesScreen(tagsOnly: true))));
+      await settleData(t);
+    }
+    await mount();
+    await press(t, find.text('Add'));
+    await t.enterText(find.byType(TextField), 'Audit renewal');
+    await press(t, find.text('Save'));
+    await t.pumpWidget(const SizedBox.shrink());
+    await mount();
+    expect(find.text('Audit renewal'), findsOneWidget);
+    final disclosure = find.textContaining('Categories and tags are stored locally');
+    final fg = t.widget<Text>(disclosure).style!.color!;
+    final bg = Theme.of(t.element(disclosure)).scaffoldBackgroundColor;
+    final ratio = (Color.alphaBlend(fg, bg).computeLuminance() + .05) /
+        (bg.computeLuminance() + .05);
+    expect(ratio, greaterThanOrEqualTo(4.5));
+    await press(t, find.text('Audit renewal'));
+    await t.enterText(find.byType(TextField), 'Discard this name');
+    await press(t, find.text('Cancel'));
+    expect(find.text('Audit renewal'), findsOneWidget);
+    expect(find.text('Discard this name'), findsNothing);
+  });
+
+  testWidgets('About privacy round trip and unavailable version fallback', (t) async {
+    await t.pumpWidget(const MaterialApp(home: AboutDocsGridScreen()));
+    await settleData(t);
+    expect(find.text('Version unavailable'), findsOneWidget);
+    await press(t, find.text('Privacy Policy'));
+    expect(find.text('About DocsGrid'), findsNothing);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('About DocsGrid'), findsOneWidget);
+  });
+
+  testWidgets('Settings can turn dark appearance on and off in one visit', (t) async {
+    final changes = <bool>[];
+    await t.pumpWidget(MaterialApp(home: DocsGridHome(
+        darkMode: false, onDarkModeChanged: changes.add)));
+    await settleData(t);
+    await press(t, find.byTooltip('Settings'));
+    final toggle = find.byKey(const ValueKey('tour-settings-dark'));
+    for (final enabled in [true, false]) {
+      await press(t, toggle);
+      expect(t.widget<SwitchListTile>(toggle).value, enabled);
+    }
+    expect(changes, [true, false]);
+    await press(t, find.text('Home Customisation'));
+    expect(find.byType(HomeCustomisationScreen), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await settleData(t);
+    expect(t.widget<SwitchListTile>(toggle).value, isFalse);
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('Lock unavailable does not claim to enable protection', (t) async {
+    await AppLockController.instance.load();
+    await t.pumpWidget(const MaterialApp(home: AppLockScreen()));
+    await press(t, find.text('Enable App Lock'));
+    expect(find.textContaining('Unlock was not completed'), findsOneWidget);
+    expect(t.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(AppLockController.enabledKey), isNot(true));
+  });
+
+  testWidgets('History cancellation preserves activity and clear keeps the PDF', (t) async {
+    await t.runAsync(() async {
+      await insertPdf('policy', 'Vehicle insurance renewal');
+      await db.insert('history', {'id': 'view', 'document_id': 'policy',
+        'action': 'opened', 'created_at': stamp});
+    });
+    await t.pumpWidget(const MaterialApp(home: HistoryScreen()));
+    await settleData(t);
+    await press(t, find.byTooltip('Clear history'));
+    await press(t, find.text('Cancel'));
+    expect(await t.runAsync(() => db.query('history')), hasLength(1));
+    await press(t, find.byTooltip('Clear history'));
+    await press(t, find.text('Clear history'));
+    expect(await t.runAsync(() => db.query('history')), isEmpty);
+    expect(await t.runAsync(() => db.query('documents')), hasLength(1));
+  });
+
+  testWidgets('Backup cleanup and export explain an empty archive directory', (t) async {
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: DocumentToolsScreen())));
+    await settleData(t);
+    await press(t, find.text('Clean'));
+    expect(find.text('No manual backups to clean.'), findsOneWidget);
+    await press(t, find.text('Close'));
+    await press(t, find.text('Export'));
+    expect(find.text('No manual backups available.'), findsOneWidget);
+    expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Continue')).onPressed, isNull);
+    await press(t, find.text('Cancel'));
+    expect(find.text('Full Backup'), findsOneWidget);
+  });
+
+  testWidgets('Pin, open and remove a shortcut without deleting the folder', (t) async {
+    await t.runAsync(() => db.insert('folders', {
+      'id': 'work', 'name': 'Work', 'sort_order': 0, 'created_at': stamp, 'updated_at': stamp,
+    }));
+    String? opened;
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: QuickAccessCard(
+        onOpen: (pin) async { opened = pin.id; }))));
+    await settleData(t);
+    await press(t, find.text('Add'));
+    await press(t, find.text('Work'));
+    await t.binding.handlePopRoute();
+    await settleData(t);
+    await press(t, find.text('Work'));
+    expect(opened, 'work');
+    await press(t, find.byTooltip('Quick Access options'));
+    await press(t, find.text('Edit'));
+    await press(t, find.byTooltip('Remove shortcut'));
+    await press(t, find.text('Save order'));
+    expect(find.text('Work'), findsNothing);
+    expect(await t.runAsync(() => db.query('folders')), hasLength(1));
+  });
+
+  testWidgets('Smart collection cancellation leaves no saved rule', (t) async {
+    await t.pumpWidget(const MaterialApp(home: SmartCollectionsScreen()));
+    await settleData(t);
+    await press(t, find.text('New collection'));
+    expect(find.text('New Smart Collection'), findsOneWidget);
+    await press(t, find.text('Cancel'));
+    expect(await t.runAsync(() => db.query('smart_collections')), isEmpty);
+  });
+
+  testWidgets('Expiry filters and profile notes survive navigation', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(480, 1600);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.runAsync(() async {
+      await insertPdf('policy', 'Renewal');
+      await db.update('documents', {'expiry_date': '2025-01-10'});
+    });
+    await t.pumpWidget(MaterialApp(home: DocumentExpiryScreen(clock: () => DateTime(2026))));
+    await settleData(t);
+    await press(t, find.text('Active (0)'));
+    expect(find.text('No documents in this group'), findsOneWidget);
+    await press(t, find.text('Expired (1)'));
+    await press(t, find.text('Renewal.pdf'));
+    await press(t, find.text('Personal Notes'));
+    await t.enterText(find.byType(TextField), 'Check policy number');
+    await press(t, find.text('Save notes'));
+    expect(find.text('Check policy number'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await settleData(t);
+    await press(t, find.text('Renewal.pdf'));
+    expect(find.text('Check policy number'), findsOneWidget);
+  });
+
+  for (final section in OrganizationSection.values) {
+    testWidgets('Search, view and manage / ${section.name}', (t) async {
+      OrganizationSection? managed;
+      await t.pumpWidget(MaterialApp(home: OrganizationBrowserScreen(
+        section: section, onManage: (value) async { managed = value; },
+        onOpen: (_) async {}, onAction: (_, _) async {}, onBulkAction: (_, _) async {})));
+      await settleData(t);
+      final grid = find.byTooltip('Grid view');
+      final toGrid = grid.evaluate().isNotEmpty;
+      await press(t, toGrid ? grid : find.byTooltip('List view'));
+      expect(find.byTooltip(toGrid ? 'List view' : 'Grid view'), findsOneWidget);
+      await t.enterText(find.byType(TextField), 'missing-group-938');
+      await settleData(t);
+      expect(find.text('No matching folders'), findsOneWidget);
+      await press(t, find.byTooltip('Manage collections'));
+      expect(managed, section);
     });
   }
 }

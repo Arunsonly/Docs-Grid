@@ -145,10 +145,11 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
   }
 
   Future<void> _add({ReminderRecord? existing}) async {
-    final title = TextEditingController(text: existing?.title ?? '');
-    final note = TextEditingController(text: existing?.note ?? '');
+    var title = existing?.title ?? '';
+    var note = existing?.note ?? '';
     DateTime selected = existing?.remindAt ?? DateTime.now().add(const Duration(hours: 1));
     String recurrence = existing?.recurrenceRule ?? 'none';
+    String? validationError;
     final result = await showDialog<bool>(context: context, builder: (dialogContext) => StatefulBuilder(
       builder: (context, setDialogState) => AlertDialog(
         scrollable: true,
@@ -158,10 +159,11 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.52, maxWidth: 440),
           child: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              TextField(controller: title, autofocus: true, decoration: const InputDecoration(labelText: 'Reminder title')),
-              TextField(controller: note, maxLines: 2, decoration: const InputDecoration(labelText: 'Note (optional)')),
+              TextFormField(initialValue: title, onChanged: (value) => title = value, autofocus: true, decoration: const InputDecoration(labelText: 'Reminder title')),
+              TextFormField(initialValue: note, onChanged: (value) => note = value, maxLines: 2, decoration: const InputDecoration(labelText: 'Note (optional)')),
               DropdownButtonFormField<String>(
                 initialValue: recurrence,
+                isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Repeat'),
                 items: const [
                   DropdownMenuItem(value: 'none', child: Text('Does not repeat')),
@@ -176,27 +178,45 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
                 title: const Text('Date & time'),
                 subtitle: Text('${selected.day.toString().padLeft(2, '0')}/${selected.month.toString().padLeft(2, '0')}/${selected.year} · ${selected.hour.toString().padLeft(2, '0')}:${selected.minute.toString().padLeft(2, '0')}'),
                 onTap: () async {
-                  final date = await showDatePicker(context: context, initialDate: selected, firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650)));
+                  final today = DateUtils.dateOnly(DateTime.now());
+                  final limit = today.add(const Duration(days: 3650));
+                  final date = await showDatePicker(context: context, initialDate:
+                      selected.isBefore(today) ? today : selected,
+                      firstDate: today, lastDate: selected.isAfter(limit) ? selected : limit);
                   if (date == null || !context.mounted) return;
                   final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(selected));
-                  if (time != null) setDialogState(() => selected = DateTime(date.year, date.month, date.day, time.hour, time.minute));
+                  if (time != null && context.mounted) setDialogState(() => selected = DateTime(date.year, date.month, date.day, time.hour, time.minute));
                 }),
             ]),
           ),
         ),
-        actions: [TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () { if (title.text.trim().isNotEmpty && selected.isAfter(DateTime.now())) Navigator.pop(dialogContext, true); }, child: Text(existing == null ? 'Save' : 'Update'))],
+        actions: [
+          if (validationError != null)
+            Semantics(liveRegion: true, child: Text(validationError!,
+                style: TextStyle(color: Theme.of(dialogContext).colorScheme.error))),
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () {
+              if (title.trim().isEmpty || !selected.isAfter(DateTime.now())) {
+                setDialogState(() => validationError = title.trim().isEmpty
+                    ? 'Enter a reminder title.' : 'Choose a future date and time.');
+                return;
+              }
+              Navigator.pop(dialogContext, true);
+            }, child: Text(existing == null ? 'Save' : 'Update'))],
       ),
     ));
-    if (result == true) {
+    if (result != true || !mounted) return;
+    try {
       if (existing == null) {
-        await _repository.create(title: title.text, note: note.text, remindAt: selected, recurrenceRule: recurrence == 'none' ? null : recurrence, requestPermission: true);
+        await _repository.create(title: title, note: note, remindAt: selected, recurrenceRule: recurrence == 'none' ? null : recurrence, requestPermission: true);
       } else {
-        await _repository.update(id: existing.id, title: title.text, note: note.text, remindAt: selected, recurrenceRule: recurrence == 'none' ? null : recurrence);
+        await _repository.update(id: existing.id, title: title, note: note, remindAt: selected, recurrenceRule: recurrence == 'none' ? null : recurrence);
       }
       await _refresh();
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not save reminder: $error')));
     }
-    title.dispose(); note.dispose();
   }
 
   Future<void> _delete(ReminderRecord item) async {
@@ -212,7 +232,10 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Reminders')),
     floatingActionButton: FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add_alarm), label: const Text('Add reminder')),
-    body: Column(children: [
+    body: RefreshIndicator(onRefresh: _refresh, child: CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+      SliverToBoxAdapter(child: Column(children: [
       Card(
         margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
         child: Padding(
@@ -268,12 +291,13 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
             ]),
           ),
         ),
-      Expanded(child: FutureBuilder<List<ReminderRecord>>(future: _future, builder: (context, snapshot) {
-      if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
-      if (snapshot.hasError) return Center(child: Text('Could not load reminders: ${snapshot.error}'));
+      ])),
+      FutureBuilder<List<ReminderRecord>>(future: _future, builder: (context, snapshot) {
+      if (snapshot.connectionState == ConnectionState.waiting) return const SliverToBoxAdapter(child: Center(child: CircularProgressIndicator()));
+      if (snapshot.hasError) return SliverToBoxAdapter(child: Center(child: Text('Could not load reminders: ${snapshot.error}')));
       final items = snapshot.data ?? [];
-      if (items.isEmpty) return const Center(child: Text('No reminders yet. Add a reminder for a date and time.'));
-      return RefreshIndicator(onRefresh: _refresh, child: ListView.separated(padding: const EdgeInsets.fromLTRB(12, 8, 12, 100), itemCount: items.length,
+      if (items.isEmpty) return const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.fromLTRB(16, 24, 16, 100), child: Center(child: Text('No reminders yet. Add a reminder for a date and time.'))));
+      return SliverPadding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 100), child: SliverList.separated(itemCount: items.length,
         separatorBuilder: (_, _) => const SizedBox(height: 6), itemBuilder: (context, index) {
           final item = items[index]; final date = item.remindAt;
           final label = '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year} · ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
@@ -298,7 +322,7 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
               const PopupMenuItem(value: 'delete', child: Text('Delete'))]),
           ));
         }));
-    })),
-    ]),
+    }),
+    ])),
   );
 }

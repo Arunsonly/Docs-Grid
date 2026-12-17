@@ -1804,34 +1804,44 @@ class _FoldersScreenState extends State<FoldersScreen>
   }
 
   Future<void> _addReminder(DocumentRecord document) async {
-    final title = TextEditingController(text: 'Reminder - ${document.name}');
-    final note = TextEditingController();
+    var title = 'Reminder - ${document.name}';
+    var note = '';
     var selected = DateTime.now().add(const Duration(days: 1));
+    String? validationError;
     final saved = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(
       builder: (ctx, refresh) => AlertDialog(
         scrollable: true, title: const Text('Add to reminder'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: title, decoration: const InputDecoration(labelText: 'Reminder title')),
-          TextField(controller: note, maxLines: 2, decoration: const InputDecoration(labelText: 'Note (optional)')),
+          TextFormField(initialValue: title, onChanged: (value) => title = value, decoration: const InputDecoration(labelText: 'Reminder title')),
+          TextFormField(initialValue: note, onChanged: (value) => note = value, maxLines: 2, decoration: const InputDecoration(labelText: 'Note (optional)')),
           ListTile(contentPadding: EdgeInsets.zero, title: const Text('Date & time'),
             subtitle: Text('${selected.day.toString().padLeft(2, '0')}/${selected.month.toString().padLeft(2, '0')}/${selected.year} · ${selected.hour.toString().padLeft(2, '0')}:${selected.minute.toString().padLeft(2, '0')}'),
             onTap: () async {
               final date = await showDatePicker(context: ctx, initialDate: selected, firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650)));
               if (date == null || !ctx.mounted) return;
               final time = await showTimePicker(context: ctx, initialTime: TimeOfDay.fromDateTime(selected));
-              if (time != null) refresh(() => selected = DateTime(date.year, date.month, date.day, time.hour, time.minute));
+              if (time != null && ctx.mounted) refresh(() => selected = DateTime(date.year, date.month, date.day, time.hour, time.minute));
             }),
         ]),
         actions: [
+          if (validationError != null)
+            Semantics(liveRegion: true, child: Text(validationError!,
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () { if (title.text.trim().isNotEmpty && selected.isAfter(DateTime.now())) Navigator.pop(ctx, true); }, child: const Text('Save')),
+          FilledButton(onPressed: () {
+              if (title.trim().isEmpty || !selected.isAfter(DateTime.now())) {
+                refresh(() => validationError = title.trim().isEmpty
+                    ? 'Enter a reminder title.' : 'Choose a future date and time.');
+                return;
+              }
+              Navigator.pop(ctx, true);
+            }, child: const Text('Save')),
         ],
       ),
     ));
     await WidgetsBinding.instance.endOfFrame;
-    final reminderTitle = title.text.trim();
-    final reminderNote = note.text.trim();
-    title.dispose(); note.dispose();
+    final reminderTitle = title.trim();
+    final reminderNote = note.trim();
     if (saved != true) return;
     await ReminderRepository().create(title: reminderTitle, note: reminderNote, remindAt: selected, documentId: document.id);
   }

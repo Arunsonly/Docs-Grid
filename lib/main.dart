@@ -1030,7 +1030,8 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
     return Scaffold(
       appBar: AppBar(
         title: Row(mainAxisSize: MainAxisSize.min, children: [
-          const Text('DocsGrid', style: TextStyle(fontWeight: FontWeight.w700)),
+          const Flexible(child: FittedBox(fit: BoxFit.scaleDown,
+            child: Text('DocsGrid', style: TextStyle(fontWeight: FontWeight.w700)))),
           if (_selectedIndex == 1)
             IconButton(
               key: const ValueKey('docsgrid-home-reminder-bell'),
@@ -1145,6 +1146,8 @@ class _SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<_SettingsScreen> {
+  // Settings is a separate route. Its constructor retains the value at push.
+  late bool _darkMode = widget.darkMode;
   bool _checkingStorage = false;
 
   @override
@@ -1208,8 +1211,11 @@ class _SettingsScreenState extends State<_SettingsScreen> {
             key: const ValueKey('tour-settings-dark'),
             secondary: const Icon(Icons.dark_mode_outlined),
             title: const Text('Dark appearance', style: TextStyle(fontWeight: FontWeight.w600)),
-            value: widget.darkMode,
-            onChanged: widget.onDarkModeChanged,
+            value: _darkMode,
+            onChanged: (enabled) {
+              setState(() => _darkMode = enabled);
+              widget.onDarkModeChanged(enabled);
+            },
           ),
           mutedDivider,
           ListTile(
