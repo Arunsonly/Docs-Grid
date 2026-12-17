@@ -743,6 +743,52 @@ void main() {
     await tap(tester, find.text(action));
   }
 
+
+  testWidgets('ABC Grid search filters both layouts and clearing restores all original IDs', (t) async {
+    await insertPdf('abc-alpha','Alpha policy');
+    await insertPdf('abc-beta','Beta policy');
+    await open(t,const Scaffold(body:FoldersScreen()));
+    final a=find.byKey(const ValueKey('grid-pdf-abc-alpha'));
+    final b=find.byKey(const ValueKey('grid-pdf-abc-beta'));
+    await waitFor(t,a);
+    await waitFor(t,b);
+    for(var j=0;j<2;j++){
+      final toggle=find.byKey(const ValueKey('grid-view-mode-toggle'));
+      final before=t.widget<IconButton>(toggle).tooltip;
+      await t.enterText(find.byKey(const ValueKey('tour-grid-search')),'bEtA');
+      await t.pumpAndSettle();
+      await waitFor(t,b);
+      expect(a,findsNothing);
+      await tap(t,toggle);
+      expect(t.widget<IconButton>(toggle).tooltip,isNot(before));
+      await waitFor(t,b);
+      expect(a,findsNothing);
+      await tap(t,find.byTooltip('Clear search'));
+      await waitFor(t,a);
+      await waitFor(t,b);
+    }
+    expect((await db.query('documents')).map((r)=>r['id']),unorderedEquals(['abc-alpha','abc-beta']));
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Grid File Location opens the correct folder and highlights exactly one Card',(t) async {
+    await insertPdf('x','Alpha');
+    await insertPdf('y','Zulu');
+    await open(t,const Scaffold(body:FoldersScreen()));
+    await waitFor(t,find.byKey(const ValueKey('grid-pdf-y')));
+    await folderMenu(t,'grid-pdf-y','File Location',pdf:true);
+    await waitFor(t,find.text('Open folder'));
+    await tap(t,find.text('Open folder'));
+    final y=find.byKey(const ValueKey('grid-pdf-y'));
+    final x=find.byKey(const ValueKey('grid-pdf-x'));
+    await waitFor(t,y);
+    await waitFor(t,x);
+    expect(t.widget<Card>(y).color,Theme.of(t.element(y)).colorScheme.secondaryContainer);
+    expect(t.widget<Card>(x).color,isNull);
+    expect(y.hitTestable(),findsOneWidget);
+    await disposeScreen(t);
+  });
+
   testWidgets('Grid creates and renames a folder without replacing its identity', (tester) async {
     await folderFixture('original-folder', 'Original folder');
     await open(tester, const Scaffold(body: FoldersScreen()));
