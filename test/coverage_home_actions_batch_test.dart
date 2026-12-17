@@ -1563,6 +1563,33 @@ void main() {
       tree[cloud] = [];
     }
 
+    testWidgets('Home search stays a list across sources and preserves the saved grid view', (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('docsgrid_document_grid_view_v1', true);
+      await insertPdf('target-one', 'Policy CR-8835 Monthly tariff statement');
+      await insertPdf('target-two', 'Policy Fire Tariff Revised');
+      await startSearch(tester);
+      expect(phoneRow(one), findsOneWidget);
+      expect(find.byTooltip('Switch to list view'), findsNothing);
+      await tap(tester, find.byKey(const ValueKey('home-search-grid-tab')));
+      final first = find.byKey(const ValueKey('target-one'));
+      final second = find.byKey(const ValueKey('target-two'));
+      await ready(tester, () => first.evaluate().isNotEmpty && second.evaluate().isNotEmpty);
+      tester.view.physicalSize = const Size(360, 800);
+      await tick(tester);
+      expect(tester.getSize(first).width, greaterThan(300));
+      expect(tester.getRect(first).overlaps(tester.getRect(second)), isFalse);
+      expect(tester.getTopLeft(first).dx, tester.getTopLeft(second).dx);
+      expect(find.byTooltip('Switch to list view'), findsNothing);
+      expect(find.byTooltip('Switch to grid view'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tap(tester, find.byTooltip('Clear search'));
+      await tick(tester);
+      expect(find.byTooltip('Switch to list view'), findsOneWidget);
+      expect(prefs.getBool('docsgrid_document_grid_view_v1'), isTrue);
+      await disposeScreen(tester);
+    });
+
     testWidgets('Home Phone search uses all name terms and clears selection on source switch', (tester) async {
       rows.add(pdf(two, 'Policy two.pdf', path: 'Internal/Other'));
       rows.add(pdf('content://fixture/invoice', 'Invoice.pdf'));

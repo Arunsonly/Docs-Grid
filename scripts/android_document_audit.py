@@ -324,8 +324,22 @@ def bin_action(name=None, choice="Restore"):
 
 def rename(name, button):
     see("Rename PDF")
-    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
-    adb("shell", "input", "keyevent", *["KEYCODE_DEL"] * len(name[:-4]))
+    # The title can be visible before Android focuses the text editor.
+    def editor():
+        return one([n for n in capture() if n.get("class") == "android.widget.EditText"
+                    and n.get("focused") == "true"], "focused rename field")
+
+    field = wait("focused rename input", editor)
+    require(field.get("text") == name[:-4], "Unexpected original PDF name")
+    for _ in range(3):
+        adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+        adb("shell", "input", "keyevent", *["KEYCODE_DEL"] * len(name[:-4]))
+        field = wait("rename input after clearing", editor)
+        # Some Android versions expose the label as text on an empty field.
+        if field.get("text") in (None, "", "File name"):
+            break
+    else:
+        raise AssertionError("Could not clear original PDF name")
     adb("shell", "input", "text", R[:-4])
     wait("exact rename input", lambda: any(n.get("text") == R[:-4] for n in capture()))
     click(button)

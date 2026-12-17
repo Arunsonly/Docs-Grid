@@ -97,6 +97,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   bool _loading = true;
   final bool _importing = false;
   bool _gridView = false;
+  // Home search uses full-width rows without overwriting the saved Home view.
+  bool get _homeSearchActive => _isStartupHome && _search.text.trim().isNotEmpty;
   int _viewPreferenceRevision = 0;
   // Home search tabs are view state only. Neither storage index is mutated.
   bool _homeSearchPhoneSelected = true;
@@ -3501,12 +3503,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                     ),
                   ),
                 ),
-                const SizedBox(width: 4),
-                IconButton(
-                  tooltip: _gridView ? 'Switch to list view' : 'Switch to grid view',
-                  onPressed: _toggleDocumentView,
-                  icon: Icon(_gridView ? Icons.view_list_outlined : Icons.grid_view_outlined),
-                ),
+                if (!_homeSearchActive) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: _gridView ? 'Switch to list view' : 'Switch to grid view',
+                    onPressed: _toggleDocumentView,
+                    icon: Icon(_gridView ? Icons.view_list_outlined : Icons.grid_view_outlined),
+                  ),
+                ],
 
               ],
             ),
@@ -3875,7 +3879,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           else
             _emptyState()
         else
-          if (_gridView)
+          if (_gridView && !_homeSearchActive)
             LayoutBuilder(
               builder: (context, constraints) {
                 final columns = constraints.maxWidth >= 600 ? 3 : 2;

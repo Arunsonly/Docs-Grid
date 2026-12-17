@@ -12,6 +12,22 @@ def node(text, rect="[0,10][500,100]", enabled=True):
 
 
 class ScreenTests(unittest.TestCase):
+    def test_rename_waits_for_focus_and_retries_a_dropped_delete(self):
+        def frame(value, focused="true"):
+            field = node("")
+            field.attrib.update({"class": "android.widget.EditText", "focused": focused, "text": value})
+            return [field]
+
+        frames = [frame("auditA", "false"), frame("auditA"), frame("a"),
+                  frame(""), frame("auditNew")]
+        with patch.object(audit, "capture", side_effect=frames), patch.object(audit, "see"), \
+                patch.object(audit.time, "sleep"), patch.object(audit, "adb") as adb, \
+                patch.object(audit, "click") as click:
+            audit.rename(audit.A, "Save")
+            self.assertEqual(sum("KEYCODE_DEL" in c.args for c in adb.call_args_list), 2)
+            adb.assert_called_with("shell", "input", "text", "auditNew")
+            click.assert_called_once_with("Save")
+
     def test_move_requires_original_metadata_on_the_correct_row(self):
         date = "03-Apr-2024 12:34"
         correct = f"{date} · 582 B"
