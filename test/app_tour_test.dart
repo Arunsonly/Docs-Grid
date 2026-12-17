@@ -8,6 +8,35 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('docsgrid/about');
 
+  testWidgets('ABC close tour releases the target', (tester) async {
+    var taps = 0;
+    TourAction? result;
+    const targetKey = ValueKey<String>('actual-control');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) {
+      return Column(children: [
+        TextButton(key: targetKey, onPressed: () => taps++, child: const Text('Existing action')),
+        TextButton(onPressed: () async {
+          final rect = await AppTour.locate(context, 'actual-control');
+          if (!context.mounted || rect == null) return;
+          result = await AppTour.present(context, rect,
+            const TourStep('home', 'actual-control', 'Real control', 'Read-only guidance'),
+            first: true, last: false, position: 1, total: 2);
+        }, child: const Text('Start guide')),
+      ]);
+    }))));
+    await tester.tap(find.text('Start guide'));
+    await tester.pumpAndSettle();
+    expect(find.text('Real control'), findsOneWidget);
+    await tester.tapAt(tester.getCenter(find.byKey(targetKey, skipOffstage: false)));
+    await tester.pumpAndSettle();
+    expect(taps, 0);
+    await tester.tap(find.byTooltip('Close tour'));
+    await tester.pumpAndSettle();
+    expect(result, TourAction.skip);
+    await tester.tap(find.byKey(targetKey));
+    expect(taps, 1);
+  });
+
   testWidgets('About reads installed version and build, offers App Tour and no history', (tester) async {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {

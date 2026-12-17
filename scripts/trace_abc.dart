@@ -19,9 +19,14 @@ class Probe extends RecursiveAstVisitor<void> {
       final call=node.parent?.parent;
       inventory.add([id,e.toSource(),call?.beginToken.lexeme,call?.toSource().split('').take(400).join()]);
       if (['onTap','onPressed','onLongPress','onDeleted','onChanged','onSelected','onSubmitted','onDestinationSelected'].contains(k)) {
-        final fn=['onTap','onPressed','onLongPress','onDeleted'].contains(k)?'_abcTap':'_abcValue';
+        final block=e is FunctionExpression ? e.body : null;
+        if(block is BlockFunctionBody){
+          edits[block.block.leftBracket.end]="print('ABC@$id');";
+        } else {
+        final fn=['onTap','onPressed','onLongPress','onDeleted'].contains(k)||e.toSource().startsWith('()')?'_abcTap':'_abcValue';
         edits[e.offset]="$fn('$id', ";
-        edits[e.end]=')';
+        edits[e.end]=['GridFolderPickerField','_dashboardStorageMetric'].contains(call?.beginToken.lexeme)?')!':')';
+        }
       }
     }
     super.visitNamedExpression(node);

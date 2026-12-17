@@ -194,6 +194,32 @@ void main() {
     await settleData(t);
   }
 
+
+  testWidgets('ABC save category using keyboard persists after reopening', (t) async {
+    const screen=MaterialApp(home: Scaffold(body:CategoriesScreen(categoriesOnly:true)));
+    await t.pumpWidget(screen);
+    await settleData(t);
+    await press(t,find.text('Add'));
+    await t.enterText(find.byType(TextField),'ABC policies');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await settleData(t);
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pumpWidget(screen);
+    await settleData(t);
+    expect(find.text('ABC policies'),findsOneWidget);
+  });
+  for(final route in [('Recover existing PDFs','Recover existing PDFs'),('Restore previous data','Restore DocsGrid data')]){
+    testWidgets('ABC first launch opens ${route.$1}',(t) async {
+      SharedPreferences.setMockInitialValues({});
+      await t.pumpWidget(MaterialApp(home:DocsGridHome(darkMode:false,onDarkModeChanged:(_){})));
+      await settleData(t);
+      await press(t,find.text(route.$1));
+      expect(find.widgetWithText(AppBar,route.$2),findsOneWidget);
+      expect(find.text('Start fresh'),findsNothing);
+      expect((await SharedPreferences.getInstance()).getBool('docsgrid_restore_prompt_shown'),true);
+    });
+  }
+
   testWidgets('Reminder blank save explains the error and cancel writes nothing', (t) async {
     await t.pumpWidget(const MaterialApp(home: RemindersScreen()));
     await settleData(t);

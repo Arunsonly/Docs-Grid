@@ -43,6 +43,32 @@ class _InboxRepository extends ReminderRepository {
 }
 
 void main() {
+
+  testWidgets('ABC reminder snooze sends correct id and duration then closes', (t) async {
+    final repo=_Snooze([reminder(id:'r1',title:'Due',at:DateTime.now())]);
+    var changed=0;
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder:(ctx)=>
+      TextButton(onPressed:()=>showModalBottomSheet<void>(context:ctx,isScrollControlled:true,
+        builder:(_)=>ReminderInboxSheet(reminders:repo.list(),repository:repo,
+          onChanged:()=>changed++,onOpenDocument:(_){},onOpenAll:(){})),child:const Text('Bell'))))));
+    await t.tap(find.text('Bell'));
+    await t.pumpAndSettle();
+    for(final pair in [('15 minutes',15),('1 hour',60),('1 day',1440),('1 week',10080)]) {
+      await t.tap(find.byType(PopupMenuButton<String>));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Snooze'));
+      await t.pumpAndSettle();
+      await t.tap(find.text(pair.$1));
+      await t.pumpAndSettle();
+      expect(repo.last,('r1',pair.$2));
+    }
+    expect(changed,4);
+    await t.tap(find.byTooltip('Close reminders'));
+    await t.pumpAndSettle();
+    expect(find.text('Document reminders'),findsNothing);
+    expect(find.text('Bell'),findsOneWidget);
+  });
+
   testWidgets('bell menu removes disabled, completed and deleted reminders immediately',(tester) async {
     final repo=_InboxRepository([
       reminder(id:'a',title:'Disable this',at:DateTime.now()),
@@ -142,4 +168,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(openedReminders, isTrue);
   });
+}
+
+class _Snooze extends _InboxRepository {
+  _Snooze(super.items);
+  (String,int)? last;
+  @override
+  Future<void> snooze(ReminderRecord reminder,{Duration duration=const Duration(days:1)}) async {
+    last=(reminder.id,duration.inMinutes);
+  }
 }

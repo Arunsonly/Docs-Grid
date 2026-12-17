@@ -1,3 +1,4 @@
+import 'package:docs_grid/features/folders/presentation/folders_screen.dart';
 import 'dart:io';
 import 'dart:async';
 import 'package:crypto/crypto.dart';
@@ -1626,6 +1627,34 @@ void main() {
       expect(count('deletePdf'), 0);
       expect(count('copyPdf'), 0);
       expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+
+    testWidgets('ABC Home location puts the chosen Phone PDF first and highlights only it',(tester) async {
+      rows.add(pdf(two,'Aardvark.pdf'));
+      await startSearch(tester);
+      await action(tester,'Policy one.pdf','File Location');
+      await tap(tester,find.text('Open folder'));
+      final target=find.byKey(const ValueKey('phone-pdf-$one'));
+      final other=find.byKey(const ValueKey('phone-pdf-$two'));
+      await ready(tester,()=>target.evaluate().isNotEmpty);
+      expect(tester.widget<ListTile>(target).tileColor,Theme.of(tester.element(target)).colorScheme.secondaryContainer);
+      expect(tester.widget<ListTile>(other).tileColor,isNull);
+      expect(tester.getTopLeft(target).dy,lessThan(tester.getTopLeft(other).dy));
+      expect(target.hitTestable(),findsOneWidget);
+      expect(count('deletePdf'),0);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('ABC Home Grid tile enters folder browser and returns to Home',(tester) async {
+      await startHomePhone(tester);
+      await bulkTap(tester,find.text('Grid PDFs'));
+      await ready(tester,()=>find.byType(FoldersScreen).evaluate().length==1);
+      await tester.pageBack();
+      await tick(tester);
+      expect(find.byType(FoldersScreen),findsNothing);
+      expect(find.text('Grid PDFs'),findsOneWidget);
       await disposeScreen(tester);
     });
 

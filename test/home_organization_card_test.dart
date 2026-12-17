@@ -40,6 +40,24 @@ class _DelayedProbeRepository extends _ProbeRepository {
 void main() {
   const collapse = ValueKey('home-organize-collapse');
 
+
+  testWidgets('ABC retry preview and switch category before opening the new PDF',(t) async {
+    String? opened;
+    final repo=_Retry();
+    await t.pumpWidget(MaterialApp(home:Scaffold(body:HomeOrganizationCard(
+      active:true,repository:repo,onOpen:(id) async {opened=id;},onManage:(_) async {}))));
+    await t.tap(find.byKey(const ValueKey('home-organize-categories')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Could not load preview. Retry'));
+    await t.pumpAndSettle();
+    expect(find.text('Could not load preview. Retry'),findsNothing);
+    await t.tap(find.text('Second'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('home-organize-pdf-b')));
+    await t.pumpAndSettle();
+    expect(opened,'b');
+  });
+
   testWidgets('all three sections can collapse and reopen without extra reads',
       (tester) async {
     final repository = _ProbeRepository();
@@ -164,4 +182,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(managed,[OrganizationSection.categories]);
   });
+}
+
+class _Retry extends _ProbeRepository {
+  int calls=0;
+  @override
+  Future<List<OrganizationGroup>> groups(OrganizationSection s) async {
+    if(calls++==0) throw StateError('offline');
+    return [OrganizationGroup('a','First'),OrganizationGroup('b','Second')];
+  }
+  @override
+  Future<List<OrganizationPreview>> preview(OrganizationSection s,OrganizationGroup g) async =>
+    [OrganizationPreview(id:g.id,name:g.name,uri:'file:///missing.pdf',sizeBytes:4)];
 }
