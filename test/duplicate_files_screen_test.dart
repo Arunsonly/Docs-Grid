@@ -53,6 +53,38 @@ class _SavedIndex extends DuplicateIndex {
 }
 
 void main() {
+  testWidgets('ABC duplicate refresh and checkbox cancellation preserve both files',
+      (tester) async {
+    final index = _SavedIndex()..groups.removeLast();
+    var ready = true;
+    await tester.pumpWidget(MaterialApp(home: DuplicateFilesScreen(
+      index: index, phoneEntries: () => [], indexReady: () => ready, indexEpoch: () => '',
+      onOpen: (_) async {}, onLocation: (_) async {}, onDetails: (_) async {},
+      onTrash: (file, keeper, digest) async => file.uri == 'two' && keeper.uri == 'one',
+      onTrashBatchFinished: () async { ready = false; },
+    )));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(index.scans, 1);
+
+
+    await tester.tap(find.byTooltip('Refresh'));
+    await tester.pumpAndSettle();
+    expect(index.scans,2);
+    expect(index.lastForce,isFalse);
+    await tester.longPress(find.text('Motor Copy.pdf'));
+    await tester.pumpAndSettle();
+    final check=find.descendant(of:find.byKey(const ValueKey('duplicate-copy-one')),matching:find.byType(Checkbox));
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Checkbox>(check).value,true);
+    await tester.tap(find.byTooltip('Clear selection'));
+    await tester.pumpAndSettle();
+    expect(check,findsNothing);
+    expect(index.groups.single.files,hasLength(2));
+  });
+
   testWidgets('ABC full recheck forces a new scan without removing copies',
       (tester) async {
     final index = _SavedIndex()..groups.removeLast();

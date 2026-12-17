@@ -343,6 +343,17 @@ void main() {
     expect(await t.runAsync(() => db.query('documents')), hasLength(1));
   });
 
+
+  testWidgets('ABC backup usage row recovers from inaccessible storage',(t) async {
+    final probe=_ArchiveProbe();
+    await t.pumpWidget(MaterialApp(home:Scaffold(body:DocumentToolsScreen(service:probe))));
+    await settleData(t);
+    probe.available=true;
+    await press(t,find.textContaining('Backup storage unavailable'));
+    expect(find.textContaining('0 ZIP files'),findsOneWidget);
+    expect(find.textContaining('Backup storage unavailable'),findsNothing);
+  });
+
   testWidgets('Backup cleanup and export explain an empty archive directory', (t) async {
     final probe = _ArchiveProbe();
     await t.pumpWidget(MaterialApp(home: Scaffold(body: DocumentToolsScreen(service: probe))));

@@ -789,6 +789,29 @@ void main() {
     await disposeScreen(t);
   });
 
+
+  for(final folders in [true,false]){
+    testWidgets('ABC Grid checkboxes update count without modifying data folders=$folders',(t) async {
+      for(final id in ['first','second']){
+        if(folders){await folderFixture(id,id);}else{await insertPdf(id,id);}
+      }
+      await open(t,const Scaffold(body:FoldersScreen()));
+      final prefix=folders?'folder-':'grid-pdf-';
+      final first=find.byKey(ValueKey('${prefix}first'));
+      final second=find.byKey(ValueKey('${prefix}second'));
+      await waitFor(t,first);
+      await t.longPress(first);
+      await t.pumpAndSettle();
+      final box=find.descendant(of:second,matching:find.byType(Checkbox));
+      await tap(t,box);
+      expect(find.text('2 selected'),findsOneWidget);
+      await tap(t,box);
+      expect(find.text('1 selected'),findsOneWidget);
+      expect(await db.query(folders?'folders':'documents',where:'deleted_at IS NULL'),hasLength(2));
+      await disposeScreen(t);
+    });
+  }
+
   testWidgets('Grid creates and renames a folder without replacing its identity', (tester) async {
     await folderFixture('original-folder', 'Original folder');
     await open(tester, const Scaffold(body: FoldersScreen()));
@@ -1053,6 +1076,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Move selected PDFs to'), findsNothing);
     expect(await db.query('documents'), before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('ABC tree parent and root links keep all original folders', (tester) async {
+    await folderFixture('tree-parent', 'Tree parent');
+    await folderFixture('tree-child', 'Tree child', parent: 'tree-parent');
+    await folderFixture('tree-leaf', 'Tree leaf', parent: 'tree-child');
+    final before = await db.query('folders');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('folder-tree-parent')));
+    await tap(tester, find.byIcon(Icons.arrow_drop_down).first);
+    await waitFor(tester, find.text('Browse folders'));
+    await tap(tester, find.byTooltip('Expand folder'));
+    await tap(tester, find.descendant(of: find.byType(BottomSheet),
+        matching: find.text('Tree child')));
+    await waitFor(tester, find.byKey(const ValueKey('folder-tree-leaf')));
+
+    await tap(tester,find.byIcon(Icons.arrow_drop_down).first);
+    await tap(tester,find.text('Up to Tree parent'));
+    await waitFor(tester,find.byKey(const ValueKey('folder-tree-child')));
+    await tap(tester,find.byIcon(Icons.arrow_drop_down).first);
+    await tap(tester,find.text('Folders (root)'));
+    await waitFor(tester,find.byKey(const ValueKey('folder-tree-parent')));
+    expect(await db.query('folders'),before);
     await disposeScreen(tester);
   });
 
