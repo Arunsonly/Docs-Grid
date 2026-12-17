@@ -28,7 +28,7 @@ jobs:
         run: |
           set -o pipefail
           case "${{ matrix.mode }}" in
-            focus) flutter test test/ui_screen_matrix_test.dart --name 'DEF (keyboard|Phone)' --machine >evidence/tests.jsonl ;;
+            focus) flutter test test/ui_screen_matrix_test.dart test/grid_folder_picker_test.dart --name 'DEF (keyboard|Phone|folder)' --machine >evidence/tests.jsonl ;;
             fonts) DEF_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf DEF_OUT=$PWD/evidence flutter test test/ui_screen_matrix_test.dart --plain-name "DEF matrix" --machine >evidence/tests.jsonl ;;
             visual) DEF_OUT=$PWD/evidence flutter test test/ui_screen_matrix_test.dart --plain-name 'DEF matrix' --machine >evidence/tests.jsonl ;;
             analyze) flutter analyze --no-pub --fatal-infos 2>&1 | tee evidence/analyze.txt ;;

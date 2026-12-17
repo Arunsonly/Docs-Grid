@@ -20,6 +20,47 @@ List<FolderOption> options() => [
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  testWidgets('DEF folder sheet survives keyboard and rotation, drag and Back cancel without changing selection', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(340, 700);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetViewInsets);
+    final answers = <String?>[];
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+      builder: (context) => TextButton(
+        onPressed: () async {
+          answers.add(await showGridFolderPicker(context, options: options(), selectedId: 'motor'));
+        },
+        child: const Text('Open'),
+      ),
+    ))));
+    for (final drag in [true, false]) {
+      await t.tap(find.text('Open'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField), 'Insurance / Motor');
+      t.view.viewInsets = const FakeViewPadding(bottom: 310);
+      await t.pumpAndSettle();
+      expect(find.text('Insurance / Motor'), findsWidgets);
+      t.view.physicalSize = const Size(700, 340);
+      t.view.viewInsets = const FakeViewPadding(bottom: 145);
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Clear folder search').hitTestable(), findsOneWidget);
+      t.view.resetViewInsets();
+      t.view.physicalSize = const Size(340, 700);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('grid-confirm-destination')).hitTestable(), findsOneWidget);
+      if (drag) {
+        await t.fling(find.text('Choose Grid folder'), const Offset(0, 520), 1400);
+      } else {
+        await t.binding.handlePopRoute();
+      }
+      await t.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+    }
+    expect(answers, [null, null]);
+  });
+
 
   test('folder search matches parent and descendants, not unrelated siblings', () {
     expect(filterGridFolderOptions(options(), ' MOTOR ').map((f) => f.folder.id),

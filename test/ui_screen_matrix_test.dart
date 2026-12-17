@@ -220,15 +220,29 @@ void main() {
       testWidgets('DEF matrix ${entry.key} ${config.$1}', (tester) async {
         await tester.runAsync(() => insertPdf('policy', 'Vehicle insurance renewal'));
         final view = tester.view;
-        view.devicePixelRatio = 1;
-        view.physicalSize = Size(config.$1, config.$2);
+        const storage = MethodChannel('docsgrid/storage');
+        messenger.setMockMethodCallHandler(storage, (call) async {
+          if (call.method == 'consumeSharedPdfs') return <Object?>[];
+          throw MissingPluginException(call.method);
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+        final ratio = Platform.environment.containsKey('DEF_FONT') ? 2.0 : 1.0;
+        view.devicePixelRatio = ratio;
+        view.physicalSize = Size(config.$1, config.$2) * ratio;
         addTearDown(view.resetPhysicalSize);
         addTearDown(view.resetDevicePixelRatio);
         final screen = entry.value();
         final key = GlobalKey();
 
         await tester.pumpWidget(RepaintBoundary(key: key, child: MaterialApp(
-          theme: ThemeData(brightness: config.$4,
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+              useMaterial3: true,
+              colorScheme: ColorScheme.fromSeed(
+                seedColor: config.$4 == Brightness.light ? const Color(0xFF2457C5) : const Color(0xFF8EA9FF),
+                brightness: config.$4),
+              scaffoldBackgroundColor: config.$4 == Brightness.light ? const Color(0xFFF6F7FB) : null,
+              cardTheme: config.$4 == Brightness.light ? const CardThemeData(color: Colors.white) : null,
               fontFamily: Platform.environment.containsKey('DEF_FONT') ? 'AuditSans' : null),
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(config.$3)),
@@ -245,7 +259,7 @@ void main() {
           final id = '${entry.key}-${config.$1.toInt()}';
           final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
           await tester.runAsync(() async {
-            final image = await boundary.toImage();
+            final image = await boundary.toImage(pixelRatio: ratio);
             final data = await image.toByteData(format: ui.ImageByteFormat.png);
             File('$out/$id.png').writeAsBytesSync(data!.buffer.asUint8List());
             image.dispose();
