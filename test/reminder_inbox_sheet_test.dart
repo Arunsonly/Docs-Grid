@@ -44,6 +44,22 @@ class _InboxRepository extends ReminderRepository {
 
 void main() {
 
+
+  testWidgets('ABC cancel reminder deletion keeps the item in the inbox',(t) async {
+    final repo=_InboxRepository([reminder(id:'r',title:'Retain',at:DateTime.now())]);
+    await t.pumpWidget(MaterialApp(home:Scaffold(body:ReminderInboxSheet(
+      reminders:repo.list(),repository:repo,onOpenDocument:(_){},onOpenAll:(){}))));
+    await t.pumpAndSettle();
+    await t.tap(find.byType(PopupMenuButton<String>));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Delete'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(find.text('Retain'),findsOneWidget);
+    expect(repo.items,hasLength(1));
+  });
+
   testWidgets('ABC reminder snooze sends correct id and duration then closes', (t) async {
     final repo=_Snooze([reminder(id:'r1',title:'Due',at:DateTime.now())]);
     var changed=0;

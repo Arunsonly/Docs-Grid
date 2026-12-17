@@ -292,6 +292,17 @@ void main() {
     expect(find.text('Backup Successful'), findsNothing);
   });
 
+
+  testWidgets('ABC dismiss cleanup before deleting archives',(t) async {
+    final service=_BackupService();
+    await open(t,service);
+    await tap(t,find.text('Clean'));
+    await tap(t,find.text('Select All'));
+    await tap(t,find.text('Cancel'));
+    expect(service.deleted,isEmpty);
+    expect(service.archives,hasLength(2));
+  });
+
   testWidgets('Cleaning backups needs a second confirmation and deletes only selected archive', (tester) async {
     final service = _BackupService();
     await open(tester, service);
@@ -465,6 +476,19 @@ void main() {
     expect(service.archiveRestores, 1);
     expect(service.scans, 0);
   });
+
+
+  for(final corrupt in [false,true]){
+    testWidgets('ABC cancel restore before applying files corrupt=$corrupt',(t) async {
+      final service=_BackupService()..snapshot=null..failRestore=corrupt;
+      await open(t,service,quickAction:'restore_latest_backup');
+      if(!corrupt){await tap(t,find.text('Apply restore'));}
+      expect(dialogText(corrupt?'No backup with recoverable data found':'Restore latest backup?'),findsOneWidget);
+      await tap(t,find.text('Cancel'));
+      expect(service.scans,0);
+      expect(dialogText('Recovery completed'),findsNothing);
+    });
+  }
 
   testWidgets('Failed latest archive offers safe loose PDF recovery', (tester) async {
     final service = _BackupService()..failRestore = true;
