@@ -75,7 +75,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: upgrade, api: 34, command: 'python3 scripts/smoke_android_upgrade.py --input-dir inputs --output evidence/upgrade.json'}
+          - {name: upgrade, api: 34, command: 'python3 scripts/verify_13001_upgrade.py --input-dir inputs --output evidence/upgrade.json'}
           - {name: stress, api: 33, command: 'python3 scripts/def_device.py inputs/candidate.apk'}
           - {name: load, api: 33, command: 'python3 scripts/smoke_android_fresh_grid.py --apk inputs/candidate.apk --output startup-results/fresh-grid.json && python3 scripts/ghi_load.py'}
     steps:
