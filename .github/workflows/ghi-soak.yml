@@ -19,15 +19,31 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 40
+      - name: Verify the build source and wait for the matching artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: "50175598605"
+          BUILD_SHA: "d44f592cdbc132099b6106712e5ec712dcbc78a2"
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN"
+          test "$(gh api "$api" --jq .head_sha)" = "$BUILD_SHA"
+          git diff --exit-code "$BUILD_SHA" HEAD -- lib platform assets pubspec.yaml pubspec.lock
+          for i in {1..60}; do
+            count=$(gh api "$api/artifacts" --jq '[.artifacts[] | select(.name=="docsgrid-android-release-evaluation-apk" and .expired==false)] | length')
+            if [ "$count" = 1 ]; then exit 0; fi
+            sleep 15
+          done
+          exit 1
       - uses: actions/download-artifact@v4
         with:
           name: docsgrid-android-release-evaluation-apk
           github-token: ${{ github.token }}
-          run-id: 50106585770
+          run-id: 50175598605
           path: artifacts/release
       - run: |
-          git diff --exit-code 1177e26ca060c2fdbaff16d120d6df742695a4d0 HEAD -- lib platform assets pubspec.yaml pubspec.lock
-          echo "475ebe8ce91535ef07018a7d9e3b51b8f3d8aecc5c6dde596cd1dfeb5f571af9  artifacts/release/app-release.apk" | sha256sum -c
+          mkdir -p startup-results
+          sha256sum artifacts/release/app-release.apk > startup-results/apk.sha256
           sudo chmod 0666 /dev/kvm
       - name: Measure runtime on release APK
         uses: reactivecircus/android-emulator-runner@v2
