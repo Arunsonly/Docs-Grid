@@ -2,7 +2,7 @@ name: GHI Android profile
 on:
   push:
     branches: [audit/abc-12148]
-    paths: ['.github/workflows/ghi-profile.yml', 'scripts/ghi_profile.py']
+    paths: ['.github/workflows/ghi-profile.yml', 'scripts/ghi_load.py']
 permissions:
   contents: read
   actions: read
@@ -10,10 +10,16 @@ jobs:
   profile:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: cpu, api: 34, program: "profile_android_resources.py --output startup-results/resources.json"}
+          - {name: load, api: 33, program: "ghi_load.py"}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 12
+          fetch-depth: 40
       - uses: actions/download-artifact@v4
         with:
           name: docsgrid-android-release-evaluation-apk
@@ -24,10 +30,10 @@ jobs:
           git diff --exit-code 1177e26ca060c2fdbaff16d120d6df742695a4d0 HEAD -- lib platform assets pubspec.yaml pubspec.lock
           echo "475ebe8ce91535ef07018a7d9e3b51b8f3d8aecc5c6dde596cd1dfeb5f571af9  artifacts/release/app-release.apk" | sha256sum -c
           sudo chmod 0666 /dev/kvm
-      - name: Measure Release APK cold launches (TTID, not TTFD)
+      - name: Measure runtime on release APK
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           target: google_apis
           # Match the x86_64 Linux KVM runner.
           arch: x86_64
@@ -40,10 +46,9 @@ jobs:
             adb wait-for-device
             adb shell id
             python3 scripts/smoke_android_fresh_grid.py --apk artifacts/release/app-release.apk --output startup-results/fresh-grid.json
-            python3 scripts/benchmark_android_cold_launch.py --apk artifacts/release/app-release.apk --output startup-results/cold-launch.json --iterations 7 --warmups 1
-            python3 scripts/benchmark_android_full_display.py --apk artifacts/release/app-release.apk --output startup-results/full-display.json
+            python3 scripts/${{ matrix.program }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ghi-profile
+          name: ghi-${{ matrix.name }}
           path: startup-results/
