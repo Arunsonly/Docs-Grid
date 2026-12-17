@@ -1079,7 +1079,32 @@ void main() {
     await disposeScreen(tester);
   });
 
-  testWidgets('ABC tree parent and root links keep all original folders', (tester) async {
+  testWidgets('ABC stepwise tree parent and root links keep all original folders', (tester) async {
+    await folderFixture('tree-parent', 'Tree parent');
+    await folderFixture('tree-child', 'Tree child', parent: 'tree-parent');
+    await folderFixture('tree-leaf', 'Tree leaf', parent: 'tree-child');
+    final before = await db.query('folders');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('folder-tree-parent')));
+    await tap(tester,find.byKey(const ValueKey('folder-tree-parent')));
+    await waitFor(tester,find.byKey(const ValueKey('folder-tree-child')));
+    await tap(tester,find.byKey(const ValueKey('folder-tree-child')));
+    await waitFor(tester, find.byKey(const ValueKey('folder-tree-leaf')));
+
+    await tap(tester,find.byIcon(Icons.arrow_drop_down).first);
+    await waitFor(tester,find.text('Browse folders'));
+    expect(find.text('Up to Tree parent'),findsOneWidget,reason:'The parent should be reachable after opening its child');
+    await tap(tester,find.text('Up to Tree parent'));
+    await waitFor(tester,find.byKey(const ValueKey('folder-tree-child')));
+    await tap(tester,find.byIcon(Icons.arrow_drop_down).first);
+    await waitFor(tester,find.text('Browse folders'));
+    await tap(tester,find.text('Folders (root)'));
+    await waitFor(tester,find.byKey(const ValueKey('folder-tree-parent')));
+    expect(await db.query('folders'),before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('ABC direct jump tree parent and root links keep all original folders', (tester) async {
     await folderFixture('tree-parent', 'Tree parent');
     await folderFixture('tree-child', 'Tree child', parent: 'tree-parent');
     await folderFixture('tree-leaf', 'Tree leaf', parent: 'tree-child');
@@ -1094,9 +1119,12 @@ void main() {
     await waitFor(tester, find.byKey(const ValueKey('folder-tree-leaf')));
 
     await tap(tester,find.byIcon(Icons.arrow_drop_down).first);
+    await waitFor(tester,find.text('Browse folders'));
+    expect(find.text('Up to Tree parent'),findsOneWidget,reason:'The parent should be reachable after opening its child');
     await tap(tester,find.text('Up to Tree parent'));
     await waitFor(tester,find.byKey(const ValueKey('folder-tree-child')));
     await tap(tester,find.byIcon(Icons.arrow_drop_down).first);
+    await waitFor(tester,find.text('Browse folders'));
     await tap(tester,find.text('Folders (root)'));
     await waitFor(tester,find.byKey(const ValueKey('folder-tree-parent')));
     expect(await db.query('folders'),before);
