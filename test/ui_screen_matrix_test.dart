@@ -365,24 +365,25 @@ void main() {
     expect(await t.runAsync(()=>db.query('documents')),isEmpty);
   });
 
-  testWidgets('ABC notification permission, disabled sound settings and precision fallback',(t) async {
+  testWidgets('ABC notification permission, disabled settings and precision fallback',(t) async {
     const native=MethodChannel('docsgrid/notifications');
     var opens=0;
-    var reads=0;
     messenger.setMockMethodCallHandler(native,(call) async {
       if(call.method=='openSettings'){opens++;return true;}
-      if(call.method=='isReminderSoundEnabled'){reads++;return false;}
       throw MissingPluginException(call.method);
     });
     addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
     await t.pumpWidget(const MaterialApp(home:RemindersScreen(platformForTesting:TargetPlatform.android)));
     await settleData(t);
-    final before=reads;
+    expect(find.text("Notifications are disabled"), findsOneWidget);
     await press(t,find.text('Allow notifications'));
-    expect(reads,greaterThan(before));
+    expect(find.textContaining("Could not request notification permission"), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
     await press(t,find.text('Open settings'));
     expect(opens,1);
     await press(t,find.text('Enable precise reminders'));
+    expect(find.textContaining("Could not change reminder timing"), findsOneWidget);
     expect(find.text('Enable precise reminders'),findsOneWidget);
     expect(await t.runAsync(()=>db.query('reminders')),isEmpty);
   });

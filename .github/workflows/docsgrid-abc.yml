@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [original, trace]
+        mode: [focused, analyze, original, trace]
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -27,13 +27,22 @@ jobs:
         if: matrix.mode == 'trace'
         run: |
           mkdir /tmp/probe
-          cp scripts/trace_abc.dart /tmp/probe/
+          cp scripts/trace_abc.dart.txt /tmp/probe/trace_abc.dart
           printf 'name: probe\nenvironment:\n  sdk: ^3.9.0\ndependencies:\n  analyzer: 8.4.1\n' >/tmp/probe/pubspec.yaml
           (cd /tmp/probe && dart pub get)
           dart /tmp/probe/trace_abc.dart
       - name: Run tests
         run: |
-          flutter test --no-pub --machine --name ABC test/{ui_interaction_audit,phone_storage_browser_screen,coverage_real_database_screens,coverage_home_actions_batch,coverage_backup_screen_workflows,app_tour,grid_folder_picker,home_organization_card,reminder_inbox_sheet,ui_screen_matrix,duplicate_files_screen}_test.dart >evidence/tests.jsonl
+          case "${{ matrix.mode }}" in
+            original) flutter test --no-pub --machine >evidence/tests.jsonl ;;
+            trace)
+              mapfile -t widgets < <(grep -rl 'testWidgets(' test --include='*_test.dart')
+              flutter test --no-pub --machine "${widgets[@]}" >evidence/tests.jsonl ;;
+            analyze) set -o pipefail; flutter analyze --no-pub --fatal-infos 2>&1 | tee evidence/analyze.txt ;;
+            focused)
+              flutter test --no-pub --machine --plain-name "ABC " test/{ui_interaction_audit,phone_storage_browser_screen,coverage_real_database_screens,coverage_home_actions_batch,coverage_backup_screen_workflows,app_tour,grid_folder_picker,home_organization_card,reminder_inbox_sheet,ui_screen_matrix,duplicate_files_screen}_test.dart >evidence/tests.jsonl
+              ;;
+          esac
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -2132,6 +2132,26 @@ void main() {
       expect(count('deletePdf'),0);
       await disposeScreen(t);
     });
+
+    testWidgets('ABC empty Grid offers Phone browser outside search without rescanning',(t) async {
+      await startHomePhone(t);
+      final browse=find.text('Browse phone storage');
+      await ready(t,()=>browse.evaluate().isNotEmpty);
+      final scans=count('queryPhonePdfIndex');
+      await bulkTap(t,browse);
+      await ready(t,()=>find.byType(PhoneStorageBrowserScreen).evaluate().isNotEmpty);
+      expect(pdfUris(t),contains(one));
+      expect(count('queryPhonePdfIndex'),scans);
+      await t.pageBack();
+      await tick(t);
+      await t.enterText(find.byKey(const ValueKey('tour-home-search')),'Policy');
+      await tick(t);
+      expect(browse,findsNothing);
+      expect(find.byTooltip('Switch to grid view'),findsNothing);
+      expect(await db.query('documents'),isEmpty);
+      await disposeScreen(t);
+    });
+
     testWidgets('ABC Home Grid tile enters folder browser and returns to Home',(tester) async {
       await startHomePhone(tester);
       await bulkTap(tester,find.text('Grid PDFs'));
