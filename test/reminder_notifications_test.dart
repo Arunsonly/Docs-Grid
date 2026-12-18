@@ -146,6 +146,8 @@ void main() {
         calls.add(call);
         if (rejectSettings) throw PlatformException(code: 'DENIED');
         if (call.method == 'isReminderSoundEnabled') return sound;
+        if (call.method == 'reminderSoundName') return 'Silent';
+        if (call.method == 'openAppNotifications') return true;
         if (call.method == 'openSettings') return true;
         throw MissingPluginException(call.method);
       });
@@ -219,6 +221,18 @@ void main() {
       await service.disablePreciseReminders();
       expect(prefs.getBool(ReminderNotifications.precisePreferenceKey), isFalse);
       expect(count('requestExactAlarmsPermission'), 2);
+    });
+
+    test('Denied timing asks once, preserves ordinary alerts and system sound', () async {
+      exactPermission = false;
+      await service.offerPrecisionOnce();
+      await service.offerPrecisionOnce();
+      expect(count('requestExactAlarmsPermission'), 1);
+      await service.schedule(id: 'policy', title: 'Renew', at: future());
+      expect(mode(schedules().single), 'inexactAllowWhileIdle');
+      expect(await service.soundName(), 'Silent');
+      await service.openAppNotifications();
+      expect(count('openAppNotifications'), 1);
     });
 
     test('Exact by default with access and no permission prompt', () async {

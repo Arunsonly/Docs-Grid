@@ -166,7 +166,9 @@ class ReminderNotifications {
       final prefs = await SharedPreferences.getInstance();
       const asked = 'docsgrid_exact_prompt_v1';
       if (prefs.containsKey(precisePreferenceKey) || prefs.getBool(asked) == true ||
-          !await areNotificationsEnabled() || await preciseRemindersEnabled()) return;
+          !await areNotificationsEnabled() || await preciseRemindersEnabled()) {
+        return;
+      }
       await prefs.setBool(asked, true);
       await enablePreciseReminders();
     } catch (_) {
