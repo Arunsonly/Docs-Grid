@@ -472,7 +472,8 @@ void main() {
     final toggle = find.byKey(const ValueKey('tour-settings-dark'));
     for (final enabled in [true, false]) {
       await press(t, toggle);
-      expect(t.widget<SwitchListTile>(toggle).value, enabled);
+      expect(find.textContaining('Notifications are off.'), findsOneWidget);
+    expect(t.widget<SwitchListTile>(toggle).value, enabled);
     }
     expect(changes, [true, false]);
     await press(t, find.text('Home Customisation'));

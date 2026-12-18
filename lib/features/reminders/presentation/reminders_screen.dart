@@ -247,6 +247,8 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
         child: Column(children: [
           SwitchListTile(
             title: const Text('Allow notifications'),
+            subtitle: _notificationsEnabled == false
+                ? const Text('Notifications are off. Saved reminders are kept.') : null,
             value: _notificationsEnabled == true,
             onChanged: _busy || _notificationsEnabled == null ? null : (_) => _configure(),
           ),
