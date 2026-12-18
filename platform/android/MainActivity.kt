@@ -2085,7 +2085,8 @@ class MainActivity : FlutterActivity() {
         try {
             roots.add(android.os.Environment.getExternalStorageDirectory().canonicalFile)
         } catch (_: Exception) {}
-        if (android.os.Build.VERSION.SDK_INT >= 24) {
+        // StorageVolume.getDirectory() was added in API 30. Older devices use the roots above.
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
             try {
                 val manager = getSystemService(android.os.storage.StorageManager::class.java)
                 manager.storageVolumes.mapNotNull { volume ->
