@@ -462,6 +462,26 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "docsgrid/notifications")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "reminderSoundName" -> {
+                        try {
+                            if (android.os.Build.VERSION.SDK_INT < 26) {
+                                result.success("Default")
+                            } else {
+                                val channel = getSystemService(android.app.NotificationManager::class.java)
+                                    .getNotificationChannel("docsgrid_reminders_v4")
+                                val uri = channel?.sound
+                                val name = when {
+                                    channel == null -> "Default"
+                                    uri == null || channel.importance < android.app.NotificationManager.IMPORTANCE_DEFAULT -> "Silent"
+                                    android.media.RingtoneManager.isDefault(uri) -> "Default"
+                                    else -> android.media.RingtoneManager.getRingtone(this, uri)?.getTitle(this) ?: "Custom"
+                                }
+                                result.success(name)
+                            }
+                        } catch (_: Exception) {
+                            result.success("System settings")
+                        }
+                    }
                     "isReminderSoundEnabled" -> {
                         val audio = getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
                         val volume = audio.getStreamVolume(android.media.AudioManager.STREAM_NOTIFICATION)
@@ -474,9 +494,15 @@ class MainActivity : FlutterActivity() {
                         result.success(audible && volume > 0 &&
                             audio.ringerMode == android.media.AudioManager.RINGER_MODE_NORMAL)
                     }
-                    "openSettings" -> {
+                    "openAppNotifications", "openSettings" -> {
                         try {
-                            val settingsIntent = if (android.os.Build.VERSION.SDK_INT >= 26) {
+                            val settingsIntent = if (android.os.Build.VERSION.SDK_INT >= 26 &&
+                                call.method == "openAppNotifications" &&
+                                !getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()) {
+                                Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                                }
+                            } else if (android.os.Build.VERSION.SDK_INT >= 26) {
                                 Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
                                     putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
                                     putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, "docsgrid_reminders_v4")

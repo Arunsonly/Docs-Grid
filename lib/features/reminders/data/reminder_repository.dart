@@ -199,6 +199,7 @@ class ReminderRepository {
           !await ReminderNotifications.instance.areNotificationsEnabled()) {
         await ReminderNotifications.instance.requestPermission();
       }
+      if (requestPermission) await ReminderNotifications.instance.offerPrecisionOnce();
       await ReminderNotifications.instance.schedule(
         id: id, title: cleanTitle, body: cleanNote, at: remindAt,
         recurrence: recurrenceRule, documentId: documentId,

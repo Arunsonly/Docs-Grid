@@ -17,10 +17,10 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
   late Future<List<ReminderRecord>> _future;
   bool? _notificationsEnabled;
   bool? _soundEnabled;
-  bool _preciseEnabled = false;
+  String _sound = 'Default';
   bool get _android => widget.platformForTesting == null
       ? Platform.isAndroid : widget.platformForTesting == TargetPlatform.android;
-  bool _changingPrecision = false;
+  bool _busy = false;
   Set<int>? _pendingAlertIds;
   int _notificationCheckGeneration = 0;
 
@@ -50,12 +50,9 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
     try {
       final enabled = await ReminderNotifications.instance.areNotificationsEnabled();
       final sound = await ReminderNotifications.instance.isReminderSoundEnabled();
-      var precise = false;
-      if (_android) {
-        try { precise = await ReminderNotifications.instance.preciseRemindersEnabled(); } catch (_) {}
-      }
+      final name = _android ? await ReminderNotifications.instance.soundName() : 'System settings';
       if (mounted && generation == _notificationCheckGeneration) {
-        setState(() { _notificationsEnabled = enabled; _soundEnabled = sound; _preciseEnabled = precise; });
+        setState(() { _notificationsEnabled = enabled; _soundEnabled = sound; _sound = name; });
       }
     } catch (_) {
       if (mounted && generation == _notificationCheckGeneration) {
@@ -83,33 +80,6 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
     );
   }
 
-  Future<void> _changePrecision() async {
-    if (_changingPrecision) return;
-    setState(() => _changingPrecision = true);
-    try {
-      if (_preciseEnabled) {
-        await ReminderNotifications.instance.disablePreciseReminders();
-      } else if (!await ReminderNotifications.instance.enablePreciseReminders()) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Precise alarms were not enabled. Standard reminders remain available.')));
-        }
-        return;
-      }
-      await _repository.rescheduleEnabled();
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Could not change reminder timing. Your reminders remain saved.')));
-      }
-    } finally {
-      if (mounted) {
-        await _refreshNotificationPermission();
-        if (mounted) setState(() => _changingPrecision = false);
-      }
-    }
-  }
-
   Future<void> _retryAlerts() async {
     try {
       await _repository.rescheduleEnabled();
@@ -130,21 +100,52 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
     await _refreshNotificationPermission();
   }
 
-  Future<void> _requestNotificationPermission() async {
+  Future<void> _configure({bool sound = false}) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final service = ReminderNotifications.instance;
     try {
-      final granted = await ReminderNotifications.instance.requestPermission();
-      await _refreshNotificationPermission();
-      // Permission acceptance needs no toast; only alert the user if reminders
-      // are still blocked so they can enable notifications in Settings.
-      if (mounted && !granted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text(
-              'Notifications are off. Your reminders remain saved; enable alerts in app settings.')),
-        );
+      if (sound || !_android && _notificationsEnabled == true) {
+        await service.openNotificationSettings();
+      } else if (_notificationsEnabled == true) {
+        await service.openAppNotifications();
+      } else {
+        final granted = await service.requestPermission();
+        if (!mounted) return;
+        if (granted && await service.areNotificationsEnabled()) {
+          if (_android) await service.offerPrecisionOnce();
+          await _retryAlerts();
+        } else if (_android) {
+          await service.openAppNotifications();
+        } else {
+          await service.openNotificationSettings();
+        }
       }
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not request notification permission: $error')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Could not change notifications: $error'),
+          action: SnackBarAction(label: 'Open settings', onPressed: () => _configure(sound: true)),
+        ));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        await _refreshNotificationPermission();
+      }
     }
+  }
+
+  DateTime? _next(ReminderRecord item, DateTime now) {
+    if (!item.enabled || item.status == 'completed') return null;
+    final snooze = item.snoozedUntil;
+    final regular = ReminderNotifications.nextScheduledOccurrence(
+      at: item.remindAt, now: now, recurrence: item.recurrenceRule);
+    if (snooze != null && snooze.isAfter(now) &&
+        (item.recurrenceRule == null || regular == null || snooze.isBefore(regular))) {
+      return snooze;
+    }
+    return regular;
   }
 
   Future<void> _add({ReminderRecord? existing}) async {
@@ -243,71 +244,58 @@ class _RemindersScreenState extends State<RemindersScreen> with WidgetsBindingOb
       SliverToBoxAdapter(child: Column(children: [
       Card(
         margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('How to set a notification', style: TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 4),
-            const Text('1. Tap Add reminder.  2. Enter a title.  3. Choose date and time.  4. Select repeat (optional).  5. Tap Save. Keep the reminder Enabled.'),
-            Align(alignment: Alignment.centerRight, child: TextButton.icon(
-              onPressed: _requestNotificationPermission,
-              icon: const Icon(Icons.notifications_active_outlined),
-              label: const Text('Allow notifications'),
-            )),
-            if (_android) ...[
-              Text(_preciseEnabled
-                  ? 'Precise reminder timing enabled. Device restrictions can still affect delivery.'
-                  : 'Standard reminders may arrive late. Precise timing requires optional Android alarm access.'),
-              Align(alignment: Alignment.centerRight, child: TextButton(
-                onPressed: _changingPrecision ? null : _changePrecision,
-                child: Text(_preciseEnabled ? 'Use standard timing' : 'Enable precise reminders'),
-              )),
-            ],
-          ]),
-        ),
-      ),
-      if (_notificationsEnabled == false || _soundEnabled == false)
-        Card(
-          margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Icon(Icons.notifications_off_outlined),
-              const SizedBox(width: 10),
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(_notificationsEnabled == false ? 'Notifications are disabled' : 'Reminder sound is muted', style: const TextStyle(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 4),
-                const Text('Check notification permission, the Document reminders sound, notification volume and Do Not Disturb. Saved reminders remain safe.'),
-                Align(alignment: Alignment.centerRight, child: TextButton.icon(
-                  onPressed: () async {
-                    try {
-                      await ReminderNotifications.instance.openNotificationSettings();
-                    } catch (error) {
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Could not open notification settings: $error')),
-                      );
-                    }
-                  },
-                  icon: const Icon(Icons.settings_outlined),
-                  label: const Text('Open settings'),
-                )),
-              ])),
-            ]),
+        child: Column(children: [
+          SwitchListTile(
+            title: const Text('Allow notifications'),
+            value: _notificationsEnabled == true,
+            onChanged: _busy || _notificationsEnabled == null ? null : (_) => _configure(),
           ),
-        ),
+          const Divider(height: 1, indent: 16, endIndent: 16),
+          ListTile(
+            title: Row(children: [
+              const Expanded(flex: 3, child: Text('Notification sound')),
+              Flexible(flex: 2, child: Text(_sound, overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: Theme.of(context).colorScheme.primary))),
+            ]),
+            subtitle: _soundEnabled == false && _notificationsEnabled == true && _sound != 'Silent'
+                ? const Text('Reminder sound is muted') : null,
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _busy ? null : () => _configure(sound: true),
+          ),
+        ]),
+      ),
       ])),
       FutureBuilder<List<ReminderRecord>>(future: _future, builder: (context, snapshot) {
       if (snapshot.connectionState == ConnectionState.waiting) return const SliverToBoxAdapter(child: Center(child: CircularProgressIndicator()));
       if (snapshot.hasError) return SliverToBoxAdapter(child: Center(child: Text('Could not load reminders: ${snapshot.error}')));
-      final items = snapshot.data ?? [];
+      final now = DateTime.now();
+      final items = [...?snapshot.data];
+      final next = {for (final item in items) item.id: _next(item, now)};
+      items.sort((a, b) {
+        final left = next[a.id];
+        final right = next[b.id];
+        if (left == null && right == null) return b.remindAt.compareTo(a.remindAt);
+        if (left == null) return 1;
+        if (right == null) return -1;
+        return left.compareTo(right);
+      });
       if (items.isEmpty) return const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.fromLTRB(16, 24, 16, 100), child: Center(child: Text('No reminders yet. Add a reminder for a date and time.'))));
       return SliverPadding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 100), sliver: SliverList.separated(itemCount: items.length,
         separatorBuilder: (_, _) => const SizedBox(height: 6), itemBuilder: (context, index) {
-          final item = items[index]; final date = item.remindAt;
-          final label = '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year} · ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
-          return Card(elevation: 0, child: ListTile(leading: CircleAvatar(child: Icon(item.status == 'completed' ? Icons.check : Icons.alarm)),
-            title: Text(item.title), subtitle: Text([if (item.note?.isNotEmpty == true) item.note!, if (item.recurrenceRule != null) 'Repeats ${item.recurrenceRule}', label, if (item.status == 'completed') 'Completed', if (_missingAlert(item)) 'Alert not scheduled — use Retry alerts', if (item.enabled && date.isBefore(DateTime.now()) && item.status != 'completed') 'Past due'].join('\n')),
+          final item = items[index]; final date = next[item.id] ?? item.remindAt;
+          final local = MaterialLocalizations.of(context);
+          final label = '${local.formatMediumDate(date)} ${date.year}, ${TimeOfDay.fromDateTime(date).format(context)}';
+          final snoozed = next[item.id] != null && date == item.snoozedUntil;
+          return Card(child: ListTile(
+            title: Text(item.title, style: const TextStyle(fontWeight: FontWeight.bold)),
+            subtitle: Text([
+              snoozed ? 'Snoozed until $label' : label,
+              if (item.note?.isNotEmpty == true) item.note!,
+              if (item.recurrenceRule != null) 'Repeats ${item.recurrenceRule}',
+              if (item.status == 'completed') 'Completed' else if (!item.enabled) 'Disabled',
+              if (_missingAlert(item)) 'Alert not scheduled — use Retry alerts',
+              if (item.enabled && next[item.id] == null && item.status != 'completed') 'Past due',
+            ].join('\n')),
             trailing: PopupMenuButton<String>(onSelected: (value) async {
               if (value == 'retry') { await _retryAlerts(); return; }
               if (value == 'toggle') await _repository.setEnabled(item, !item.enabled);
