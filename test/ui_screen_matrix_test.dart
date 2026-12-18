@@ -472,8 +472,7 @@ void main() {
     final toggle = find.byKey(const ValueKey('tour-settings-dark'));
     for (final enabled in [true, false]) {
       await press(t, toggle);
-      expect(find.textContaining('Notifications are off.'), findsOneWidget);
-    expect(t.widget<SwitchListTile>(toggle).value, enabled);
+      expect(t.widget<SwitchListTile>(toggle).value, enabled);
     }
     expect(changes, [true, false]);
     await press(t, find.text('Home Customisation'));
@@ -543,6 +542,7 @@ void main() {
     addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
     await t.pumpWidget(const MaterialApp(home:RemindersScreen(platformForTesting:TargetPlatform.android)));
     await settleData(t);
+    expect(find.textContaining('Notifications are off.'), findsOneWidget);
     expect(t.widget<SwitchListTile>(find.byType(SwitchListTile)).value,isFalse);
     expect(find.text('Enable precise reminders'),findsNothing);
     await press(t,find.text('Allow notifications'));
