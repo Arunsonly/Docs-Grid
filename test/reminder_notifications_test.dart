@@ -146,6 +146,8 @@ void main() {
         calls.add(call);
         if (rejectSettings) throw PlatformException(code: 'DENIED');
         if (call.method == 'isReminderSoundEnabled') return sound;
+        if (call.method == 'reminderSoundName') return 'Silent';
+        if (call.method == 'openAppNotifications') return true;
         if (call.method == 'openSettings') return true;
         throw MissingPluginException(call.method);
       });
@@ -204,10 +206,10 @@ void main() {
       expect(count('requestExactAlarmsPermission'), 0);
     });
 
-    test('Precise alarm timing is explicit opt-in and revocation is respected', () async {
+    test('Precise timing follows platform permission and respects revocation', () async {
       exactPermission = false;
       expect(await service.preciseRemindersEnabled(), isFalse);
-      expect(count('canScheduleExactNotifications'), 0);
+      expect(count('canScheduleExactNotifications'), 1);
       expect(await service.enablePreciseReminders(), isFalse);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool(ReminderNotifications.precisePreferenceKey), isNot(true));
@@ -221,8 +223,27 @@ void main() {
       expect(count('requestExactAlarmsPermission'), 2);
     });
 
+    test('Denied timing asks once, preserves ordinary alerts and system sound', () async {
+      exactPermission = false;
+      await service.offerPrecisionOnce();
+      await service.offerPrecisionOnce();
+      expect(count('requestExactAlarmsPermission'), 1);
+      await service.schedule(id: 'policy', title: 'Renew', at: future());
+      expect(mode(schedules().single), 'inexactAllowWhileIdle');
+      expect(await service.soundName(), 'Silent');
+      await service.openAppNotifications();
+      expect(count('openAppNotifications'), 1);
+    });
+
+    test('Exact by default with access and no permission prompt', () async {
+      await service.schedule(id: 'policy', title: 'Renew', at: future());
+      expect(mode(schedules().single), 'exactAllowWhileIdle');
+      expect(count('requestExactAlarmsPermission'), 0);
+    });
+
     for (final recurrence in <String?>[null, 'daily', 'weekly', 'monthly']) {
       test('Real plugin schedules recurrence and stable payload in standard timing: $recurrence', () async {
+        exactPermission = false;
         await service.schedule(id: 'policy', title: 'Renew policy', body: 'Check premium',
           at: future(), recurrence: recurrence, documentId: 'pdf-id');
         final request = schedules().single;

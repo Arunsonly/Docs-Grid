@@ -85,10 +85,10 @@ class ReminderNotifications {
 
   static const precisePreferenceKey = 'docsgrid_precise_reminders_v1';
 
-  /// Exact timing is optional; only the user can opt in from Reminders.
+  /// Prefer precise timing when Android permits it. Never prompt from background jobs.
   Future<bool> preciseRemindersEnabled() async {
     final prefs = await SharedPreferences.getInstance();
-    if (prefs.getBool(precisePreferenceKey) != true) return false;
+    if (prefs.getBool(precisePreferenceKey) == false) return false;
     final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
     return await android?.canScheduleExactNotifications() == true;
   }
@@ -159,6 +159,33 @@ class ReminderNotifications {
   Future<bool?> isReminderSoundEnabled() async {
     try { return await _settingsChannel.invokeMethod<bool>('isReminderSoundEnabled'); }
     catch (_) { return null; }
+  }
+
+  Future<void> offerPrecisionOnce() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      const asked = 'docsgrid_exact_prompt_v1';
+      if (prefs.containsKey(precisePreferenceKey) || prefs.getBool(asked) == true ||
+          !await areNotificationsEnabled() || await preciseRemindersEnabled()) {
+        return;
+      }
+      await prefs.setBool(asked, true);
+      await enablePreciseReminders();
+    } catch (_) {
+      // Lack of special access must never prevent saving a standard reminder.
+    }
+  }
+
+  Future<String> soundName() async {
+    try {
+      return await _settingsChannel.invokeMethod<String>('reminderSoundName') ?? 'System settings';
+    } catch (_) {
+      return 'System settings';
+    }
+  }
+
+  Future<void> openAppNotifications() async {
+    await _settingsChannel.invokeMethod<bool>('openAppNotifications');
   }
 
   Future<void> openNotificationSettings() async {

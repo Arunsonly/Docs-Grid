@@ -3599,6 +3599,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                       final title = Text(_showStarredRecent ? 'Starred' : 'Recent',
                           style: const TextStyle(fontWeight: FontWeight.w700));
                       final storage = SegmentedButton<String>(
+                            style: SegmentedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              minimumSize: const Size(64, 36),
+                              tapTargetSize: MaterialTapTargetSize.padded,
+                            ),
                             showSelectedIcon: false,
                             segments: const [
                               ButtonSegment(value: 'phone', label: Text('Phone')),
@@ -3642,7 +3647,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                               ],
                       );
                       // Never shrink the tap area to squeeze all three into one row.
-                      if (constraints.maxWidth < 355 * MediaQuery.textScalerOf(context).scale(1)) {
+                      if (constraints.maxWidth < 48 + 224 * MediaQuery.textScalerOf(context).scale(14) / 14) {
                         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                           Row(children: [Expanded(child: title), options]),
                           storage,
