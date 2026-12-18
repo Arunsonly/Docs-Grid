@@ -679,7 +679,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [phone, batch, rootmove, grid, duplicates, trash, external]
+        scenario: [phone, batch, rootmove, grid, duplicates, trash, external, storage29]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -689,9 +689,51 @@ jobs:
       - run: |
           python3 -m unittest discover -s scripts -p 'test_android_document_audit.py' -v
           sudo chmod 0666 /dev/kvm
+      - if: matrix.scenario == 'storage29'
+        run: |
+          cat > scripts/check_storage29.py <<'PY'
+          from android_document_audit import (
+              adb, ACTIVITY, PACKAGE, OUT, SRC, C, seed, check_file, require,
+              tab, tap, visible, see, nodes, label, time, json, restart
+          )
+
+          OUT.mkdir(exist_ok=True)
+          require(adb("shell", "getprop", "ro.kernel.qemu") == "1", "Emulator required")
+          require(adb("shell", "getprop", "ro.build.version.sdk") == "29", "Android 10 required")
+          require(PACKAGE not in adb("shell", "pm", "list", "packages"), "Fresh install required")
+          adb("install", "artifacts/release/app-release.apk", timeout=240)
+          adb("shell", "mkdir", "-p", SRC)
+          seed(C, "C")
+          adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+          see("Allow storage access")
+          require(all(C not in label(n) for n in nodes()), "PDF exposed before permission")
+          check_file(SRC + "/" + C, "C")
+          for mode in ("READ", "WRITE"):
+              adb("shell", "pm", "grant", PACKAGE, "android.permission." + mode + "_EXTERNAL_STORAGE")
+          adb("shell", "am", "force-stop", PACKAGE)
+          adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+          deadline = time.monotonic() + 60
+          while time.monotonic() < deadline:
+              screen = nodes()
+              skip = next((n for n in screen if label(n) == "Skip tour"), None)
+              if skip is not None:
+                  tap(skip)
+                  break
+              if any(label(n) == "Your library" for n in screen):
+                  break
+              time.sleep(.5)
+          else:
+              raise RuntimeError("Home unavailable after storage grant")
+          restart()
+          tab("Phone")
+          tap(visible("Download"))
+          visible(C)
+          check_file(SRC + "/" + C, "C")
+          (OUT / "report.json").write_text(json.dumps(dict(api=29, prompt=True, visible_after_grant=True, unchanged=True)))
+          PY
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 33
+          api-level: ${{ matrix.scenario == 'storage29' && 29 || 33 }}
           target: google_apis
           arch: x86_64
           profile: pixel_6
@@ -700,7 +742,7 @@ jobs:
           script: |
             adb root
             adb wait-for-device
-            python3 scripts/android_document_audit.py ${{ matrix.scenario }} artifacts/release/app-release.apk
+            ${{ matrix.scenario == 'storage29' && 'python3 scripts/check_storage29.py' || format('python3 scripts/android_document_audit.py {0} artifacts/release/app-release.apk', matrix.scenario) }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
