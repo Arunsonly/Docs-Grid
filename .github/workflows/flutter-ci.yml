@@ -708,22 +708,41 @@ jobs:
           see("Allow storage access")
           require(all(C not in label(n) for n in nodes()), "PDF exposed before permission")
           check_file(SRC + "/" + C, "C")
+          tap(see("Open settings"))
+          deadline = time.monotonic() + 35
+          while not any(n.get("package") == "com.android.settings" for n in nodes()):
+              if time.monotonic() > deadline:
+                  raise RuntimeError("App settings did not open")
+              time.sleep(.4)
           for mode in ("READ", "WRITE"):
               adb("shell", "pm", "grant", PACKAGE, "android.permission." + mode + "_EXTERNAL_STORAGE")
-          adb("shell", "am", "force-stop", PACKAGE)
-          adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+          print([line for line in adb("shell", "dumpsys", "package", PACKAGE).splitlines() if "EXTERNAL_STORAGE" in line])
+          adb("shell", "input", "keyevent", "KEYCODE_BACK")
+          from smoke_android_fresh_grid import recover_launcher
+          previous = []
           deadline = time.monotonic() + 60
           while time.monotonic() < deadline:
               screen = nodes()
+              labels = [label(n) for n in screen if label(n)]
+              if labels != previous:
+                  print(labels[:20], flush=True)
+                  previous = labels
+              if recover_launcher(screen):
+                  continue
               skip = next((n for n in screen if label(n) == "Skip tour"), None)
               if skip is not None:
                   tap(skip)
-                  break
+                  time.sleep(1)
+                  continue
               if any(label(n) == "Your library" for n in screen):
                   break
               time.sleep(.5)
           else:
               raise RuntimeError("Home unavailable after storage grant")
+          tab("Phone")
+          tap(visible("Download"))
+          visible(C)
+          check_file(SRC + "/" + C, "C")
           restart()
           tab("Phone")
           tap(visible("Download"))
