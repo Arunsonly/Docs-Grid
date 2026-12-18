@@ -1,3 +1,8 @@
+import 'dart:convert';
+import 'dart:async';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:docs_grid/core/storage/storage_location_service.dart';
 import 'dart:io';
 
 import 'package:docs_grid/core/security/app_lock.dart';
@@ -52,6 +57,17 @@ void main() {
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   setUpAll(() async {
+    final typeface = Platform.environment['DEF_FONT'];
+    if (typeface != null) {
+      for (final family in ['Roboto', 'AuditSans']) {
+        final loader = FontLoader(family)
+          ..addFont(Future.value(ByteData.sublistView(File(typeface).readAsBytesSync())));
+        await loader.load();
+      }
+      final icons = FontLoader('MaterialIcons')
+        ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+      await icons.load();
+    }
     sqfliteFfiInit();
     // The library's supported widget-test factory keeps SQLite calls in the
     // test isolate; exercise production schema and repositories, not mock SQL.
@@ -194,6 +210,184 @@ void main() {
     await settleData(t);
   }
 
+
+  for (final entry in screens.entries) {
+    for (final config in [
+      (320.0, 660.0, 1.5, Brightness.dark),
+      (800.0, 360.0, 1.2, Brightness.light),
+      (768.0, 1024.0, 0.85, Brightness.light),
+      (390.0, 844.0, 1.0, Brightness.light),
+    ]) {
+      testWidgets('DEF matrix ${entry.key} ${config.$1}', (tester) async {
+        await tester.runAsync(() => insertPdf('policy', 'Vehicle insurance renewal'));
+        final view = tester.view;
+        const storage = MethodChannel('docsgrid/storage');
+        messenger.setMockMethodCallHandler(storage, (call) async {
+          if (call.method == 'consumeSharedPdfs') return <Object?>[];
+          throw MissingPluginException(call.method);
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+        final ratio = Platform.environment.containsKey('DEF_FONT') ? 2.0 : 1.0;
+        view.devicePixelRatio = ratio;
+        view.physicalSize = Size(config.$1, config.$2) * ratio;
+        addTearDown(view.resetPhysicalSize);
+        addTearDown(view.resetDevicePixelRatio);
+        final screen = entry.value();
+        final key = GlobalKey();
+
+        await tester.pumpWidget(RepaintBoundary(key: key, child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+              useMaterial3: true,
+              colorScheme: ColorScheme.fromSeed(
+                seedColor: config.$4 == Brightness.light ? const Color(0xFF2457C5) : const Color(0xFF8EA9FF),
+                brightness: config.$4),
+              scaffoldBackgroundColor: config.$4 == Brightness.light ? const Color(0xFFF6F7FB) : null,
+              cardTheme: config.$4 == Brightness.light ? const CardThemeData(color: Colors.white) : null,
+              fontFamily: Platform.environment.containsKey('DEF_FONT') ? 'AuditSans' : null),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(config.$3)),
+            child: child!),
+          home: screen is DocumentsScreen || screen is FoldersScreen ||
+                  screen is CategoriesScreen || screen is DocumentToolsScreen
+              ? Scaffold(body: screen) : screen,
+        )));
+        await settleData(tester);
+        expect(find.byType(screen.runtimeType), findsWidgets);
+        expect(find.byType(ErrorWidget), findsNothing);
+        final out = Platform.environment['DEF_OUT'];
+        if (out != null) {
+          final id = '${entry.key}-${config.$1.toInt()}';
+          final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+          await tester.runAsync(() async {
+            final image = await boundary.toImage(pixelRatio: ratio);
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            File('$out/$id.png').writeAsBytesSync(data!.buffer.asUint8List());
+            image.dispose();
+          });
+          // Flutter's heuristic can choose antialiased edge pixels from a
+          // merged icon + label. Preserve text bounds and actual paint color
+          // so a warning can be checked against the captured background.
+          if (ratio > 1) {
+            final labels = <Map<String, Object>>[];
+            for (final element in find.byType(RichText).evaluate()) {
+              final span = (element.widget as RichText).text;
+              final color = span.style?.color;
+              final render = element.renderObject;
+              if (color == null || render is! RenderBox || !render.hasSize) continue;
+              final bounds = render.localToGlobal(Offset.zero) & render.size;
+              labels.add({
+                'label': span.toPlainText(),
+                'color': color.toARGB32(),
+                'bounds': [bounds.left, bounds.top, bounds.right, bounds.bottom]
+                    .map((v) => (v * ratio).round()).toList(),
+              });
+            }
+            File('$out/$id.json').writeAsStringSync(jsonEncode(labels));
+          }
+          if (config.$1 == 390 || config.$1 == 320) {
+            for (final check in [labeledTapTargetGuideline, androidTapTargetGuideline, textContrastGuideline]) {
+              final result = await check.evaluate(tester);
+              if (check != textContrastGuideline) {
+                expect(result.passed, isTrue, reason: result.reason);
+              }
+              if (!result.passed) debugPrint('DEF guideline $id ${check.runtimeType} ${result.reason}');
+            }
+          }
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 2));
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  testWidgets('DEF keyboard on a compact category dialog saves a single row', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(340, 640);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetViewInsets);
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: CategoriesScreen(categoriesOnly: true))));
+    await settleData(t);
+    await press(t, find.text('Add'));
+    t.view.viewInsets = const FakeViewPadding(bottom: 310);
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'DEF renewal');
+    final save = find.text('Save');
+    await t.ensureVisible(save);
+    await t.pumpAndSettle();
+    expect(t.getBottomRight(save).dy, lessThanOrEqualTo(330));
+    await press(t, save);
+    t.view.resetViewInsets();
+    await settleData(t);
+    expect(find.text('DEF renewal'), findsOneWidget);
+    expect(await t.runAsync(() => db.rawQuery('PRAGMA integrity_check')), [{'integrity_check': 'ok'}]);
+    expect(await t.runAsync(() => db.rawQuery('PRAGMA foreign_key_check')), isEmpty);
+  });
+
+  testWidgets('DEF Phone loading, search, rapid open and retry with long title', (t) async {
+    final pending = Completer<void>();
+    var opens = 0;
+    const title = 'Underwriting guidelines and policy endorsements 2026-27.pdf';
+    Widget phone(bool loading) => MaterialApp(home: Scaffold(body: PhoneStorageBrowserScreen(
+      rootName: 'Internal', embedded: true, isLoading: loading,
+      entries: loading ? const [] : const [
+        {'name': title, 'uri':'content://audit/1', 'folderPath':'Internal/ad', 'sizeBytes': 90},
+      ],
+      onOpenPdf: (uri, name) async {
+        expect(uri, 'content://audit/1');
+        opens++;
+        await pending.future;
+      },
+    )));
+    await t.pumpWidget(phone(true));
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await t.pumpWidget(phone(false));
+    await t.pumpAndSettle();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    await t.enterText(find.byKey(const ValueKey('tour-phone-search')), 'underwriting');
+    await t.pumpAndSettle();
+    final row = find.byKey(const ValueKey('phone-pdf-content://audit/1'));
+    expect(row.hitTestable(), findsOneWidget);
+    for (var i = 0; i < 4; i++) {
+      await t.tap(row);
+      await t.pump(const Duration(milliseconds: 40));
+    }
+    final count = opens;
+    pending.complete();
+    await t.pumpAndSettle();
+    expect(count, 1);
+    await t.tap(row);
+    await t.pumpAndSettle();
+    expect(opens, 2);
+  });
+
+  testWidgets('ABC save category using keyboard persists after reopening', (t) async {
+    const screen=MaterialApp(home: Scaffold(body:CategoriesScreen(categoriesOnly:true)));
+    await t.pumpWidget(screen);
+    await settleData(t);
+    await press(t,find.text('Add'));
+    await t.enterText(find.byType(TextField),'ABC policies');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await settleData(t);
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pumpWidget(screen);
+    await settleData(t);
+    expect(find.text('ABC policies'),findsOneWidget);
+  });
+  for(final route in [('Recover existing PDFs','Recover existing PDFs'),('Restore previous data','Restore DocsGrid data')]){
+    testWidgets('ABC first launch opens ${route.$1}',(t) async {
+      SharedPreferences.setMockInitialValues({});
+      await t.pumpWidget(MaterialApp(home:DocsGridHome(darkMode:false,onDarkModeChanged:(_){})));
+      await settleData(t);
+      await press(t,find.text(route.$1));
+      expect(find.widgetWithText(AppBar,route.$2),findsOneWidget);
+      expect(find.text('Start fresh'),findsNothing);
+      expect((await SharedPreferences.getInstance()).getBool('docsgrid_restore_prompt_shown'),true);
+    });
+  }
+
   testWidgets('Reminder blank save explains the error and cancel writes nothing', (t) async {
     await t.pumpWidget(const MaterialApp(home: RemindersScreen()));
     await settleData(t);
@@ -315,6 +509,60 @@ void main() {
     await press(t, find.text('Clear history'));
     expect(await t.runAsync(() => db.query('history')), isEmpty);
     expect(await t.runAsync(() => db.query('documents')), hasLength(1));
+  });
+
+
+
+  testWidgets('ABC Apple Files folder cancellation leaves the Phone tab and records intact',(t) async {
+    const native=MethodChannel('docsgrid/storage');
+    var choices=0;
+    messenger.setMockMethodCallHandler(native,(call) async {
+      if(call.method=='choosePhoneFolder'){choices++;return null;}
+      if(call.method=='consumeSharedPdfs')return <Object?>[];
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+    await t.pumpWidget(MaterialApp(home:DocsGridHome(darkMode:false,onDarkModeChanged:(_){},
+      iosPhoneStorage:StorageLocationService.forTesting(TargetPlatform.iOS))));
+    await settleData(t);
+    await press(t,find.byKey(const ValueKey('tour-phone-tab')));
+    await press(t,find.byTooltip('Choose Apple Files folder'));
+    expect(choices,1);
+    expect(t.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,0);
+    expect(await t.runAsync(()=>db.query('documents')),isEmpty);
+  });
+
+  testWidgets('ABC notification permission, disabled settings and precision fallback',(t) async {
+    const native=MethodChannel('docsgrid/notifications');
+    var opens=0;
+    messenger.setMockMethodCallHandler(native,(call) async {
+      if(call.method=='openSettings'){opens++;return true;}
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+    await t.pumpWidget(const MaterialApp(home:RemindersScreen(platformForTesting:TargetPlatform.android)));
+    await settleData(t);
+    expect(find.text("Notifications are disabled"), findsOneWidget);
+    await press(t,find.text('Allow notifications'));
+    expect(find.textContaining("Could not request notification permission"), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    await press(t,find.text('Open settings'));
+    expect(opens,1);
+    await press(t,find.text('Enable precise reminders'));
+    expect(find.textContaining("Could not change reminder timing"), findsOneWidget);
+    expect(find.text('Enable precise reminders'),findsOneWidget);
+    expect(await t.runAsync(()=>db.query('reminders')),isEmpty);
+  });
+
+  testWidgets('ABC backup usage row recovers from inaccessible storage',(t) async {
+    final probe=_ArchiveProbe();
+    await t.pumpWidget(MaterialApp(home:Scaffold(body:DocumentToolsScreen(service:probe))));
+    await settleData(t);
+    probe.available=true;
+    await press(t,find.textContaining('Backup storage unavailable'));
+    expect(find.textContaining('0 ZIP files'),findsOneWidget);
+    expect(find.textContaining('Backup storage unavailable'),findsNothing);
   });
 
   testWidgets('Backup cleanup and export explain an empty archive directory', (t) async {

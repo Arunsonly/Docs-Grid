@@ -53,6 +53,26 @@ void main() {
     expect(await private.exists(), isTrue);
   });
 
+  test('multiword PDF paths and backup names never enter diagnostic files', () async {
+    final store = DiagnosticLogStore.forTesting(privateDirectory: private);
+    for (final input in [
+      '/storage/emulated/0/My Folder/PrivateX1 Statement.pdf',
+      'PrivateX1 Final Copy.zip',
+      'file:///data/My Files/PrivateX1 2025.PDF',
+      '/private/var/mobile/Containers/PrivateX1 Backup/',
+      'content://provider/PrivateX1 Secret.pdf',
+      "Cannot open '/storage/emulated/0/My Folder/PrivateX1 Statement.pdf'",
+    ]) {
+      final error = PlatformException(code: 'STORAGE_ERROR', message: input);
+      expect(DiagnosticLogStore.redact(error), 'STORAGE_ERROR: [file details hidden]');
+      await store.recordError('Preview', error);
+    }
+    final lines = await private.listSync().whereType<File>().single.readAsString();
+    expect(lines, contains('STORAGE_ERROR'));
+    expect(lines, isNot(contains('PrivateX1')));
+    expect(lines, isNot(contains('My Folder')));
+  });
+
   test('redacts sensitive PDF names, URLs, and raw paths', () {
     final sanitized = DiagnosticLogStore.redact(
       PlatformException(code: 'STORAGE_ERROR',

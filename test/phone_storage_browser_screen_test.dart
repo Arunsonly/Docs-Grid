@@ -1076,6 +1076,42 @@ void main() {
         expect(find.textContaining(label),findsWidgets);
       });
     }
+
+
+    testWidgets('ABC Phone explicit Load more reveals remaining files',(t) async {
+      await mount(t,[for(var i=0;i<61;i++)pdf('content://paged/$i','Contract $i.pdf','Internal/Policies')]);
+      await folder(t,'Policies');
+      t.view.physicalSize=Size(1000,16000*t.view.devicePixelRatio);
+      await t.pumpAndSettle();
+      final next=find.byKey(const ValueKey('phone-next-page'));
+      await press(t,next);
+      expect(next,findsNothing);
+      expect(find.textContaining('Contract '),findsNWidgets(61));
+    });
+
+    testWidgets('ABC Phone Clear search restores both matching and hidden siblings',(t) async {
+      await mount(t,[pdf('content://a','Alpha.pdf','Internal/Policies'),pdf('content://b','Beta.pdf','Internal/Policies')]);
+      await folder(t,'Policies');
+      await t.enterText(find.byType(TextField),'Beta');
+      await t.pumpAndSettle();
+      expect(find.text('Alpha.pdf'),findsNothing);
+      await press(t,find.byTooltip('Clear search'));
+      expect(find.text('Alpha.pdf'),findsOneWidget);
+      expect(find.text('Beta.pdf'),findsOneWidget);
+    });
+    testWidgets('ABC empty Phone refresh actions call the provider once each',(t) async {
+      var calls=0;
+      setTestViewport(t);
+      await t.pumpWidget(MaterialApp(home:PhoneStorageBrowserScreen(
+        rootName:'Internal Storage',embedded:false,entries:const [],
+        onOpenPdf:(_,_) async {},onRefresh:() async {calls++;})));
+      await t.pumpAndSettle();
+      await press(t,find.text('Open Phone storage'));
+      expect(calls,1);
+      await press(t,find.byTooltip('Refresh Phone storage'));
+      expect(calls,2);
+    });
+
     for(final query in ['Alpha','alpha','ALPHA']) {
       testWidgets('Folder search limits selected URIs to matching name: $query',(tester) async {
         await mount(tester,[pdf('content://a','Alpha.pdf','Internal/Policies'),pdf('content://b','Beta.pdf','Internal/Policies')]);

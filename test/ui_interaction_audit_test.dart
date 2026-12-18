@@ -58,6 +58,16 @@ Future<void> tap(WidgetTester t, String text) async {
 
 void main() {
   for (final starred in [false, true]) {
+
+    testWidgets('ABC share two items once from starred=$starred',(t) async {
+      final events=<String>[];
+      await launch(t,events,starred:starred);
+      await tap(t,'Select all');
+      expect(find.text('2 selected'),findsOneWidget);
+      await tap(t,'Share');
+      expect(events,['share 2']);
+      expect(find.text('Launch'),findsOneWidget);
+    });
     testWidgets('Action round trip starred=$starred', (t) async {
       final events = <String>[];
       await launch(t, events, starred: starred);

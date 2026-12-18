@@ -655,6 +655,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     // useful screen wait for a full-library summary query.
     if (_isStartupHome) StartupTimeline.mark('home_summary_start');
     final summaryFuture = _repository.dashboardSummary();
+    // Observe failures immediately, even if the page fails or becomes stale
+    // before the separate summary await below can attach an error handler.
+    summaryFuture.ignore();
     try {
       final page = await _repository.listPage(
         query: _search.text,
@@ -3261,7 +3264,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _moveToFolder(DocumentRecord document) async {
-    final storage = StorageLocationService.instance;
+    final storage = _phoneStorage;
     final gridFolders = await _folderRepository.allFoldersWithPaths();
     final roots = await storage.accessibleStorageRoots();
     if (!mounted) return;
@@ -3592,15 +3595,10 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(children: [
-                      Text(_showStarredRecent ? 'Starred' : 'Recent',
-                          style: const TextStyle(fontWeight: FontWeight.w700)),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: AlignmentDirectional.centerEnd,
-                          child: SegmentedButton<String>(
+                    LayoutBuilder(builder: (context, constraints) {
+                      final title = Text(_showStarredRecent ? 'Starred' : 'Recent',
+                          style: const TextStyle(fontWeight: FontWeight.w700));
+                      final storage = SegmentedButton<String>(
                             showSelectedIcon: false,
                             segments: const [
                               ButtonSegment(value: 'phone', label: Text('Phone')),
@@ -3614,10 +3612,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                                 _recentFilter = selection.first;
                               }
                             }),
-                          ),
-                        ),
-                      ),
-                      PopupMenuButton<String>(
+                          );
+                      final options = PopupMenuButton<String>(
                         tooltip: _showStarredRecent ? 'Starred options' : 'Recent options',
                         onSelected: (value) async {
                           if (value == 'starred') {
@@ -3644,8 +3640,20 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                                   const PopupMenuItem(value: 'starred', child: Text('Starred')),
                                 const PopupMenuItem(value: 'refresh', child: Text('Refresh Recent')),
                               ],
-                      ),
-                    ]),
+                      );
+                      // Never shrink the tap area to squeeze all three into one row.
+                      if (constraints.maxWidth < 355 * MediaQuery.textScalerOf(context).scale(1)) {
+                        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                          Row(children: [Expanded(child: title), options]),
+                          storage,
+                        ]);
+                      }
+                      return Row(children: [
+                        Expanded(child: title),
+                        storage,
+                        options,
+                      ]);
+                    }),
                     const SizedBox(height: 8),
                     if (_gridView)
                       _recentHorizontalPanel()
@@ -3856,14 +3864,20 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               ],
             );
           }),
+        // Offer the existing Phone entry point only when a live summary
+        // confirms Grid is empty and the Phone index has PDFs to browse.
+        if (_isStartupHome && !_homeSearchActive && !_loading &&
+            _error == null && _liveHomeSummaryLoaded && _totalDocumentCount == 0 &&
+            _documents.isEmpty && _phoneScanCompleted && _phoneEntries.isNotEmpty)
+          _emptyState(),
         if (_importing) const LinearProgressIndicator(),
         if (widget.favoritesOnly || widget.recentOnly ||
             (_search.text.trim().isNotEmpty && !_homeSearchPhoneSelected))
           if (_loading)
             const SizedBox(height: 220, child: Center(child: CircularProgressIndicator()))
         else if (_error != null)
-          SizedBox(
-            height: 220,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 220),
             child: Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -3876,7 +3890,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                       style: TextStyle(fontWeight: FontWeight.w600),
                       textAlign: TextAlign.center),
                     const SizedBox(height: 6),
-                    Text(_error!, textAlign: TextAlign.center),
+                    const Text('Check storage access and try again.', textAlign: TextAlign.center),
                     const SizedBox(height: 14),
                     FilledButton.icon(
                       onPressed: _load,
@@ -4058,7 +4072,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             children: [
               const Icon(Icons.picture_as_pdf_outlined, size: 48),
               const SizedBox(height: 8),
-              Text(widget.favoritesOnly ? 'No starred PDFs yet' : widget.recentOnly ? 'No recently opened PDFs' : 'Your library is empty',
+              Text(widget.favoritesOnly ? 'No starred PDFs yet' : widget.recentOnly ? 'No recently opened PDFs' : 'Grid Storage is empty',
                   style: Theme.of(context).textTheme.titleLarge, textAlign: TextAlign.center),
               const SizedBox(height: 6),
               Text(widget.recentOnly ? 'Open a PDF and it will appear here.' : 'Import PDF files from your phone to get started.', textAlign: TextAlign.center),

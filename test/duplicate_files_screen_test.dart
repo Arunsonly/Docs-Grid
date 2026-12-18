@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _SavedIndex extends DuplicateIndex {
   int scans = 0;
+  bool slow=false;
+  bool stopped=false;
   static const first = DuplicateFile(id:'p1',uri:'one',name:'Motor.pdf',
     path:'Internal/Download',size:100,grid:false);
   static const second = DuplicateFile(id:'p2',uri:'two',name:'Motor Copy.pdf',
@@ -20,6 +22,7 @@ class _SavedIndex extends DuplicateIndex {
   ];
   final checkedPairs = <(String,String)>[];
   final invalidKeepers = <String>{};
+  bool lastForce=false;
   bool allCopiesValid = true;
   @override
   Future<bool> verifyAllCopies(DuplicateGroup group) async => allCopiesValid;
@@ -45,12 +48,96 @@ class _SavedIndex extends DuplicateIndex {
     required bool Function() cancelled,void Function(int,int)? progress,
     Duration yieldDelay = const Duration(milliseconds:35),bool force=false,
     String indexEpoch=''}) async {
+    if(slow){
+      await Future<void>.delayed(const Duration(seconds:2));
+      stopped=cancelled();
+    }
+    lastForce=force;
     scans++;
     return saved();
   }
 }
 
 void main() {
+  testWidgets('ABC duplicate refresh and checkbox cancellation preserve both files',
+      (tester) async {
+    final index = _SavedIndex()..groups.removeLast();
+    var ready = true;
+    await tester.pumpWidget(MaterialApp(home: DuplicateFilesScreen(
+      index: index, phoneEntries: () => [], indexReady: () => ready, indexEpoch: () => '',
+      onOpen: (_) async {}, onLocation: (_) async {}, onDetails: (_) async {},
+      onTrash: (file, keeper, digest) async => file.uri == 'two' && keeper.uri == 'one',
+      onTrashBatchFinished: () async { ready = false; },
+    )));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(index.scans, 1);
+
+
+    await tester.tap(find.byTooltip('Refresh'));
+    await tester.pumpAndSettle();
+    expect(index.scans,2);
+    expect(index.lastForce,isFalse);
+    await tester.longPress(find.text('Motor Copy.pdf'));
+    await tester.pumpAndSettle();
+    final check=find.descendant(of:find.byKey(const ValueKey('duplicate-copy-one')),matching:find.byType(Checkbox));
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Checkbox>(check).value,true);
+    await tester.tap(find.byTooltip('Clear selection'));
+    await tester.pumpAndSettle();
+    expect(check,findsNothing);
+    expect(index.groups.single.files,hasLength(2));
+  });
+
+  testWidgets('ABC pause cancels the in-flight scan and preserves the saved copies',
+      (tester) async {
+    final index = _SavedIndex()..groups.removeLast()..slow=true;
+    var ready = true;
+    await tester.pumpWidget(MaterialApp(home: DuplicateFilesScreen(
+      index: index, phoneEntries: () => [], indexReady: () => ready, indexEpoch: () => '',
+      onOpen: (_) async {}, onLocation: (_) async {}, onDetails: (_) async {},
+      onTrash: (file, keeper, digest) async => file.uri == 'two' && keeper.uri == 'one',
+      onTrashBatchFinished: () async { ready = false; },
+    )));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    await tester.pump();
+    await tester.tap(find.text('Pause'));
+    await tester.pump(const Duration(seconds:3));
+    await tester.pumpAndSettle();
+    expect(index.stopped,isTrue);
+    expect(index.groups.single.files,hasLength(2));
+    expect(find.text('Pause'),findsNothing);
+  });
+
+  testWidgets('ABC full recheck forces a new scan without removing copies',
+      (tester) async {
+    final index = _SavedIndex()..groups.removeLast();
+    var ready = true;
+    await tester.pumpWidget(MaterialApp(home: DuplicateFilesScreen(
+      index: index, phoneEntries: () => [], indexReady: () => ready, indexEpoch: () => '',
+      onOpen: (_) async {}, onLocation: (_) async {}, onDetails: (_) async {},
+      onTrash: (file, keeper, digest) async => file.uri == 'two' && keeper.uri == 'one',
+      onTrashBatchFinished: () async { ready = false; },
+    )));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(index.scans, 1);
+
+    await tester.tap(find.descendant(of:find.byType(AppBar),matching:find.byType(PopupMenuButton<String>)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Full Duplicate Recheck'));
+    await tester.pumpAndSettle();
+    expect(index.scans,2);
+    expect(index.lastForce,isTrue);
+    expect(index.groups.single.files.length,2);
+    expect(index.checkedPairs,isEmpty);
+  });
+
   testWidgets('after trash, wait for queued Phone changes and recheck without a tap',
       (tester) async {
     final index = _SavedIndex()..groups.removeLast();

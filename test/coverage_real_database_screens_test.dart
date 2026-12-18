@@ -1,3 +1,6 @@
+import 'package:docs_grid/features/documents/presentation/recycle_bin_dialog.dart';
+import 'package:docs_grid/features/documents/presentation/document_expiry_screen.dart';
+import 'package:docs_grid/features/documents/presentation/upcoming_expiry_card.dart';
 import 'dart:io';
 import 'package:docs_grid/features/categories/presentation/categories_screen.dart';
 import 'package:docs_grid/core/security/app_lock.dart';
@@ -743,6 +746,377 @@ void main() {
     await tap(tester, find.text(action));
   }
 
+
+
+  Future<void> abcUnavailable(String table,Future<void> Function() during) async {
+    await db.execute('ALTER TABLE $table RENAME TO abc_unavailable');
+    try {await during();} finally {await db.execute('ALTER TABLE abc_unavailable RENAME TO $table');}
+  }
+
+
+  testWidgets('ABC bin checkboxes and close preserve both items',(t) async {
+    await insertPdf('test','Test');
+    final doc=await DocumentRepository().getById('test');
+    var changes=0;
+    await open(t,Scaffold(body:Builder(builder:(ctx)=>TextButton(onPressed:()=>showDialog<void>(context:ctx,
+      builder:(_)=>RecycleBinDialog(folders:const [{'id':'x','name':'X'}],pdfs:[doc!],
+        inspectFolder:(_) async => {},restoreFolder:(_) async {changes++;},deleteFolder:(_) async {changes++;},
+        restorePdf:(_) async {changes++;},deletePdf:(_) async {changes++;},
+        onChanged:({required bool pdfChanged}) async {changes++;})),child:const Text('Show')))));
+    await tap(t,find.text('Show'));
+    await t.longPress(find.byKey(const ValueKey('recycle-folder-x')));
+    await t.pumpAndSettle();
+    final box=find.byKey(const ValueKey('recycle-pdf-check-test'));
+    await tap(t,box);
+    await tap(t,find.byKey(const ValueKey('recycle-folder-check-x')));
+    expect(t.widget<Checkbox>(box).value,true);
+    final close=find.byKey(const ValueKey('recycle-close'));
+    await tap(t,close);
+    expect(box,findsNothing);
+    await tap(t,close);
+    expect(close,findsNothing);
+    expect(changes,0);
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Smart Collection results retry after unavailable data',(t) async {
+    await insertPdf('important','Important policy');
+    await db.insert('document_tags',{'document_id':'important','tag_id':DocumentDefaults.tagId('Important')});
+    await open(t,const SmartCollectionsScreen());
+    final retry=find.text('Could not load PDFs. Retry');
+    await abcUnavailable('documents',() async {
+      await tap(t,find.text('Important Documents'));
+      await waitFor(t,retry);
+    });
+    await tap(t,retry);
+    await waitFor(t,find.text('Important policy.pdf'));
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Grid explicit paging includes document 61',(t) async {
+    for(var i=0;i<61;i++){await insertPdf('abc$i','Item $i');}
+    await open(t,const Scaffold(body:FoldersScreen()));
+    t.view.physicalSize=const Size(800,15000);
+    await t.pumpAndSettle();
+    await waitFor(t,find.text('Load more PDFs'));
+    await tap(t,find.text('Load more PDFs'));
+    await t.pumpAndSettle();
+    expect(find.text('Load more PDFs'),findsNothing);
+    expect(find.byWidgetPredicate((w)=>w is Card && w.key.toString().contains('grid-pdf-')),findsNWidgets(61));
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC storage refresh keeps the retry state for an offline provider',(t) async {
+    await t.pumpWidget(const MaterialApp(home:StorageInformationScreen()));
+    final retry=find.text('Could not read storage. Retry');
+    await waitFor(t,retry);
+    await t.tap(find.byTooltip('Refresh'));
+    await t.pump();
+    await waitFor(t,retry);
+    expect(await db.query('documents'),isEmpty);
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Home customization can retry a malformed setting',(t) async {
+    SharedPreferences.setMockInitialValues({HomeSections.prefix+HomeSections.keys.first:'bad'});
+    await open(t,const HomeCustomisationScreen());
+    await waitFor(t,find.text('Retry'));
+    SharedPreferences.setMockInitialValues({});
+    await tap(t,find.text('Retry'));
+    expect(find.text('Retry'),findsNothing);
+    expect(find.byType(SwitchListTile),findsWidgets);
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Home Grid selection checkbox and clear selection keep both IDs',(t) async {
+    await insertPdf('first','Customer one');
+    await insertPdf('second','Customer two');
+    await openHome(t);
+    await searchGrid(t,'Customer');
+    final first=find.byKey(const ValueKey('first'));
+    final second=find.byKey(const ValueKey('second'));
+    await waitFor(t,first);
+    await t.longPress(first);
+    await t.pumpAndSettle();
+    await tap(t,find.descendant(of:second,matching:find.byType(Checkbox)));
+    expect(find.text('2 selected'),findsOneWidget);
+    await tap(t,find.byTooltip('Clear selection'));
+    expect(find.text('2 selected'),findsNothing);
+    expect(await db.query('documents'),hasLength(2));
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC favorites retry after document query failure',(t) async {
+    await abcUnavailable('documents',() async {
+      await open(t,const Scaffold(body:DocumentsScreen(favoritesOnly:true)));
+      await waitFor(t,find.text('Try again'));
+      expect(find.textContaining('SELECT COUNT'),findsNothing);
+      expect(t.takeException(),isNull);
+    });
+    await tap(t,find.text('Try again'));
+    await waitFor(t,find.text('No starred PDFs yet'));
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC collection selection search reset and invalid tag recovery',(t) async {
+    await insertPdf('one','Policy one');
+    await insertPdf('two','Policy two');
+    await open(t,const SmartCollectionsScreen());
+    await tap(t,find.text('New collection'));
+    await t.enterText(find.byType(TextField).first,'Policies');
+    await tap(t,find.text('New tag'));
+    await tap(t,find.text('Cancel').last);
+    await tap(t,find.text('New tag'));
+    await t.enterText(find.byType(TextField).last,'Important');
+    await tap(t,find.text('Create tag'));
+    await waitFor(t,find.text('Could not create tag'));
+    await tap(t,find.text('OK'));
+    await tap(t,find.text('Choose PDFs'));
+    await waitFor(t,find.text('Choose Grid PDFs'));
+    await t.enterText(find.byType(TextField).last,'one');
+    await t.pumpAndSettle();
+    expect(find.text('Policy two.pdf'),findsNothing);
+    await tap(t,find.text('Clear shown'));
+    expect(find.text('1 selected'),findsOneWidget);
+    await tap(t,find.text('Select shown'));
+    expect(find.text('2 selected'),findsOneWidget);
+    await tap(t,find.text('Cancel').last);
+    await tap(t,find.text('Choose PDFs'));
+    await tap(t,find.text('Include future matching PDFs'));
+    await tap(t,find.text('Done'));
+    await tap(t,find.text('Reset to automatic matching'));
+    expect(find.text('Reset to automatic matching'),findsNothing);
+    await tap(t,find.text('Cancel'));
+    expect(await db.query('smart_collections'),isEmpty);
+    await disposeScreen(t);
+  });
+  testWidgets('ABC collection category change and query failure recover after restoring access',(t) async {
+    await open(t,const SmartCollectionsScreen());
+    await tap(t,find.text('New collection'));
+    await tap(t,find.text('Any category').first);
+    await tap(t,find.text('Insurance').last);
+    await t.pump(const Duration(milliseconds:500));
+    await t.pumpAndSettle();
+    await abcUnavailable('documents',() async {
+      await t.enterText(find.byType(TextField).at(1),'Policy');
+      await t.pump(const Duration(milliseconds:500));
+      await waitFor(t,find.text('Preview unavailable · Retry'));
+      await tap(t,find.text('Choose PDFs'));
+      await waitFor(t,find.text('Could not load Grid PDFs'));
+      await tap(t,find.text('Close'));
+    });
+    await tap(t,find.text('Preview unavailable · Retry'));
+    await t.pump(const Duration(milliseconds:500));
+    await waitFor(t,find.text('0 PDFs in collection'));
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC expiry retry and picker page two return real documents',(t) async {
+    for(var i=0;i<61;i++){await insertPdf('pdf$i','Contract $i');}
+    await abcUnavailable('documents',() async {
+      await open(t,const DocumentExpiryScreen());
+      await waitFor(t,find.text('Retry'));
+    });
+    await tap(t,find.text('Retry'));
+    expect(find.text('Retry'),findsNothing);
+    await open(t,const Scaffold(body:UpcomingExpiryCard()));
+    await tap(t,find.text('Upcoming Expiry'));
+    await waitFor(t,find.text('Document Expiry'));
+    await abcUnavailable('documents',() async {
+      await tap(t,find.text('Add document'));
+      await waitFor(t,find.text('Retry'));
+    });
+    await tap(t,find.text('Retry'));
+    await t.scrollUntilVisible(find.text('Load more'),700,scrollable:find.descendant(of:find.byType(ListView).last,matching:find.byType(Scrollable)).first);
+    await tap(t,find.text('Load more'));
+    expect(find.text('Load more'),findsNothing);
+    expect(find.text('Select Grid PDF'),findsOneWidget);
+    expect(await db.query('documents'),hasLength(61));
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC activity list retry after a database read error',(t) async {
+    final retry=find.text('Could not load activity. Try again.');
+    await abcUnavailable('history',() async {
+      await open(t,const HistoryScreen());
+      await waitFor(t,retry);
+    });
+    await tap(t,retry);
+    await waitFor(t,find.text('No activity yet'));
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Quick Access retries settings and folder loads then changes source',(t) async {
+    await folderFixture('work','Work');
+    final retry=find.text('Could not load shortcuts. Retry');
+    await abcUnavailable('settings',() async {
+      await open(t,Scaffold(body:QuickAccessCard(onOpen:(_) async {})));
+      await waitFor(t,retry);
+    });
+    await tap(t,retry);
+    await abcUnavailable('folders',() async {
+      await tap(t,find.text('Add'));
+      await waitFor(t,find.text('Retry'));
+    });
+    await tap(t,find.text('Retry'));
+    await waitFor(t,find.text('Work'));
+    await tap(t,find.text('folder').first);
+    await tap(t,find.text('category').last);
+    await waitFor(t,find.text('Insurance'));
+    expect(find.text('Work'),findsNothing);
+    expect(await QuickAccessRepository().list(),isEmpty);
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Grid name prompt cancels and batch folder move cancels before trash',(t) async {
+    await open(t,const Scaffold(body:FoldersScreen()));
+    await waitFor(t,find.text('Create folder'));
+    await tap(t,find.text('Create folder'));
+    await tap(t,find.text('Cancel'));
+    expect(await db.query('folders'),isEmpty);
+    await disposeScreen(t);
+    await folderFixture('source','Source');
+    await folderFixture('dest','Target');
+    await open(t,const Scaffold(body:FoldersScreen()));
+    final source=find.byKey(const ValueKey('folder-source'));
+    await waitFor(t,source);
+    await t.longPress(source);
+    await t.pumpAndSettle();
+    await tap(t,find.byKey(const ValueKey('grid-folder-move-selected')));
+    await waitFor(t,find.text('Move selected folders to'));
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect((await db.query('folders',where:"id='source'")).single['parent_id'],isNull);
+    if(find.byKey(const ValueKey('grid-folder-delete-selected')).evaluate().isEmpty){
+      await t.longPress(source);await t.pumpAndSettle();
+    }
+    await tap(t,find.byKey(const ValueKey('grid-folder-delete-selected')));
+    await tap(t,find.text('Move to Recycle Bin'));
+    for(var i=0;i<70 && source.evaluate().isNotEmpty;i++){
+      await t.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:20)));
+      await t.pump(const Duration(milliseconds:60));
+    }
+    expect(source,findsNothing);
+    await waitFor(t,find.byKey(const ValueKey('folder-dest')));
+    expect((await db.query('folders',where:"id='source'")).single['deleted_at'],isNotNull);
+    expect((await db.query('folders',where:"id='dest'")).single['deleted_at'],isNull);
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Grid location tags and calendar cancel; category and name persist',(t) async {
+    await insertPdf('abc','Original');
+    await db.update('documents',{'category_id':'insurance'});
+    await open(t,const Scaffold(body:FoldersScreen()));
+    Future<void> menu(String name) async {
+      await waitFor(t,find.byKey(const ValueKey('grid-pdf-abc')));
+      await folderMenu(t,'grid-pdf-abc',name,pdf:true);
+    }
+    await menu('File Location');
+    await waitFor(t,find.text('Close'));
+    await tap(t,find.text('Close'));
+    await menu('Edit tags');
+    await waitFor(t,find.text('Cancel'));
+    await tap(t,find.text('Cancel'));
+    await menu('Add to reminder');
+    await waitFor(t,find.text('Date & time'));
+    await tap(t,find.text('Date & time'));
+    await tap(t,find.text('Cancel').last);
+    await tap(t,find.text('Cancel'));
+    expect(await db.query('reminders'),isEmpty);
+    await menu('Set category');
+    await waitFor(t,find.text('Uncategorised'));
+    await tap(t,find.text('Uncategorised'));
+    expect((await db.query('documents')).single['category_id'],isNull);
+    File('${root.path}/abc.pdf').writeAsStringSync('%PDF-1.4 test');
+    await menu('Rename');
+    await t.enterText(find.byType(TextField).last,'Renamed');
+    await tap(t,find.text('Save'));
+    await waitFor(t,find.text('Renamed.pdf'));
+    expect((await db.query('documents')).single['id'],'abc');
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC unavailable Grid share keeps original record and warns user',(t) async {
+    await insertPdf('missing','Absent');
+    await open(t,const Scaffold(body:FoldersScreen()));
+    final row=find.byKey(const ValueKey('grid-pdf-missing'));
+    await waitFor(t,row);
+    await t.longPress(row);
+    await t.pumpAndSettle();
+    await tap(t,find.byKey(const ValueKey('grid-pdf-share-selected')));
+    await waitFor(t,find.textContaining('Could not share'));
+    expect((await db.query('documents')).single['id'],'missing');
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Grid search filters both layouts and clearing restores all original IDs', (t) async {
+    await insertPdf('abc-alpha','Alpha policy');
+    await insertPdf('abc-beta','Beta policy');
+    await open(t,const Scaffold(body:FoldersScreen()));
+    final a=find.byKey(const ValueKey('grid-pdf-abc-alpha'));
+    final b=find.byKey(const ValueKey('grid-pdf-abc-beta'));
+    await waitFor(t,a);
+    await waitFor(t,b);
+    for(var j=0;j<2;j++){
+      final toggle=find.byKey(const ValueKey('grid-view-mode-toggle'));
+      final before=t.widget<IconButton>(toggle).tooltip;
+      await t.enterText(find.byKey(const ValueKey('tour-grid-search')),'bEtA');
+      await t.pumpAndSettle();
+      await waitFor(t,b);
+      expect(a,findsNothing);
+      await tap(t,toggle);
+      expect(t.widget<IconButton>(toggle).tooltip,isNot(before));
+      await waitFor(t,b);
+      expect(a,findsNothing);
+      await tap(t,find.byTooltip('Clear search'));
+      await waitFor(t,a);
+      await waitFor(t,b);
+    }
+    expect((await db.query('documents')).map((r)=>r['id']),unorderedEquals(['abc-alpha','abc-beta']));
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Grid File Location opens the correct folder and highlights exactly one Card',(t) async {
+    await insertPdf('x','Alpha');
+    await insertPdf('y','Zulu');
+    await open(t,const Scaffold(body:FoldersScreen()));
+    await waitFor(t,find.byKey(const ValueKey('grid-pdf-y')));
+    await folderMenu(t,'grid-pdf-y','File Location',pdf:true);
+    await waitFor(t,find.text('Open folder'));
+    await tap(t,find.text('Open folder'));
+    final y=find.byKey(const ValueKey('grid-pdf-y'));
+    final x=find.byKey(const ValueKey('grid-pdf-x'));
+    await waitFor(t,y);
+    await waitFor(t,x);
+    expect(t.widget<Card>(y).color,Theme.of(t.element(y)).colorScheme.secondaryContainer);
+    expect(t.widget<Card>(x).color,isNull);
+    expect(y.hitTestable(),findsOneWidget);
+    await disposeScreen(t);
+  });
+
+
+  for(final folders in [true,false]){
+    testWidgets('ABC Grid checkboxes update count without modifying data folders=$folders',(t) async {
+      for(final id in ['first','second']){
+        if(folders){await folderFixture(id,id);}else{await insertPdf(id,id);}
+      }
+      await open(t,const Scaffold(body:FoldersScreen()));
+      final prefix=folders?'folder-':'grid-pdf-';
+      final first=find.byKey(ValueKey('${prefix}first'));
+      final second=find.byKey(ValueKey('${prefix}second'));
+      await waitFor(t,first);
+      await t.longPress(first);
+      await t.pumpAndSettle();
+      final box=find.descendant(of:second,matching:find.byType(Checkbox));
+      await tap(t,box);
+      expect(find.text('2 selected'),findsOneWidget);
+      await tap(t,box);
+      expect(find.text('1 selected'),findsOneWidget);
+      expect(await db.query(folders?'folders':'documents',where:'deleted_at IS NULL'),hasLength(2));
+      await disposeScreen(t);
+    });
+  }
+
   testWidgets('Grid creates and renames a folder without replacing its identity', (tester) async {
     await folderFixture('original-folder', 'Original folder');
     await open(tester, const Scaffold(body: FoldersScreen()));
@@ -1010,6 +1384,58 @@ void main() {
     await disposeScreen(tester);
   });
 
+  testWidgets('ABC stepwise tree parent and root links keep all original folders', (tester) async {
+    await folderFixture('tree-parent', 'Tree parent');
+    await folderFixture('tree-child', 'Tree child', parent: 'tree-parent');
+    await folderFixture('tree-leaf', 'Tree leaf', parent: 'tree-child');
+    final before = await db.query('folders');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('folder-tree-parent')));
+    await tap(tester,find.byKey(const ValueKey('folder-tree-parent')));
+    await waitFor(tester,find.byKey(const ValueKey('folder-tree-child')));
+    await tap(tester,find.byKey(const ValueKey('folder-tree-child')));
+    await waitFor(tester, find.byKey(const ValueKey('folder-tree-leaf')));
+
+    await tap(tester,find.byIcon(Icons.arrow_drop_down).first);
+    await waitFor(tester,find.text('Browse folders'));
+    expect(find.text('Up to Tree parent'),findsOneWidget,reason:'The parent should be reachable after opening its child');
+    await tap(tester,find.text('Up to Tree parent'));
+    await waitFor(tester,find.byKey(const ValueKey('folder-tree-child')));
+    await tap(tester,find.byIcon(Icons.arrow_drop_down).first);
+    await waitFor(tester,find.text('Browse folders'));
+    await tap(tester,find.text('Folders (root)'));
+    await waitFor(tester,find.byKey(const ValueKey('folder-tree-parent')));
+    expect(await db.query('folders'),before);
+    await disposeScreen(tester);
+  });
+
+  testWidgets('ABC direct jump tree parent and root links keep all original folders', (tester) async {
+    await folderFixture('tree-parent', 'Tree parent');
+    await folderFixture('tree-child', 'Tree child', parent: 'tree-parent');
+    await folderFixture('tree-leaf', 'Tree leaf', parent: 'tree-child');
+    final before = await db.query('folders');
+    await open(tester, const Scaffold(body: FoldersScreen()));
+    await waitFor(tester, find.byKey(const ValueKey('folder-tree-parent')));
+    await tap(tester, find.byIcon(Icons.arrow_drop_down).first);
+    await waitFor(tester, find.text('Browse folders'));
+    await tap(tester, find.byTooltip('Expand folder'));
+    await tap(tester, find.descendant(of: find.byType(BottomSheet),
+        matching: find.text('Tree child')));
+    await waitFor(tester, find.byKey(const ValueKey('folder-tree-leaf')));
+
+    await tap(tester,find.byIcon(Icons.arrow_drop_down).first);
+    await waitFor(tester,find.text('Browse folders'));
+    expect(find.text('Up to Tree parent'),findsOneWidget,reason:'The parent should be reachable after opening its child');
+    await tap(tester,find.text('Up to Tree parent'));
+    await waitFor(tester,find.byKey(const ValueKey('folder-tree-child')));
+    await tap(tester,find.byIcon(Icons.arrow_drop_down).first);
+    await waitFor(tester,find.text('Browse folders'));
+    await tap(tester,find.text('Folders (root)'));
+    await waitFor(tester,find.byKey(const ValueKey('folder-tree-parent')));
+    expect(await db.query('folders'),before);
+    await disposeScreen(tester);
+  });
+
   testWidgets('Grid folder tree expansion opens the chosen child without changing hierarchy', (tester) async {
     await folderFixture('tree-parent', 'Tree parent');
     await folderFixture('tree-child', 'Tree child', parent: 'tree-parent');
@@ -1100,6 +1526,26 @@ void main() {
       expect(await db.query('documents'), before);
       await disposeScreen(tester);
     });
+
+    testWidgets('ABC Grid import destination and folder creation cancellation leave PDF in place',(t) async {
+    await folderFixture('dest','Target');
+    final source=File('${root.path}/abc-review.pdf')..writeAsStringSync('%PDF-1.4 abc');
+    AuditFilePicker.install([AuditPickedFile.local(source,'Original.pdf')]);
+    await open(t,const Scaffold(body:FoldersScreen()));
+    await tap(t,find.byTooltip('Add PDF'));
+    await waitFor(t,find.text('Add PDF to DocsGrid'));
+    await waitFor(t,find.text('New folder'));
+    await tap(t,find.text('New folder'));
+    await tap(t,find.text('Cancel').last);
+    await tap(t,find.text('Destination folder'));
+    await tap(t,find.byKey(const ValueKey('grid-destination-dest')));
+    await tap(t,find.byKey(const ValueKey('grid-confirm-destination')));
+    await tap(t,find.text('Cancel'));
+    expect(await db.query('documents'),isEmpty);
+    expect(source.readAsStringSync(),'%PDF-1.4 abc');
+    expect(await db.query('folders'),hasLength(1));
+    await disposeScreen(t);
+  });
 
     testWidgets('Grid Add PDF review cancel leaves selected source bytes untouched', (tester) async {
       final file = File('${root.path}/folder-review-cancel.pdf')
@@ -1556,6 +2002,19 @@ void main() {
       });
     }
 
+
+    testWidgets('ABC restore detected data opens the previous storage flow',(t) async {
+      final file=oldPdf();
+      final bytes=file.readAsBytesSync();
+      granted=true;
+      await mount(t);
+      await click(t,'Restore My Data');
+      await waitFor(t,find.text('Restore previous DocsGrid data'));
+      expect(count('chooseRecoveryFolder'),0);
+      expect(file.readAsBytesSync(),bytes);
+      await disposeScreen(t);
+    });
+
     for (final denied in [false, true]) {
       testWidgets('Choose another old storage source respects cancel or provider denial: $denied', (tester) async {
         final file = oldPdf();
@@ -1851,6 +2310,46 @@ void main() {
       expect((await db.query('documents', where: 'id = ?', whereArgs: ['org-one'])).single['category_id'], 'finance');
       expect(File('${root.path}/org-one.pdf').readAsBytesSync(), bytes);
       await disposeScreen(tester);
+    });
+
+
+
+    testWidgets('ABC organization explicit next page loads the last policy',(t) async {
+      for(var i=0;i<61;i++){await addPolicy('org-$i','Policy $i');}
+      await showInsurance(t);
+      t.view.physicalSize=const Size(800,13000);
+      await t.pumpAndSettle();
+      await waitFor(t,find.text('Load more PDFs'));
+      await tap(t,find.text('Load more PDFs'));
+      await settleData(t);
+      expect(find.text('Load more PDFs'),findsNothing);
+      expect(find.textContaining('.pdf'),findsNWidgets(61));
+      await disposeScreen(t);
+    });
+
+    testWidgets('ABC pin by icon and long hold leave no pin when cancelled',(t) async {
+      await addPolicy('org-a','Insurance policy');
+      await open(t,screen());
+      await waitFor(t,groupTile);
+      if(find.byTooltip('List view').evaluate().isNotEmpty) await tap(t,find.byTooltip('List view'));
+      await tap(t,find.descendant(of:groupTile,matching:find.byTooltip('Pin to Quick Access')));
+      await tap(t,find.text('Cancel'));
+      await t.longPress(groupTile);
+      await t.pumpAndSettle();
+      await tap(t,find.text('Cancel'));
+      expect(await QuickAccessRepository().list(),isEmpty);
+      await disposeScreen(t);
+    });
+    testWidgets('ABC tiled organization selection follows the tapped IDs',(t) async {
+      await addPolicy('org-a','Selection alpha');
+      await addPolicy('org-b','Selection beta');
+      await showInsurance(t);
+      await tap(t,find.byTooltip('Grid view'));
+      await t.longPress(find.text('Selection alpha.pdf'));
+      await t.pumpAndSettle();
+      await tap(t,find.text('Selection beta.pdf'));
+      expect(find.text('2 selected'),findsOneWidget);
+      await disposeScreen(t);
     });
 
     testWidgets('Results search clears selection and bulk action receives exact selected IDs', (tester) async {
@@ -2505,6 +3004,34 @@ void main() {
         await disposeScreen(tester);
       });
     }
+
+
+    testWidgets('ABC profile cancellation retains expiry; unavailable PDF reports error',(t) async {
+      final file=await physical('expiry-abc','Policy');
+      await DocumentProfileRepository().saveExpiry('expiry-abc',DateTime.now());
+      await profile(t,'expiry-abc');
+      await press(t,find.byTooltip('Remove expiry date'));
+      await press(t,find.text('Cancel'));
+      expect(find.text('Expires today'),findsOneWidget);
+      file.deleteSync();
+      await press(t,find.text('Open document'));
+      expect(find.textContaining('Could not open'),findsWidgets);
+      expect(await db.query('documents'),hasLength(1));
+      await disposeScreen(t);
+    });
+    testWidgets('ABC profile opens the other version without removing either record',(t) async {
+      await physical('a','Original');
+      await physical('b','Latest');
+      await profile(t,'a');
+      await press(t,find.byTooltip('Link another version'));
+      await press(t,find.text('Latest.pdf'));
+      await press(t,find.text('New current version'));
+      await waitFor(t,find.text('Previous version'));
+      await press(t,find.widgetWithText(ListTile,'Latest.pdf'));
+      await waitFor(t,find.widgetWithText(ListTile,'Original.pdf'));
+      expect(await db.query('documents'),hasLength(2));
+      await disposeScreen(t);
+    });
 
     testWidgets('Profile expiry reminder creates a linked durable 9 AM alert and opens manager', (tester) async {
       final file = await physical('expiry-alert', 'Expiring policy');

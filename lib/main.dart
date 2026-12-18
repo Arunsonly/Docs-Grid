@@ -126,10 +126,12 @@ class DocsGridHome extends StatefulWidget {
   const DocsGridHome({super.key, required this.darkMode, required this.onDarkModeChanged,
     this.automaticTour = false, this.tourLock,
     @visibleForTesting this.androidStartupStorage,
+    @visibleForTesting this.iosPhoneStorage,
   });
   // Host tests exercise the real Android first-launch flow with an isolated
   // native-channel service. Normal app startup never sets this dependency.
   final StorageLocationService? androidStartupStorage;
+  final StorageLocationService? iosPhoneStorage;
   final bool automaticTour;
   final AppLockController? tourLock;
 
@@ -276,10 +278,10 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
   }
 
   Future<void> _chooseIosPhoneFilesFolder() async {
-    if (!Platform.isIOS) return;
+    if (!Platform.isIOS && widget.iosPhoneStorage == null) return;
     try {
       final chosen =
-          await StorageLocationService.instance.choosePhoneFolder();
+          await (widget.iosPhoneStorage ?? StorageLocationService.instance).choosePhoneFolder();
       if (chosen != null && mounted) {
         // Recreate only Phone's view so it reindexes the newly granted Files
         // location. Grid's selected storage and all PDF records stay intact.
@@ -1074,7 +1076,7 @@ class _DocsGridHomeState extends State<DocsGridHome> with WidgetsBindingObserver
                 ),
                 const SizedBox(width: 6),
               ]
-            : _selectedIndex == 0 && Platform.isIOS
+            : _selectedIndex == 0 && (Platform.isIOS || widget.iosPhoneStorage != null)
                 ? [
                     IconButton(
                       tooltip: 'Choose Apple Files folder',
