@@ -97,6 +97,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   bool _loading = true;
   final bool _importing = false;
   bool _gridView = false;
+  // Home search uses full-width rows without overwriting the saved Home view.
+  bool get _homeSearchActive => _isStartupHome && _search.text.trim().isNotEmpty;
   int _viewPreferenceRevision = 0;
   // Home search tabs are view state only. Neither storage index is mutated.
   bool _homeSearchPhoneSelected = true;
@@ -263,7 +265,18 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
 
-  void _homeSectionsChanged() { if (mounted) setState(() {}); }
+  void _homeSectionsChanged() {
+    if (!mounted) return;
+    final visible = HomeSections.enabled.value;
+    final switchToStarred = !visible.contains('recent') && visible.contains('starred');
+    final switchToRecent = visible.contains('recent') && !visible.contains('starred');
+    final loadStarred = switchToStarred && !_showStarredRecent;
+    setState(() {
+      if (switchToStarred) _showStarredRecent = true;
+      if (switchToRecent) _showStarredRecent = false;
+    });
+    if (loadStarred) unawaited(_loadAllStarred());
+  }
 
   Future<void> _restoreCachedHomeSnapshot() async {
     if (_isStartupHome) StartupTimeline.mark('home_cache_read_start');
@@ -642,6 +655,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     // useful screen wait for a full-library summary query.
     if (_isStartupHome) StartupTimeline.mark('home_summary_start');
     final summaryFuture = _repository.dashboardSummary();
+    // Observe failures immediately, even if the page fails or becomes stale
+    // before the separate summary await below can attach an error handler.
+    summaryFuture.ignore();
     try {
       final page = await _repository.listPage(
         query: _search.text,
@@ -1561,15 +1577,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         try { await PhoneStarRepository.remove(uri); } catch (_) {}
       }
       await _loadPhoneStarred();
-      final keep = _phoneRecent
-          .where((item) => !movedUris.contains(item['uri']))
-          .toList(growable: false);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(
-        'docsgrid_phone_recent_v1',
-        keep.map(jsonEncode).toList(),
-      );
-      if (mounted) setState(() => _phoneRecent = keep);
+      await _removeTrashedPhoneRecents(movedUris);
       await _scanPhoneStorage(openBrowser: false);
       await _loadTrashSummary();
       await _refreshDashboardSummary();
@@ -1581,8 +1589,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _openPhoneRecentSelection(Map<String, Object?> first, {bool starred = false}) async {
+    final liveByUri = {for (final row in _phoneEntries) row['uri']: row};
     final items = (starred ? _phoneStarred : _phoneRecent)
-        .where((item) => item['needsRelinking'] != true).toList(growable: false);
+        .where((item) => item['needsRelinking'] != true).map((item) {
+      final live = liveByUri[item['uri']];
+      final size = live?['sizeBytes'] ?? live?['size'];
+      return <String, Object?>{...item, if (size is num && size > 0) 'sizeBytes': size};
+    }).toList(growable: false);
     await Navigator.of(context).push<void>(MaterialPageRoute(
       builder: (_) => PhoneRecentSelectionScreen(
         items: items,
@@ -1598,6 +1611,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }).toList(growable: false)),
         onDetails: (item) => _handlePhoneRecentAction(item, 'details'),
         onLocation: (item) => _handlePhoneRecentAction(item, 'location'),
+        onRename: (item) => _renamePhonePdf(item['uri'] as String, item['name'] as String? ?? 'PDF'),
         onDelete: _movePhoneRecentSelectionToTrash,
       ),
     ));
@@ -1751,7 +1765,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         loadItems: _showStarredRecent ? _repository.listAllStarred : _loadAllRecentGrid,
         onOpen: _open,
         onMove: _bulkMoveDocuments,
-        onCopy: _bulkCopyDocuments,
         starred: _showStarredRecent,
         onDetails: (item) => PdfDetailsDialog.showGrid(context, item),
         onLocation: _showGridFileLocation,
@@ -1772,10 +1785,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     );
     if (destination == null || !mounted) return false;
     final result = await _repository.moveManyToFolder(selected, destination.isEmpty ? null : destination);
-    if (mounted && (result['moved'] as int? ?? 0) != selected.length) {
+    final moved = result['moved'] as int;
+    if (mounted && (result['failures'] as List<String>).isNotEmpty) {
       _message('Some PDFs could not be moved. Check their storage access.');
+    } else if (mounted && moved == 0) {
+      _message('Selected PDFs are already in this folder.');
     }
-    return (result['moved'] as int? ?? 0) > 0;
+    return moved > 0;
   }
 
   Future<void> _bulkCopyDocuments(List<DocumentRecord> selected) async {
@@ -2044,6 +2060,20 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     }
   }
 
+  Future<void> _removeTrashedPhoneRecents(Set<String> uris) async {
+    // The visible list is capped and includes pending relinks. Never persist it.
+    try {
+      await PhoneRecentHistory.removeMovedSources(uris);
+    } catch (_) {
+      if (mounted) _message('PDF archived. Could not update Recent.');
+    }
+    if (!mounted) return;
+    _phoneRecentLoadGeneration++;
+    setState(() => _phoneRecent = _phoneRecent
+        .where((row) => !uris.contains(row['uri'])).toList(growable: false));
+    await _loadPhoneRecent();
+  }
+
   Future<void> _loadPhoneRecent() async {
     final generation = ++_phoneRecentLoadGeneration;
     try {
@@ -2268,7 +2298,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       details: 'The selected PDFs will be hidden from the library. Files are kept in Recycle Bin and can be restored.',
     );
     if (!confirmed) return;
-    await _repository.moveManyToTrash(selected);
+    try {
+      await _repository.moveManyToTrash(selected);
+    } catch (error) {
+      if (mounted) _message('Could not move to Recycle Bin. $error');
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _selectedIds.clear();
@@ -2397,6 +2432,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     var reminderTitle = 'Renewal - ${document.name}';
     var reminderNote = '';
     var selected = DateTime.now().add(const Duration(days: 1));
+    String? validationError;
     final saved = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
@@ -2423,9 +2459,17 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             ),
           ]),
           actions: [
+          if (validationError != null)
+            Semantics(liveRegion: true, child: Text(validationError!,
+                style: TextStyle(color: Theme.of(dialogContext).colorScheme.error))),
             TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
             FilledButton(onPressed: () {
-              if (reminderTitle.trim().isNotEmpty && selected.isAfter(DateTime.now())) Navigator.pop(dialogContext, true);
+              if (reminderTitle.trim().isEmpty || !selected.isAfter(DateTime.now())) {
+                refresh(() => validationError = reminderTitle.trim().isEmpty
+                    ? 'Enter a reminder title.' : 'Choose a future date and time.');
+                return;
+              }
+              Navigator.pop(dialogContext, true);
             }, child: const Text('Save')),
           ],
         ),
@@ -2780,22 +2824,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         retainedGridId: retainedGridId,
         explicitAllCopies: explicitAllCopies,
       );
-      if (!mounted) return false;
       if (moved) {
         try { await PhoneStarRepository.remove(uri); } catch (_) {}
-        await _loadPhoneStarred();
-        final prefs = await SharedPreferences.getInstance();
-        final keep = _phoneRecent
-            .where((item) => item['uri'] != uri)
-            .toList(growable: false);
-        await prefs.setStringList(
-          'docsgrid_phone_recent_v1',
-          keep.map(jsonEncode).toList(),
-        );
-        if (mounted) setState(() => _phoneRecent = keep);
-      } else {
+        await _removeTrashedPhoneRecents({uri});
+        if (mounted) await _loadPhoneStarred();
+      } else if (mounted) {
         _message('A matching PDF already exists in Grid. The Phone original was kept.');
       }
+      if (!mounted) return moved;
       if (!deferDuplicateRefresh) {
         await _scanPhoneStorage(openBrowser: false);
         await _loadTrashSummary();
@@ -3036,15 +3072,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       }
     }
     if (movedSources.isNotEmpty) {
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        final keep = _phoneRecent.where(
-            (row) => !movedSources.contains(row['uri']))
-            .toList(growable: false);
-        await prefs.setStringList('docsgrid_phone_recent_v1',
-            keep.map(jsonEncode).toList());
-        if (mounted) setState(() => _phoneRecent = keep);
-      } catch (_) {}
+      await _removeTrashedPhoneRecents(movedSources);
       try { await _loadPhoneStarred(); } catch (_) {}
     }
     try {
@@ -3236,7 +3264,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   Future<void> _moveToFolder(DocumentRecord document) async {
-    final storage = StorageLocationService.instance;
+    final storage = _phoneStorage;
     final gridFolders = await _folderRepository.allFoldersWithPaths();
     final roots = await storage.accessibleStorageRoots();
     if (!mounted) return;
@@ -3375,7 +3403,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       ),
     );
     if (confirmed != true) return;
-    await _repository.moveToTrash(document);
+    try {
+      await _repository.moveToTrash(document);
+    } catch (error) {
+      if (deferDuplicateRefresh) rethrow;
+      if (mounted) _message('Could not move to Recycle Bin. $error');
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _documents.removeWhere((item) => item.id == document.id);
@@ -3485,12 +3519,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                     ),
                   ),
                 ),
-                const SizedBox(width: 4),
-                IconButton(
-                  tooltip: _gridView ? 'Switch to list view' : 'Switch to grid view',
-                  onPressed: _toggleDocumentView,
-                  icon: Icon(_gridView ? Icons.view_list_outlined : Icons.grid_view_outlined),
-                ),
+                if (!_homeSearchActive) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: _gridView ? 'Switch to list view' : 'Switch to grid view',
+                    onPressed: _toggleDocumentView,
+                    icon: Icon(_gridView ? Icons.view_list_outlined : Icons.grid_view_outlined),
+                  ),
+                ],
 
               ],
             ),
@@ -3548,7 +3584,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             HomeSections.enabled.value.contains('quick_access'))
           QuickAccessCard(key: const ValueKey('tour-quick-access'), onOpen: _openQuickPin, active: widget.active),
         if (!widget.favoritesOnly && !widget.recentOnly &&
-            _search.text.trim().isEmpty)
+            _search.text.trim().isEmpty &&
+            (HomeSections.enabled.value.contains('recent') || HomeSections.enabled.value.contains('starred')))
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Card(
@@ -3558,26 +3595,25 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(children: [
-                      Text(_showStarredRecent ? 'Starred' : 'Recent',
-                          style: const TextStyle(fontWeight: FontWeight.w700)),
-                      const Spacer(),
-                      SegmentedButton<String>(
-                        showSelectedIcon: false,
-                        segments: const [
-                          ButtonSegment(value: 'phone', label: Text('Phone')),
-                          ButtonSegment(value: 'grid', label: Text('Grid')),
-                        ],
-                        selected: {_showStarredRecent ? _starredFilter : _recentFilter},
-                        onSelectionChanged: (selection) => setState(() {
-                          if (_showStarredRecent) {
-                            _starredFilter = selection.first;
-                          } else {
-                            _recentFilter = selection.first;
-                          }
-                        }),
-                      ),
-                      PopupMenuButton<String>(
+                    LayoutBuilder(builder: (context, constraints) {
+                      final title = Text(_showStarredRecent ? 'Starred' : 'Recent',
+                          style: const TextStyle(fontWeight: FontWeight.w700));
+                      final storage = SegmentedButton<String>(
+                            showSelectedIcon: false,
+                            segments: const [
+                              ButtonSegment(value: 'phone', label: Text('Phone')),
+                              ButtonSegment(value: 'grid', label: Text('Grid')),
+                            ],
+                            selected: {_showStarredRecent ? _starredFilter : _recentFilter},
+                            onSelectionChanged: (selection) => setState(() {
+                              if (_showStarredRecent) {
+                                _starredFilter = selection.first;
+                              } else {
+                                _recentFilter = selection.first;
+                              }
+                            }),
+                          );
+                      final options = PopupMenuButton<String>(
                         tooltip: _showStarredRecent ? 'Starred options' : 'Recent options',
                         onSelected: (value) async {
                           if (value == 'starred') {
@@ -3593,17 +3629,31 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                           }
                         },
                         itemBuilder: (_) => _showStarredRecent
-                            ? const [
-                                PopupMenuItem(value: 'recent', child: Text('Recent')),
-                                PopupMenuItem(value: 'refresh', child: Text('Refresh Starred')),
+                            ? [
+                                if (HomeSections.enabled.value.contains('recent'))
+                                  const PopupMenuItem(value: 'recent', child: Text('Recent')),
+                                const PopupMenuItem(value: 'refresh', child: Text('Refresh Starred')),
                               ]
-                            : const [
-                                PopupMenuItem(value: 'clear', child: Text('Clear Recent')),
-                                PopupMenuItem(value: 'starred', child: Text('Starred')),
-                                PopupMenuItem(value: 'refresh', child: Text('Refresh Recent')),
+                            : [
+                                const PopupMenuItem(value: 'clear', child: Text('Clear Recent')),
+                                if (HomeSections.enabled.value.contains('starred'))
+                                  const PopupMenuItem(value: 'starred', child: Text('Starred')),
+                                const PopupMenuItem(value: 'refresh', child: Text('Refresh Recent')),
                               ],
-                      ),
-                    ]),
+                      );
+                      // Never shrink the tap area to squeeze all three into one row.
+                      if (constraints.maxWidth < 355 * MediaQuery.textScalerOf(context).scale(1)) {
+                        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                          Row(children: [Expanded(child: title), options]),
+                          storage,
+                        ]);
+                      }
+                      return Row(children: [
+                        Expanded(child: title),
+                        storage,
+                        options,
+                      ]);
+                    }),
                     const SizedBox(height: 8),
                     if (_gridView)
                       _recentHorizontalPanel()
@@ -3814,14 +3864,20 @@ class _DocumentsScreenState extends State<DocumentsScreen>
               ],
             );
           }),
+        // Offer the existing Phone entry point only when a live summary
+        // confirms Grid is empty and the Phone index has PDFs to browse.
+        if (_isStartupHome && !_homeSearchActive && !_loading &&
+            _error == null && _liveHomeSummaryLoaded && _totalDocumentCount == 0 &&
+            _documents.isEmpty && _phoneScanCompleted && _phoneEntries.isNotEmpty)
+          _emptyState(),
         if (_importing) const LinearProgressIndicator(),
         if (widget.favoritesOnly || widget.recentOnly ||
             (_search.text.trim().isNotEmpty && !_homeSearchPhoneSelected))
           if (_loading)
             const SizedBox(height: 220, child: Center(child: CircularProgressIndicator()))
         else if (_error != null)
-          SizedBox(
-            height: 220,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 220),
             child: Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -3834,7 +3890,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
                       style: TextStyle(fontWeight: FontWeight.w600),
                       textAlign: TextAlign.center),
                     const SizedBox(height: 6),
-                    Text(_error!, textAlign: TextAlign.center),
+                    const Text('Check storage access and try again.', textAlign: TextAlign.center),
                     const SizedBox(height: 14),
                     FilledButton.icon(
                       onPressed: _load,
@@ -3856,7 +3912,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
           else
             _emptyState()
         else
-          if (_gridView)
+          if (_gridView && !_homeSearchActive)
             LayoutBuilder(
               builder: (context, constraints) {
                 final columns = constraints.maxWidth >= 600 ? 3 : 2;
@@ -4016,7 +4072,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             children: [
               const Icon(Icons.picture_as_pdf_outlined, size: 48),
               const SizedBox(height: 8),
-              Text(widget.favoritesOnly ? 'No starred PDFs yet' : widget.recentOnly ? 'No recently opened PDFs' : 'Your library is empty',
+              Text(widget.favoritesOnly ? 'No starred PDFs yet' : widget.recentOnly ? 'No recently opened PDFs' : 'Grid Storage is empty',
                   style: Theme.of(context).textTheme.titleLarge, textAlign: TextAlign.center),
               const SizedBox(height: 6),
               Text(widget.recentOnly ? 'Open a PDF and it will appear here.' : 'Import PDF files from your phone to get started.', textAlign: TextAlign.center),
@@ -4282,7 +4338,6 @@ class _RecentSelectionScreen extends StatefulWidget {
     required this.loadItems,
     required this.onOpen,
     required this.onMove,
-    required this.onCopy,
     required this.starred,
     required this.onDetails,
     required this.onLocation,
@@ -4295,7 +4350,6 @@ class _RecentSelectionScreen extends StatefulWidget {
   final Future<List<DocumentRecord>> Function() loadItems;
   final Future<void> Function(DocumentRecord) onOpen;
   final Future<bool> Function(List<DocumentRecord>) onMove;
-  final Future<void> Function(List<DocumentRecord>) onCopy;
   final bool starred;
   final Future<void> Function(DocumentRecord) onDetails;
   final Future<void> Function(DocumentRecord) onLocation;
@@ -4347,7 +4401,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
       _items.where((item) => _selected.contains(item.id)).toList(growable: false);
 
   void _clearSelection() {
-    if (_selected.isEmpty) return;
+    if (_busy || _selected.isEmpty) return;
     setState(_selected.clear);
   }
 
@@ -4396,31 +4450,36 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
   }
 
   Future<void> _more() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('More actions')),
-        ListTile(
-          leading: const Icon(Icons.drive_file_rename_outline),
-          title: const Text('Rename'),
-          onTap: () => Navigator.pop(ctx, 'rename'),
-        ),
-        ListTile(leading: const Icon(Icons.info_outline), title: const Text('Details'), onTap: () => Navigator.pop(ctx, 'details')),
-        ListTile(leading: const Icon(Icons.folder_open), title: const Text('File Location'), onTap: () => Navigator.pop(ctx, 'location')),
-      ])),
-    );
-    if (!mounted) return;
-    if (choice == 'details' || choice == 'location') {
-      final item = await _pickActionPdf(context, _selectedItems, (item) => item.name);
-      if (item != null && mounted) {
-        await (choice == 'details' ? widget.onDetails(item) : widget.onLocation(item));
+    if (_busy || _selected.isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      await _showOptions();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Action failed: $error')),
+        );
       }
-      return;
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-    if (choice == 'rename' && _selectedItems.length == 1 && mounted) {
-      final renamed = await widget.onRename(_selectedItems.single);
-      if (renamed && mounted) Navigator.of(context).pop('rename');
+  }
+
+  Future<void> _showOptions() async {
+    final selected = _selectedItems;
+    if (selected.isEmpty) return;
+    final choice = await _selectionMore(context, multiple: selected.length > 1);
+    if (!mounted) return;
+    if (choice == 'details' && selected.length > 1) {
+      await PdfDetailsDialog.showSelection(context, selected.map((item) => item.sizeBytes));
+    } else if (selected.length == 1) {
+      final item = selected.single;
+      if (choice == 'details') await widget.onDetails(item);
+      if (choice == 'location') await widget.onLocation(item);
+      if (choice == 'rename') {
+        final renamed = await widget.onRename(item);
+        if (renamed && mounted) Navigator.of(context).pop('rename');
+      }
     }
   }
 
@@ -4429,7 +4488,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
         child: TextButton(
           style: TextButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
-            minimumSize: Size.zero,
+            minimumSize: const Size(48, 48),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
           onPressed: _busy || _selected.isEmpty ? null : onPressed,
@@ -4445,7 +4504,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
-    canPop: _selected.isEmpty,
+    canPop: !_busy && _selected.isEmpty,
     onPopInvokedWithResult: (didPop, result) {
       if (!didPop && _selected.isNotEmpty && mounted) _clearSelection();
     },
@@ -4454,13 +4513,14 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
         title: Text(_selected.isEmpty ? (widget.starred ? 'Starred' : 'Recent') : '${_selected.length} selected'),
         leading: IconButton(
           icon: Icon(_selected.isEmpty ? Icons.arrow_back : Icons.close),
-          onPressed: _selected.isEmpty
+          tooltip: _selected.isEmpty ? 'Back' : 'Clear selection',
+          onPressed: _busy ? null : _selected.isEmpty
               ? () => Navigator.of(context).pop()
               : _clearSelection,
         ),
         actions: [
           TextButton(
-            onPressed: () => setState(() {
+            onPressed: _busy ? null : () => setState(() {
               if (_selected.length == _items.length) {
                 _selected.clear();
               } else {
@@ -4498,7 +4558,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
                   subtitle: Text(
                     '${(item.sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB',
                   ),
-                  onLongPress: () {
+                  onLongPress: _busy ? null : () {
                     if (_selected.isEmpty) {
                       setState(() => _selected.add(item.id));
                     }
@@ -4507,7 +4567,7 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
                       ? null
                       : Checkbox(
                           value: _selected.contains(item.id),
-                          onChanged: (value) => _toggleSelection(item, value),
+                          onChanged: _busy ? null : (value) => _toggleSelection(item, value),
                         ),
                 );
               },
@@ -4523,7 +4583,6 @@ class _RecentSelectionScreenState extends State<_RecentSelectionScreen> {
                 ),
                 child: Row(children: [
                   _actionButton(Icons.drive_file_move_outline, 'Move', () => _completeSelected(widget.onMove)),
-                  _actionButton(Icons.copy_outlined, 'Copy', () => _run(widget.onCopy)),
                   _actionButton(Icons.delete_outline, 'Delete', () => _completeSelected(widget.onDelete)),
                   _actionButton(Icons.share_outlined, 'Share', () => _run(widget.onShare)),
                   _actionButton(Icons.more_vert, 'More', _more),
@@ -4545,6 +4604,7 @@ class PhoneRecentSelectionScreen extends StatefulWidget {
     required this.onMove,
     required this.onDetails,
     required this.onLocation,
+    required this.onRename,
     required this.starred,
   });
 
@@ -4556,6 +4616,7 @@ class PhoneRecentSelectionScreen extends StatefulWidget {
   final Future<bool> Function(List<Map<String, Object?>>) onMove;
   final Future<void> Function(Map<String, Object?>) onDetails;
   final Future<void> Function(Map<String, Object?>) onLocation;
+  final Future<bool> Function(Map<String, Object?>) onRename;
   final bool starred;
 
   @override
@@ -4571,7 +4632,7 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
       .toList(growable: false);
 
   void _clearSelection() {
-    if (_selected.isEmpty) return;
+    if (_busy || _selected.isEmpty) return;
     setState(_selected.clear);
   }
 
@@ -4624,7 +4685,7 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
         child: TextButton(
           style: TextButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
-            minimumSize: Size.zero,
+            minimumSize: const Size(48, 48),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
           onPressed: _busy || _selected.isEmpty ? null : onPressed,
@@ -4640,7 +4701,7 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
-    canPop: _selected.isEmpty,
+    canPop: !_busy && _selected.isEmpty,
     onPopInvokedWithResult: (didPop, result) {
       if (!didPop && _selected.isNotEmpty && mounted) _clearSelection();
     },
@@ -4649,13 +4710,14 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
         title: Text(_selected.isEmpty ? (widget.starred ? 'Starred' : 'Recent') : '${_selected.length} selected'),
         leading: IconButton(
           icon: Icon(_selected.isEmpty ? Icons.arrow_back : Icons.close),
-          onPressed: _selected.isEmpty
+          tooltip: _selected.isEmpty ? 'Back' : 'Clear selection',
+          onPressed: _busy ? null : _selected.isEmpty
               ? () => Navigator.of(context).pop()
               : _clearSelection,
         ),
         actions: [
           TextButton(
-            onPressed: () => setState(() {
+            onPressed: _busy ? null : () => setState(() {
               if (_selected.length == widget.items.length) {
                 _selected.clear();
               } else {
@@ -4688,7 +4750,7 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
             ),
             title: Text(item['name'] as String? ?? 'PDF'),
             subtitle: Text('Phone · ${item['openedAt'] ?? ''}'),
-            onLongPress: () {
+            onLongPress: _busy ? null : () {
               if (_selected.isEmpty) {
                 setState(() => _selected.add(uri));
               }
@@ -4697,7 +4759,7 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
                 ? null
                 : Checkbox(
                     value: _selected.contains(uri),
-                    onChanged: (value) => _toggleSelection(uri, value),
+                    onChanged: _busy ? null : (value) => _toggleSelection(uri, value),
                   ),
           );
         },
@@ -4723,29 +4785,52 @@ class _PhoneRecentSelectionScreenState extends State<PhoneRecentSelectionScreen>
   );
 
   Future<void> _more() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context, showDragHandle: true,
-      builder: (ctx) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(leading: const Icon(Icons.info_outline), title: const Text('Details'), onTap: () => Navigator.pop(ctx, 'details')),
-        ListTile(leading: const Icon(Icons.folder_open), title: const Text('File Location'), onTap: () => Navigator.pop(ctx, 'location')),
-      ])),
-    );
-    if (choice == null || !mounted) return;
-    final item = await _pickActionPdf(context, _chosen, (item) => item['name'] as String? ?? 'PDF');
-    if (item != null && mounted) {
-      await (choice == 'details' ? widget.onDetails(item) : widget.onLocation(item));
+    if (_busy || _selected.isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      await _showOptions();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Action failed: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _showOptions() async {
+    final selected = _chosen;
+    if (selected.isEmpty) return;
+    final choice = await _selectionMore(context, multiple: selected.length > 1);
+    if (!mounted) return;
+    if (choice == 'details' && selected.length > 1) {
+      await PdfDetailsDialog.showSelection(context, selected.map((item) {
+        final size = item['sizeBytes'] ?? item['size'];
+        return size is num && size > 0 ? size.toInt() : null;
+      }));
+    } else if (selected.length == 1) {
+      final item = selected.single;
+      if (choice == 'details') await widget.onDetails(item);
+      if (choice == 'location') await widget.onLocation(item);
+      if (choice == 'rename') {
+        final renamed = await widget.onRename(item);
+        if (renamed && mounted) Navigator.of(context).pop();
+      }
     }
   }
 }
 
-/// Details and location act on exactly one PDF, never an arbitrary selection.
-Future<T?> _pickActionPdf<T>(BuildContext context, List<T> items, String Function(T) name) async {
-  if (items.isEmpty) return null;
-  if (items.length == 1) return items.single;
-  return showDialog<T>(context: context, builder: (dialog) => SimpleDialog(
-    title: const Text('Choose PDF'),
-    children: [for (final item in items) SimpleDialogOption(
-      onPressed: () => Navigator.pop(dialog, item), child: Text(name(item)),
-    )],
-  ));
-}
+/// Identical selection menu for Phone and Grid, including Starred.
+Future<String?> _selectionMore(BuildContext context, {required bool multiple}) =>
+    showModalBottomSheet<String>(
+      context: context, showDragHandle: true, isScrollControlled: true,
+      builder: (ctx) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (!multiple)
+          ListTile(leading: const Icon(Icons.drive_file_rename_outline), title: const Text('Rename'), onTap: () => Navigator.pop(ctx, 'rename')),
+        ListTile(leading: const Icon(Icons.info_outline), title: const Text('Details'), onTap: () => Navigator.pop(ctx, 'details')),
+        if (!multiple)
+          ListTile(leading: const Icon(Icons.folder_open), title: const Text('File Location'), onTap: () => Navigator.pop(ctx, 'location')),
+      ]))),
+    );

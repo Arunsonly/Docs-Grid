@@ -8,20 +8,25 @@ class HomeSections {
   static const labels = ['Quick Access', 'My Collections', 'Upcoming Expiry', 'Duplicate Files'];
   static const icons = [Icons.push_pin_outlined, Icons.category_outlined,
     Icons.calendar_today_outlined, Icons.file_copy_outlined];
+  // Existing optional dashboard sections remain separate from the activity views.
+  static const activityKeys = ['recent', 'starred'];
+  static const allKeys = [...keys, ...activityKeys];
+  static const allLabels = [...labels, 'Recent', 'Starred'];
+  static const allIcons = [...icons, Icons.history, Icons.star_outline];
   static const prefix = 'docsgrid_home_section_v1_';
-  static final enabled = ValueNotifier<Set<String>>(keys.toSet());
+  static final enabled = ValueNotifier<Set<String>>(allKeys.toSet());
   static int _revision = 0;
 
   static Future<void> load() async {
     final revision = _revision;
     final prefs = await SharedPreferences.getInstance();
     if (revision != _revision) return;
-    enabled.value = {for (final key in keys) if (prefs.getBool(prefix + key) ?? true) key};
+    enabled.value = {for (final key in allKeys) if (prefs.getBool(prefix + key) ?? true) key};
     StartupTimeline.setHomeSections(enabled.value);
   }
 
   static Future<void> setVisible(String key, bool visible) async {
-    if (!keys.contains(key)) throw ArgumentError.value(key);
+    if (!allKeys.contains(key)) throw ArgumentError.value(key);
     _revision++;
     final prefs = await SharedPreferences.getInstance();
     if (!await prefs.setBool(prefix + key, visible)) throw StateError('Could not save preference');
@@ -76,13 +81,13 @@ class _HomeCustomisationScreenState extends State<HomeCustomisationScreen> {
             const Text('Choose what appears on your Home screen.'),
             const SizedBox(height: 12),
             Card(child: Column(children: [
-              for (var i = 0; i < HomeSections.keys.length; i++) ...[
+              for (var i = 0; i < HomeSections.allKeys.length; i++) ...[
                 if (i != 0) const Divider(height: 1, indent: 56),
-                SwitchListTile(key: ValueKey('tour-custom-${HomeSections.keys[i]}'),
-                  secondary: Icon(HomeSections.icons[i]),
-                  title: Text(HomeSections.labels[i]),
-                  value: enabled.contains(HomeSections.keys[i]),
-                  onChanged: _busy ? null : (value) => _change(HomeSections.keys[i], value)),
+                SwitchListTile(key: ValueKey('tour-custom-${HomeSections.allKeys[i]}'),
+                  secondary: Icon(HomeSections.allIcons[i]),
+                  title: Text(HomeSections.allLabels[i]),
+                  value: enabled.contains(HomeSections.allKeys[i]),
+                  onChanged: _busy ? null : (value) => _change(HomeSections.allKeys[i], value)),
               ],
             ])),
             const SizedBox(height: 12),

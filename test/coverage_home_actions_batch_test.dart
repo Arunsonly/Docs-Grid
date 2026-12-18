@@ -1,3 +1,4 @@
+import 'package:docs_grid/features/folders/presentation/folders_screen.dart';
 import 'dart:io';
 import 'dart:async';
 import 'package:crypto/crypto.dart';
@@ -232,6 +233,93 @@ void main() {
     expect(history, hasLength(1));
     expect(File(row['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 policy');
     await disposeScreen(tester);
+  });
+
+
+  testWidgets('ABC Recent Grid file location opens the correct highlighted PDF',(t) async {
+    await gridPolicy(t);
+    await action(t,'Policy','File Location');
+    await waitFor(t,find.text('Open folder'));
+    await tap(t,find.text('Open folder'));
+    final row=find.byKey(const ValueKey('grid-pdf-policy'));
+    await waitFor(t,row);
+    expect(t.widget<Card>(row).color,Theme.of(t.element(row)).colorScheme.secondaryContainer);
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Recent Grid row long hold and checkbox maintain individual selection',(t) async {
+    await insertPdf('policy','Policy');
+    await insertPdf('other','Invoice');
+    await home(t);
+    await t.longPress(find.byKey(const ValueKey('recent-policy')));
+    await t.pumpAndSettle();
+    await tap(t,find.byTooltip('Clear selection'));
+    await t.longPress(find.text('Invoice.pdf'));
+    await t.pumpAndSettle();
+    expect(find.text('1 selected'),findsOneWidget);
+    await tap(t,find.descendant(of:find.widgetWithText(ListTile,'Policy.pdf'),matching:find.byType(Checkbox)));
+    expect(find.text('2 selected'),findsOneWidget);
+    await disposeScreen(t);
+  });
+
+  for(final phone in [false,true]){
+    testWidgets('ABC horizontal Recent menu details phone=$phone',(t) async {
+      if(phone){await home(t,phone:true);}else{await gridPolicy(t);}
+      await tap(t,find.byTooltip('Switch to grid view'));
+      await action(t,phone?'Phone policy.pdf':'Policy','Details');
+      await waitFor(t,find.text('Full PDF name'));
+      expect(find.textContaining(phone?'Phone policy.pdf':'Policy.pdf'),findsWidgets);
+      await disposeScreen(t);
+    });
+  }
+  testWidgets('ABC Starred Phone list opens and handles long press and details',(t) async {
+    await home(t,phone:true);
+    await PhoneStarRepository.toggle(uri:'content://fixture/a',name:'Phone policy.pdf',folderPath:'Download/Insurance');
+    await tap(t,find.byTooltip('Recent options'));
+    await tap(t,find.text('Starred'));
+    final tile=find.byKey(const ValueKey('phone-starred-content://fixture/a'));
+    await waitFor(t,tile);
+    await action(t,'Phone policy.pdf','Details');
+    await waitFor(t,find.text('Full PDF name'));
+    await tap(t,find.text('Close'));
+    await tap(t,tile);
+    await waitFor(t,find.text('1 selected'));
+    await leaveSelection(t);
+    await t.longPress(tile);
+    await t.pumpAndSettle();
+    expect(find.text('1 selected'),findsOneWidget);
+    expect((await PhoneStarRepository.list()).single['uri'],'content://fixture/a');
+    await disposeScreen(t);
+  });
+
+  testWidgets('ABC Recent Grid move chooses and confirms a specific destination',(t) async {
+    await insertPdf('move-recent', 'Policy');
+    File('${root.path}/move-recent.pdf').writeAsStringSync('%PDF-1.4 move');
+    await home(t, gridId: 'move-recent');
+    await db.insert('folders',{'id':'new-dest','name':'Selected folder','sort_order':0,'created_at':stamp,'updated_at':stamp});
+    await action(t,'Policy','Move to folder');
+    await tap(t,find.text('Destination folder'));
+    await tap(t,find.byKey(const ValueKey('grid-destination-new-dest')));
+    await tap(t,find.byKey(const ValueKey('grid-confirm-destination')));
+    await tap(t,find.widgetWithText(FilledButton,'Move'));
+    // The folder ID changes before the source cleanup and journal finalization.
+    // Keep pumping until the move has released ownership of its fixture.
+    Future<bool> complete() async => (await db.query(
+      'file_operation_journal',
+      where: 'resource_key = ? AND state = ?',
+      whereArgs: ['document:move-recent', 'completed'],
+    )).isNotEmpty;
+    for (var i = 0; i < 150 && !await complete(); i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(await complete(), isTrue);
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await t.pumpAndSettle();
+    final moved = (await db.query('documents')).single;
+    expect(moved['folder_id'], 'new-dest');
+    expect(File(moved['storage_uri'] as String).readAsStringSync(), '%PDF-1.4 move');
+    await disposeScreen(t);
   });
 
   testWidgets('Recent Grid details opens metadata without changing bytes or identity', (tester) async {
@@ -665,13 +753,15 @@ void main() {
     await disposeScreen(tester);
   });
 
-  testWidgets('Recent Grid bulk copy creates distinct verified PDF and keeps source', (tester) async {
+  testWidgets('Grid copy engine creates distinct verified PDF and keeps source', (tester) async {
     await gridPolicy(tester);
-    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
-    await tester.pumpAndSettle();
-    await waitFor(tester, find.text('1 selected'));
-    await tap(tester, find.text('Copy'));
-    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
+    // Recent selection no longer exposes Copy; preserve the actual copy-engine
+    // safety assertion because other Grid views still use it.
+    await tester.runAsync(() async {
+      final repo = DocumentRepository();
+      final source = (await repo.getById('policy'))!;
+      await repo.copyDocument(source, targetFolderId: source.folderId);
+    });
     final rows = await db.query('documents');
     expect(rows, hasLength(2));
     final original = rows.singleWhere((row) => row['id'] == 'policy');
@@ -683,20 +773,81 @@ void main() {
     await disposeScreen(tester);
   });
 
-  testWidgets('Recent Grid bulk copy missing source leaves original metadata intact', (tester) async {
+  testWidgets('Grid copy engine missing source leaves original metadata intact', (tester) async {
     await gridPolicy(tester);
     File('${root.path}/policy.pdf').deleteSync();
-    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
-    await tester.pumpAndSettle();
-    await waitFor(tester, find.text('1 selected'));
-    await tap(tester, find.text('Copy'));
-    await waitFor(tester, find.byKey(const ValueKey('tour-recent')));
+    await tester.runAsync(() async {
+      final repo = DocumentRepository();
+      final source = (await repo.getById('policy'))!;
+      await expectLater(repo.copyDocument(source, targetFolderId: source.folderId), throwsStateError);
+    });
     final row = (await db.query('documents')).single;
     expect(row['id'], 'policy');
     expect(row['storage_uri'], '${root.path}/policy.pdf');
     expect(row['deleted_at'], isNull);
     expect(File('${root.path}/policy.pdf').existsSync(), isFalse);
     await disposeScreen(tester);
+  });
+
+  testWidgets('Grid Recent selection hides Copy and provides single and multiple details', (tester) async {
+    await insertPdf('second', 'Second');
+    File('${root.path}/second.pdf').writeAsStringSync('%PDF-1.4 second');
+    await gridPolicy(tester);
+    await tester.longPress(find.byKey(const ValueKey('recent-policy')));
+    await tester.pumpAndSettle();
+    await waitFor(tester, find.text('1 selected'));
+    expect(find.text('Copy'), findsNothing);
+    await tap(tester, find.text('More'));
+    expect(find.text('Rename'), findsOneWidget);
+    expect(find.text('File Location'), findsOneWidget);
+    await tap(tester, find.text('Details'));
+    await waitFor(tester, find.text('Full PDF name'));
+    await tap(tester, find.text('Close'));
+    expect(find.text('1 selected'), findsOneWidget);
+    await tap(tester, find.text('Select all'));
+    expect(find.text('2 selected'), findsOneWidget);
+    await tap(tester, find.text('More'));
+    expect(find.text('Rename'), findsNothing);
+    expect(find.text('File Location'), findsNothing);
+    await tap(tester, find.text('Details'));
+    expect(find.text('2 items'), findsOneWidget);
+    expect(find.text('200 bytes'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    expect(find.text('2 selected'), findsOneWidget);
+    expect((await db.query('documents')).map((row) => row['id']), unorderedEquals(['policy', 'second']));
+    await disposeScreen(tester);
+  });
+
+  testWidgets('Home Recent and Starred visibility switches preserve saved data', (tester) async {
+    await gridPolicy(tester);
+    final card = find.byKey(const ValueKey('tour-recent'));
+    expect(card, findsOneWidget);
+    try {
+      await tester.runAsync(() => HomeSections.setVisible('recent', false));
+      await tester.pumpAndSettle();
+      await waitFor(tester, find.byTooltip('Starred options'));
+      await tap(tester, find.byTooltip('Starred options'));
+      expect(find.descendant(of: find.byType(PopupMenuItem<String>), matching: find.text('Recent')), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => HomeSections.setVisible('starred', false));
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      await tester.runAsync(() => HomeSections.setVisible('recent', true));
+      await tester.pumpAndSettle();
+      await waitFor(tester, find.byTooltip('Recent options'));
+      await tap(tester, find.byTooltip('Recent options'));
+      expect(find.descendant(of: find.byType(PopupMenuItem<String>), matching: find.text('Starred')), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect((await db.query('documents')).single['id'], 'policy');
+      expect(File('${root.path}/policy.pdf').existsSync(), isTrue);
+    } finally {
+      await tester.runAsync(() => HomeSections.setVisible('recent', true));
+      await tester.runAsync(() => HomeSections.setVisible('starred', true));
+      await tester.pumpAndSettle();
+      await disposeScreen(tester);
+    }
   });
 
   testWidgets('Phone Recent known folder location displays actual saved path', (tester) async {
@@ -875,7 +1026,13 @@ void main() {
     await tap(tester, find.text('Select all'));
     await waitFor(tester, find.text('2 selected'));
     await tap(tester, find.text('More'));
-    await tap(tester, find.text('Rename'));
+    expect(find.text('Rename'), findsNothing);
+    expect(find.text('File Location'), findsNothing);
+    expect(find.text('Details'), findsOneWidget);
+    await tap(tester, find.text('Details'));
+    expect(find.text('2 files'), findsOneWidget);
+    await tap(tester, find.text('Close'));
+    expect(find.text('2 selected'), findsOneWidget);
     expect(find.text('Rename PDF'), findsNothing);
     expect(await db.query('documents'), before);
     expect(File('${root.path}/policy.pdf').readAsStringSync(), '%PDF-1.4 policy');
@@ -1494,6 +1651,33 @@ void main() {
       tree[cloud] = [];
     }
 
+    testWidgets('Home search stays a list across sources and preserves the saved grid view', (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('docsgrid_document_grid_view_v1', true);
+      await insertPdf('target-one', 'Policy CR-8835 Monthly tariff statement');
+      await insertPdf('target-two', 'Policy Fire Tariff Revised');
+      await startSearch(tester);
+      expect(phoneRow(one), findsOneWidget);
+      expect(find.byTooltip('Switch to list view'), findsNothing);
+      await tap(tester, find.byKey(const ValueKey('home-search-grid-tab')));
+      final first = find.byKey(const ValueKey('target-one'));
+      final second = find.byKey(const ValueKey('target-two'));
+      await ready(tester, () => first.evaluate().isNotEmpty && second.evaluate().isNotEmpty);
+      tester.view.physicalSize = const Size(360, 800);
+      await tick(tester);
+      expect(tester.getSize(first).width, greaterThan(300));
+      expect(tester.getRect(first).overlaps(tester.getRect(second)), isFalse);
+      expect(tester.getTopLeft(first).dx, tester.getTopLeft(second).dx);
+      expect(find.byTooltip('Switch to list view'), findsNothing);
+      expect(find.byTooltip('Switch to grid view'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tap(tester, find.byTooltip('Clear search'));
+      await tick(tester);
+      expect(find.byTooltip('Switch to list view'), findsOneWidget);
+      expect(prefs.getBool('docsgrid_document_grid_view_v1'), isTrue);
+      await disposeScreen(tester);
+    });
+
     testWidgets('Home Phone search uses all name terms and clears selection on source switch', (tester) async {
       rows.add(pdf(two, 'Policy two.pdf', path: 'Internal/Other'));
       rows.add(pdf('content://fixture/invoice', 'Invoice.pdf'));
@@ -1530,6 +1714,23 @@ void main() {
       expect(count('deletePdf'), 0);
       expect(count('copyPdf'), 0);
       expect(await db.query('documents'), isEmpty);
+      await disposeScreen(tester);
+    });
+
+
+    testWidgets('ABC Home location puts the chosen Phone PDF first and highlights only it',(tester) async {
+      rows.add(pdf(two,'Aardvark.pdf'));
+      await startSearch(tester);
+      await action(tester,'Policy one.pdf','File Location');
+      await tap(tester,find.text('Open folder'));
+      final target=find.byKey(const ValueKey('phone-pdf-$one'));
+      final other=find.byKey(const ValueKey('phone-pdf-$two'));
+      await ready(tester,()=>target.evaluate().isNotEmpty);
+      expect(tester.widget<ListTile>(target).tileColor,Theme.of(tester.element(target)).colorScheme.secondaryContainer);
+      expect(tester.widget<ListTile>(other).tileColor,isNull);
+      expect(tester.getTopLeft(target).dy,lessThan(tester.getTopLeft(other).dy));
+      expect(target.hitTestable(),findsOneWidget);
+      expect(count('deletePdf'),0);
       await disposeScreen(tester);
     });
 
@@ -1667,7 +1868,9 @@ void main() {
             expect(calls.lastWhere((c) => c.method == 'deletePdf').arguments, {'uri': movedUri});
           } else {
             expect(providerFiles[movedUri]!.readAsBytesSync(), bytes);
-            expect(calls.lastWhere((c) => c.method == 'deletePdf').arguments, {'uri': one});
+            expect(calls.lastWhere((c) => c.method == 'deletePdf').arguments, {
+              'uri': one, 'expectedSha256': sha256.convert(bytes).toString(),
+            });
           }
         }
         expect(await db.query('documents'), isEmpty);
@@ -1888,6 +2091,89 @@ void main() {
       expect(pdfUris(tester),unorderedEquals([one,file.uri.toString()]));
       expect(file.readAsStringSync(),'%PDF-1.4 business');
       expect(await db.query('documents'),isEmpty);
+      await disposeScreen(tester);
+    });
+
+
+    testWidgets('ABC Home Phone search checkbox and exit clear only the selection',(tester) async {
+      rows.add(pdf(two,'Policy two.pdf'));
+      await startSearch(tester);
+      await hold(tester,one);
+      await tap(tester,find.descendant(of:phoneRow(two),matching:find.byType(Checkbox)));
+      expect(find.text('2 selected'),findsOneWidget);
+      await tap(tester,find.byTooltip('Clear selection'));
+      expect(find.byKey(const ValueKey('home-phone-search-selection-toolbar')),findsNothing);
+      expect(phoneRow(one),findsOneWidget);
+      expect(phoneRow(two),findsOneWidget);
+      expect(count('deletePdf'),0);
+      await disposeScreen(tester);
+    });
+
+    testWidgets('ABC Home search expands from 40 to 41 Phone results without a new scan',(tester) async {
+      for(var j=0;j<40;j++){
+        rows.add(pdf('content://fixture/$j','Policy $j.pdf'));
+      }
+      await startSearch(tester);
+      final more=find.byKey(const ValueKey('home-phone-more-results'));
+      await ready(tester,()=>more.evaluate().isNotEmpty);
+      final countBefore=count('queryPhonePdfIndex');
+      expect(find.text('Show more Phone PDFs (1 remaining)'),findsOneWidget);
+      await tap(tester,more);
+      expect(more,findsNothing);
+      expect(count('queryPhonePdfIndex'),countBefore);
+      expect(find.byWidgetPredicate((w)=>w is ListTile && w.key.toString().contains('home-phone-pdf-')),findsNWidgets(41));
+      await disposeScreen(tester);
+    });
+
+
+    testWidgets('ABC choose Phone and an internal subfolder then cancel without moving the Grid PDF',(t) async {
+      await insertPdf('policy','Policy');
+      final before=await db.query('documents');
+      tree[primary]=[{'name':'Reports','uri':'content://fixture/reports','isDirectory':true}];
+      await startHomePhone(t);
+      await bulkTap(t,find.descendant(of:find.byKey(const ValueKey('tour-recent')),matching:find.text('Grid')));
+      await ready(t,()=>find.byTooltip('Actions for Policy').evaluate().isNotEmpty);
+      await action(t,'Policy','Move to folder');
+      await waitFor(t,find.text('Location'));
+      await tap(t,find.descendant(of:find.byType(AlertDialog),matching:find.text('Grid')).first);
+      await tap(t,find.text('Internal storage').last);
+      await tick(t);
+      await tap(t,find.text('Root').first);
+      await tap(t,find.text('Reports').last);
+      await tap(t,find.text('Cancel'));
+      expect(await db.query('documents'),before);
+      expect(count('deletePdf'),0);
+      await disposeScreen(t);
+    });
+
+    testWidgets('ABC empty Grid offers Phone browser outside search without rescanning',(t) async {
+      await startHomePhone(t);
+      final browse=find.text('Browse phone storage');
+      await ready(t,()=>browse.evaluate().isNotEmpty);
+      final scans=count('queryPhonePdfIndex');
+      await bulkTap(t,browse);
+      await ready(t,()=>find.byType(PhoneStorageBrowserScreen).evaluate().isNotEmpty);
+      expect(pdfUris(t),contains(one));
+      expect(count('queryPhonePdfIndex'),scans);
+      await t.pageBack();
+      await tick(t);
+      await t.enterText(find.byKey(const ValueKey('tour-home-search')),'Policy');
+      await tick(t);
+      expect(browse,findsNothing);
+      expect(find.byTooltip('Switch to grid view'),findsNothing);
+      expect(await db.query('documents'),isEmpty);
+      await disposeScreen(t);
+    });
+
+    testWidgets('ABC Home Grid tile enters folder browser and returns to Home',(tester) async {
+      await startHomePhone(tester);
+      await bulkTap(tester,find.text('Grid PDFs'));
+      await ready(tester,()=>find.byType(FoldersScreen).evaluate().length==1);
+      // Grid root is a full-screen Material route without an AppBar.
+      await tester.binding.handlePopRoute();
+      await tick(tester);
+      expect(find.byType(FoldersScreen),findsNothing);
+      expect(find.text('Grid PDFs'),findsOneWidget);
       await disposeScreen(tester);
     });
 

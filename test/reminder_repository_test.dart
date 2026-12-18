@@ -50,6 +50,16 @@ void main() {
     expect(DateTime.parse(rows.single['remind_at_utc'] as String).toUtc(),
       when.toUtc());
 
+    final record = ReminderRecord.fromMap(rows.single);
+    await repository.setEnabled(record, false);
+    await repository.update(id: record.id, title: 'Renew later',
+        remindAt: when.add(const Duration(days: 1)));
+    final edited = (await database.query('reminders')).single;
+    expect(edited['enabled'], 0);
+    expect(edited['title'], 'Renew later');
+    await database.delete('reminders');
+    await repository.snooze(record);
+    expect(await database.query('reminders'), isEmpty);
     await database.close();
   });
   test('ReminderRecord maps stored UTC values to local date time', () {

@@ -20,6 +20,47 @@ List<FolderOption> options() => [
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  testWidgets('DEF folder sheet survives keyboard and rotation, drag and Back cancel without changing selection', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(340, 700);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetViewInsets);
+    final answers = <String?>[];
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+      builder: (context) => TextButton(
+        onPressed: () async {
+          answers.add(await showGridFolderPicker(context, options: options(), selectedId: 'motor'));
+        },
+        child: const Text('Open'),
+      ),
+    ))));
+    for (final drag in [true, false]) {
+      await t.tap(find.text('Open'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField), 'Insurance / Motor');
+      t.view.viewInsets = const FakeViewPadding(bottom: 310);
+      await t.pumpAndSettle();
+      expect(find.text('Insurance / Motor'), findsWidgets);
+      t.view.physicalSize = const Size(700, 340);
+      t.view.viewInsets = const FakeViewPadding(bottom: 145);
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Clear folder search').hitTestable(), findsOneWidget);
+      t.view.resetViewInsets();
+      t.view.physicalSize = const Size(340, 700);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('grid-confirm-destination')).hitTestable(), findsOneWidget);
+      if (drag) {
+        await t.fling(find.text('Choose Grid folder'), const Offset(0, 520), 1400);
+      } else {
+        await t.binding.handlePopRoute();
+      }
+      await t.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+    }
+    expect(answers, [null, null]);
+  });
+
 
   test('folder search matches parent and descendants, not unrelated siblings', () {
     expect(filterGridFolderOptions(options(), ' MOTOR ').map((f) => f.folder.id),
@@ -38,6 +79,45 @@ void main() {
     expect(validatePdfMoveName('../Policy.pdf'), isNotNull);
     expect(validatePdfMoveName('A\\B'), isNotNull);
     expect(validatePdfMoveName(List.filled(121, 'a').join()), isNotNull);
+  });
+
+
+  testWidgets('ABC clear search and create a batch destination without renaming', (t) async {
+    final repo = _Folders();
+    GridDestinationChoice? choice;
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (ctx) =>
+      TextButton(onPressed: () async {
+        choice = await showGridDestinationDialog(ctx,repository:repo,options:options(),
+          title:'Move batch',actionLabel:'Move');
+      },child:const Text('Start'))))));
+    await t.tap(find.text('Start'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Destination folder'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField),'zzmissing');
+    await t.pumpAndSettle();
+    expect(find.text('Insurance'),findsNothing);
+    await t.tap(find.byTooltip('Clear folder search'));
+    await t.pumpAndSettle();
+    expect(find.text('Insurance'),findsWidgets);
+    await t.tap(find.byKey(const ValueKey('grid-confirm-destination')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Create folder'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).last,'Cancel me');
+    await t.tap(find.widgetWithText(TextButton,'Cancel').last);
+    await t.pumpAndSettle();
+    expect(repo.created,isNull);
+    await t.tap(find.text('Create folder'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).last,'  Client  ');
+    await t.tap(find.text('Create'));
+    await t.pumpAndSettle();
+    expect(repo.created?.name,'Client');
+    await t.tap(find.text('Move'));
+    await t.pumpAndSettle();
+    expect(choice?.folderId,'client');
+    expect(choice?.pdfName,isNull);
   });
 
   testWidgets('single Phone move edits name and selects matching descendant ID',
@@ -195,4 +275,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(result, isNull);
   });
+}
+
+class _Folders extends FolderRepository {
+  Folder? created;
+  @override
+  Future<Folder> create({required String name,String? parentId,bool reuseExistingPhysical=false}) async {
+    expect(parentId,isNull);
+    return created=option('client',name,name).folder;
+  }
+  @override
+  Future<List<FolderOption>> allFoldersWithPaths() async => [...options(),option('client',created!.name,created!.name)];
 }

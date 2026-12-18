@@ -66,8 +66,10 @@ def main():
     out=a.output_dir.resolve()
     out.mkdir(parents=True,exist_ok=True)
     candidate=a.candidate.resolve()
-    source=prior_release(os.environ["GITHUB_REPOSITORY"],int(os.environ["GITHUB_RUN_NUMBER"]))
     signer,aapt=tool("apksigner"),tool("aapt")
+    # Release versions are 11000 + Flutter CI run number. Other workflows
+    # have independent counters, so compare to the actual candidate version.
+    source=prior_release(os.environ["GITHUB_REPOSITORY"],version(aapt,candidate)-11000)
     with TemporaryDirectory() as d:
         work=Path(d)
         run("gh","run","download",str(source["id"]),"--repo",os.environ["GITHUB_REPOSITORY"],

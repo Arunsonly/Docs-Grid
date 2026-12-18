@@ -11,7 +11,45 @@ def node(text, rect="[0,10][500,100]", enabled=True):
                             "package": audit.PACKAGE, "enabled": str(enabled).lower()})
 
 
+class FileProbeTests(unittest.TestCase):
+    path = "/sdcard/Download/auditA.pdf"
+
+    def test_move_during_hash_requires_fresh_observation(self):
+        missing = RuntimeError(f"sha256sum: {self.path}: No such file or directory")
+        digest = audit.digest(audit.pdf("A"))
+        for observation, expected in [("ABSENT", None), (f"{digest}  {self.path}", digest)]:
+            with self.subTest(observation=observation), patch.object(
+                    audit, "adb", side_effect=[missing, observation]) as adb:
+                self.assertEqual(audit.file_hash(self.path), expected)
+                self.assertEqual(adb.call_count, 2)
+                self.assertEqual(adb.call_args_list[0], adb.call_args_list[1])
+
+    def test_access_failure_or_repeated_disappearance_cannot_pass_as_absence(self):
+        missing = RuntimeError(f"sha256sum: {self.path}: No such file or directory")
+        for failures in [[RuntimeError("Permission denied")], [missing, missing]]:
+            with patch.object(audit, "adb", side_effect=failures) as adb:
+                with self.assertRaises(RuntimeError):
+                    audit.file_hash(self.path)
+                self.assertEqual(adb.call_count, len(failures))
+
+
 class ScreenTests(unittest.TestCase):
+    def test_rename_waits_for_focus_and_retries_a_dropped_delete(self):
+        def frame(value, focused="true"):
+            field = node("")
+            field.attrib.update({"class": "android.widget.EditText", "focused": focused, "text": value})
+            return [field]
+
+        frames = [frame("auditA", "false"), frame("auditA"), frame("a"),
+                  frame(""), frame("auditNew")]
+        with patch.object(audit, "capture", side_effect=frames), patch.object(audit, "see"), \
+                patch.object(audit.time, "sleep"), patch.object(audit, "adb") as adb, \
+                patch.object(audit, "click") as click:
+            audit.rename(audit.A, "Save")
+            self.assertEqual(sum("KEYCODE_DEL" in c.args for c in adb.call_args_list), 2)
+            adb.assert_called_with("shell", "input", "text", "auditNew")
+            click.assert_called_once_with("Save")
+
     def test_move_requires_original_metadata_on_the_correct_row(self):
         date = "03-Apr-2024 12:34"
         correct = f"{date} · 582 B"

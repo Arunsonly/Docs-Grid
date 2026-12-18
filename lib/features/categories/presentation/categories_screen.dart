@@ -244,9 +244,9 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
           ),
           ],
           const SizedBox(height: 12),
-          const Text(
+          Text(
             'Categories and tags are stored locally on this device. They are not uploaded to a server.',
-            style: TextStyle(color: Colors.black54, fontSize: 12),
+            style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12),
           ),
         ],
       ),

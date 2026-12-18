@@ -592,6 +592,7 @@ class DocumentRepository {
     final sourceIsShared = sourceUri.startsWith('content://') || sourceUri.startsWith('file://');
     String newStorageUri = sourceUri;
     var copiedToNewLocation = false;
+    late final String verifiedSourceDigest;
     await lease.phase('copying-pdf');
 
     // A closure capturing mutable parameters cannot promote String? to String.
@@ -618,11 +619,11 @@ class DocumentRepository {
       copiedToNewLocation = newStorageUri != sourceUri;
       if (copiedToNewLocation) {
         try {
-          final sourceDigest = sourceIsShared
+          verifiedSourceDigest = sourceIsShared
               ? await storage.sha256Pdf(sourceUri)
               : (await sha256.bind(File(sourceUri).openRead()).first).toString();
           final copiedDigest = await storage.sha256Pdf(newStorageUri);
-          if (copiedDigest != sourceDigest) {
+          if (copiedDigest != verifiedSourceDigest) {
             throw StateError('PDF copy failed SHA-256 verification; the original file was kept.');
           }
         } catch (_) {
@@ -642,9 +643,9 @@ class DocumentRepository {
             destinationPath: target.path,
             preserveLastModified: preserveOriginalDate,
           );
-          final sourceDigest = await storage.sha256Pdf(sourceUri);
+          verifiedSourceDigest = await storage.sha256Pdf(sourceUri);
           final copiedDigest = (await sha256.bind(target.openRead()).first).toString();
-          if (sourceDigest != copiedDigest) {
+          if (verifiedSourceDigest != copiedDigest) {
             throw StateError('PDF verification failed; original file was kept.');
           }
         } catch (_) {
@@ -657,9 +658,9 @@ class DocumentRepository {
         final originalModified = preserveOriginalDate ? await source.lastModified() : null;
         try {
           await source.copy(target.path);
-          final sourceDigest = (await sha256.bind(source.openRead()).first).toString();
+          verifiedSourceDigest = (await sha256.bind(source.openRead()).first).toString();
           final copiedDigest = (await sha256.bind(target.openRead()).first).toString();
-          if (sourceDigest != copiedDigest) {
+          if (verifiedSourceDigest != copiedDigest) {
             throw StateError('PDF verification failed; original file was kept.');
           }
           if (originalModified != null) await target.setLastModified(originalModified);
@@ -737,18 +738,17 @@ class DocumentRepository {
     if (copiedToNewLocation && newStorageUri != sourceUri) {
       // A second logical PDF may intentionally point to the same physical
       // provider item. Never remove bytes another document still references.
-      final otherReferences = await db.query(
-        'documents', columns: ['id'],
-        where: 'id != ? AND storage_uri = ?',
-        whereArgs: [document.id, sourceUri], limit: 1,
-      );
-      if (otherReferences.isNotEmpty) return;
+      if (await _hasOtherReferences(db, document.id, sourceUri)) return;
       try {
         if (sourceIsShared) {
-          await storage.deletePdf(sourceUri);
+          await storage.deletePdf(sourceUri, expectedSha256: verifiedSourceDigest);
         } else {
           final source = File(sourceUri);
-          if (await source.exists()) await source.delete();
+          if (await source.exists()) {
+            final current = (await sha256.bind(source.openRead()).first).toString();
+            if (current != verifiedSourceDigest) throw StateError('Original PDF changed.');
+            await source.delete();
+          }
         }
       } catch (_) {
         throw StateError(
@@ -1649,7 +1649,7 @@ class DocumentRepository {
         }
       }
       // The existing Grid document never moves or changes.
-      await storage.deletePdf(sourceUri);
+      await storage.deletePdf(sourceUri, expectedSha256: digest);
       return true;
     } finally {
       try {
@@ -1902,9 +1902,16 @@ class DocumentRepository {
     return candidate;
   }
 
+  // A selection may outlive a move or replacement in another tab.
+  static const _activeDocumentWhere =
+      "id = ? AND deleted_at IS NULL AND COALESCE(storage_uri, '') = ? AND folder_id IS ?";
+  static List<Object?> _activeDocumentArgs(DocumentRecord document) =>
+      [document.id, document.storagePath, document.folderId];
+
   /// Soft-delete a group of PDFs atomically; the physical files remain recoverable.
   Future<void> moveManyToTrash(List<DocumentRecord> documents) async {
     if (documents.isEmpty) return;
+    await StorageMigrationGate.waitUntilReady();
     final db = await _database.database;
     final ids = documents.map((d) => d.id).toSet().toList()..sort();
     final scopeKeys = <String>{for (final id in ids) 'document:$id'};
@@ -1919,16 +1926,17 @@ class DocumentRepository {
       action: (lease) async {
     final now = DateTime.now().toUtc().toIso8601String();
     await db.transaction((txn) async {
-      for (final document in documents) {
+      for (final document in {for (final d in documents) d.id: d}.values) {
         final changed = await txn.update(
           'documents',
           {'deleted_at': now, 'updated_at': now},
-          where: 'id = ? AND deleted_at IS NULL AND storage_uri = ?',
-          whereArgs: [document.id, document.storagePath],
+          where: _activeDocumentWhere,
+          whereArgs: _activeDocumentArgs(document),
         );
-        if (changed > 0) {
-          await _recordHistory(txn, document.id, 'moved_to_recycle_bin', {'bulk': true});
+        if (changed != 1) {
+          throw StateError('Selection changed. Refresh and try again.');
         }
+        await _recordHistory(txn, document.id, 'moved_to_recycle_bin', {'bulk': true});
       }
       await lease.markDatabaseCommitted(txn);
     });
@@ -2497,8 +2505,9 @@ class DocumentRepository {
       await db.transaction((txn) async {
         final existing = await txn.query(
           'documents', columns: ['id'],
-          where: 'id = ? AND deleted_at IS NOT NULL AND source = ?',
-          whereArgs: [document.id, 'phone_storage_recycle_bin'],
+          where: 'id = ? AND deleted_at IS NOT NULL AND source = ? '
+              'AND storage_uri = ? AND sha256 = ?',
+          whereArgs: [document.id, 'phone_storage_recycle_bin', archivedUri, expectedDigest],
           limit: 1,
         );
         if (existing.isEmpty) {
@@ -2533,7 +2542,14 @@ class DocumentRepository {
 
     // Recycle Bin entry has been removed only after a verified Phone restore.
     // Deleting the obsolete Grid archive is best-effort post-commit cleanup.
-    try { await storage.deletePdf(archivedUri); } catch (_) {}
+    try {
+      if (archivedUri != restoredUri &&
+          !await _hasOtherReferences(db, document.id, archivedUri)) {
+        await storage.deletePdf(archivedUri, expectedSha256: expectedDigest);
+      }
+    } catch (_) {
+      // Leave the archive in place if ownership or contents cannot be confirmed.
+    }
     PortableSnapshotEvents.notifyDataChanged(); // Cross-storage restore: conservative fallback.
     await _reconcileReminders();
   }
@@ -2552,8 +2568,8 @@ class DocumentRepository {
         'deleted_at': DateTime.now().toUtc().toIso8601String(),
         'trash_operation_id': null,
         'updated_at': DateTime.now().toUtc().toIso8601String(),
-      }, where: 'id = ? AND deleted_at IS NULL', whereArgs: [document.id]);
-      if (changed == 0) throw StateError('PDF record is already in the Recycle Bin.');
+      }, where: _activeDocumentWhere, whereArgs: _activeDocumentArgs(document));
+      if (changed != 1) throw StateError('PDF changed or was removed. Refresh and try again.');
       await _recordHistory(txn, document.id, 'moved_to_recycle_bin', {});
       await lease.markDatabaseCommitted(txn);
     });
@@ -2666,6 +2682,28 @@ class DocumentRepository {
     );
   }
 
+  // Active and recycled records can share bytes, including across URI formats.
+  static Future<bool> _hasOtherReferences(
+      Database db, String id, String currentStoragePath) async {
+    final locatorVariants = <String>{currentStoragePath};
+    // Legacy records may store a bare path while new records store file://.
+    // Both identify the same local bytes; neither may be deleted separately.
+    if (currentStoragePath.startsWith('/') ||
+        currentStoragePath.startsWith('file://')) {
+      final localPath = p.normalize(currentStoragePath.startsWith('/')
+          ? currentStoragePath : Uri.parse(currentStoragePath).toFilePath());
+      locatorVariants.add(localPath);
+      locatorVariants.add(Uri.file(localPath).toString());
+    }
+    final placeholders = List.filled(locatorVariants.length, '?').join(',');
+    final otherReferences = await db.query(
+      'documents', columns: ['id'],
+      where: 'id != ? AND storage_uri IN ($placeholders)',
+      whereArgs: [id, ...locatorVariants], limit: 1,
+    );
+    return otherReferences.isNotEmpty;
+  }
+
   Future<void> permanentlyDelete(DocumentRecord document) async {
     await StorageMigrationGate.waitUntilReady();
     final db = await _database.database;
@@ -2714,26 +2752,7 @@ class DocumentRepository {
       whereArgs: [document.id],
     );
 
-    // Another logical record, active or recycled, may own the same bytes.
-    // Match the stored locator just as the verified Move path does. Removing
-    // this recycle entry must not destroy another document's physical PDF.
-    final locatorVariants = <String>{currentStoragePath};
-    // Legacy records may store a bare path while new records store file://.
-    // Both identify the same local bytes; neither may be deleted separately.
-    if (currentStoragePath.startsWith('/') ||
-        currentStoragePath.startsWith('file://')) {
-      final localPath = p.normalize(currentStoragePath.startsWith('/')
-          ? currentStoragePath : Uri.parse(currentStoragePath).toFilePath());
-      locatorVariants.add(localPath);
-      locatorVariants.add(Uri.file(localPath).toString());
-    }
-    final placeholders = List.filled(locatorVariants.length, '?').join(',');
-    final otherReferences = await db.query(
-      'documents', columns: ['id'],
-      where: 'id != ? AND storage_uri IN ($placeholders)',
-      whereArgs: [document.id, ...locatorVariants], limit: 1,
-    );
-    if (otherReferences.isEmpty) {
+    if (!await _hasOtherReferences(db, document.id, currentStoragePath)) {
       await lease.phase('deleting-pdf-bytes');
       // Keep the record until physical deletion succeeds.
       if (currentStoragePath.startsWith('content://') ||

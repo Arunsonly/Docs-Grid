@@ -43,19 +43,21 @@ class _Pins extends QuickAccessRepository {
 }
 
 void main() {
-  testWidgets('Home customization exposes only four options and persists a toggle', (tester) async {
+  testWidgets('Home customization exposes six options and persists a toggle', (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.runAsync(HomeSections.load);
     await tester.pumpWidget(const MaterialApp(home:HomeCustomisationScreen()));
     await tester.pumpAndSettle();
-    expect(find.byType(SwitchListTile),findsNWidgets(4));
+    expect(find.byType(SwitchListTile),findsNWidgets(6));
+    expect(find.widgetWithText(SwitchListTile,'Recent'),findsOneWidget);
+    expect(find.widgetWithText(SwitchListTile,'Starred'),findsOneWidget);
     expect(find.text('Preview'),findsNothing);
     await tester.tap(find.widgetWithText(SwitchListTile,'Quick Access'));
     await tester.pumpAndSettle();
     expect(HomeSections.enabled.value.contains('quick_access'),isFalse);
     await tester.runAsync(HomeSections.load);
     expect(HomeSections.enabled.value.contains('quick_access'),isFalse);
-    expect(HomeSections.enabled.value.length,3);
+    expect(HomeSections.enabled.value.length,5);
     await tester.pumpWidget(const SizedBox.shrink());
     SharedPreferences.setMockInitialValues({});
     await tester.runAsync(HomeSections.load);

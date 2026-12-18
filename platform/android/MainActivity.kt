@@ -33,6 +33,17 @@ import java.util.concurrent.TimeUnit
 private class MissingStorageChildException(message: String) : IllegalStateException(message)
 
 class MainActivity : FlutterActivity() {
+    // Android 10 and earlier have runtime storage permissions, not the
+    // special all-files switch. Never treat denial as an empty library.
+    private fun hasSharedStorageAccess(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager()
+        if (android.os.Build.VERSION.SDK_INT == 29 && !Environment.isExternalStorageLegacy()) return false
+        return checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
     private var fullDisplayReported = false
 
     // FlutterActivity normally reports fully drawn on its first Flutter frame.
@@ -92,7 +103,7 @@ class MainActivity : FlutterActivity() {
     // Restrict the observer to managed user-visible documents; never watch
     // System, backup, temporary, thumbnail, or private operational folders.
     private fun gridLocalRoots(): List<java.io.File> {
-        if (android.os.Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) return emptyList()
+        if (!hasSharedStorageAccess()) return emptyList()
         val saved = getSharedPreferences("docsgrid_storage", MODE_PRIVATE)
             .getString("docsgrid_uri", null) ?: return emptyList()
         val uri = Uri.parse(saved)
@@ -656,8 +667,7 @@ class MainActivity : FlutterActivity() {
         if (localPdfFileObservers.isNotEmpty()) return
         // Do not request any additional permission. Without access, the
         // existing ContentObservers and resume refresh remain authoritative.
-        if (android.os.Build.VERSION.SDK_INT >= 30 &&
-            !Environment.isExternalStorageManager()) return
+        if (!hasSharedStorageAccess()) return
 
         val root = try {
             Environment.getExternalStorageDirectory().canonicalFile
@@ -780,8 +790,7 @@ class MainActivity : FlutterActivity() {
     ): Map<String, Any> {
         // A bounded, fail-closed fast path. Never modify the filesystem here.
         if (android.os.Build.VERSION.SDK_INT < 29 ||
-            (android.os.Build.VERSION.SDK_INT >= 30 &&
-                !Environment.isExternalStorageManager()) ||
+            (!hasSharedStorageAccess()) ||
             mediaUris.size + localPaths.size !in 1..48) {
             return mapOf("complete" to false)
         }
@@ -893,8 +902,7 @@ class MainActivity : FlutterActivity() {
     private fun queryPhonePdfIndex(
         scopedSelections: Map<String, Pair<String, List<String>>>? = null
     ): Map<String, Any> {
-        if (android.os.Build.VERSION.SDK_INT >= 30 &&
-            !android.os.Environment.isExternalStorageManager()) {
+        if (!hasSharedStorageAccess()) {
             throw SecurityException("Allow Full internal storage access to index all shared PDF files.")
         }
 
@@ -1173,8 +1181,7 @@ class MainActivity : FlutterActivity() {
                             "getOldDocsGridRoots" -> {
                                 // Discovery must never call getPortableDataLocations:
                                 // that method creates directories and updates storage preferences.
-                                if (android.os.Build.VERSION.SDK_INT >= 30 &&
-                                    !Environment.isExternalStorageManager()) {
+                                if (!hasSharedStorageAccess()) {
                                     throw SecurityException("Allow Full internal storage access before checking previous DocsGrid data.")
                                 }
                                 val internal = Environment.getExternalStorageDirectory().canonicalFile
@@ -1201,8 +1208,7 @@ class MainActivity : FlutterActivity() {
                                 val savedLibrary = saved.getString("folders_uri", null)
                                     ?: saved.getString("my_files_uri", null)
                                 val savedDocuments = saved.getString("documents_uri", null)
-                                val hasAllFilesAccess = android.os.Build.VERSION.SDK_INT < 30 ||
-                                    android.os.Environment.isExternalStorageManager()
+                                val hasAllFilesAccess = hasSharedStorageAccess()
                                 val savedRootDocumentId = savedRoot
                                     ?.takeIf { it.startsWith("content://") }
                                     ?.let { rootUri ->
@@ -1377,8 +1383,7 @@ class MainActivity : FlutterActivity() {
                             "getSelectedFolder" -> {
                                 val prefs = getSharedPreferences("docsgrid_storage", MODE_PRIVATE)
                                 val uri = prefs.getString("folders_uri", null) ?: prefs.getString("my_files_uri", null)
-                                val hasAllFiles = android.os.Build.VERSION.SDK_INT < 30 ||
-                                    android.os.Environment.isExternalStorageManager()
+                                val hasAllFiles = hasSharedStorageAccess()
                                 val selected = if (hasAllFiles) {
                                     Uri.fromFile(android.os.Environment.getExternalStorageDirectory()).toString()
                                 } else uri
@@ -1395,8 +1400,7 @@ class MainActivity : FlutterActivity() {
                             }
                             "getAccessibleScanRoots" -> {
                                 val roots = linkedMapOf<String, Map<String, String>>()
-                                val hasAllFiles = android.os.Build.VERSION.SDK_INT < 30 ||
-                                    android.os.Environment.isExternalStorageManager()
+                                val hasAllFiles = hasSharedStorageAccess()
                                 if (hasAllFiles) {
                                     // getExternalFilesDirs exposes the app-specific directory on
                                     // each mounted shared-storage volume. Walk back to each volume
@@ -1455,8 +1459,7 @@ class MainActivity : FlutterActivity() {
                                 // ZIP extraction uses dart:io. Only identify the *same*
                                 // existing user-selected primary-storage directories as
                                 // file-backed paths, without changing any saved preferences.
-                                val allowed = android.os.Build.VERSION.SDK_INT < 30 ||
-                                    android.os.Environment.isExternalStorageManager()
+                                val allowed = hasSharedStorageAccess()
                                 if (!allowed) {
                                     result.error("RESTORE_PERMISSION_REQUIRED",
                                         "Full internal storage access is not currently granted to DocsGrid.", null)
@@ -1487,8 +1490,7 @@ class MainActivity : FlutterActivity() {
                                 }
                             }
                             "hasAllFilesAccess" -> result.success(
-                                android.os.Build.VERSION.SDK_INT < 30 ||
-                                    android.os.Environment.isExternalStorageManager()
+                                hasSharedStorageAccess()
                             )
                             "getStorageUsage" -> {
                                 val stats = android.os.StatFs(
@@ -1503,12 +1505,13 @@ class MainActivity : FlutterActivity() {
                                 ))
                             }
                             "requestAllFilesAccess" -> {
-                                if (android.os.Build.VERSION.SDK_INT < 30 ||
-                                    android.os.Environment.isExternalStorageManager()) {
+                                if (hasSharedStorageAccess()) {
                                     result.success(true)
                                 } else {
                                     val settingsIntent = Intent(
-                                        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        if (android.os.Build.VERSION.SDK_INT >= 30)
+                                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION
+                                        else android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                         Uri.parse("package:$packageName")
                                     )
                                     startActivity(settingsIntent)
@@ -2082,7 +2085,8 @@ class MainActivity : FlutterActivity() {
         try {
             roots.add(android.os.Environment.getExternalStorageDirectory().canonicalFile)
         } catch (_: Exception) {}
-        if (android.os.Build.VERSION.SDK_INT >= 24) {
+        // StorageVolume.getDirectory() was added in API 30. Older devices use the roots above.
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
             try {
                 val manager = getSystemService(android.os.storage.StorageManager::class.java)
                 manager.storageVolumes.mapNotNull { volume ->
@@ -2113,8 +2117,7 @@ class MainActivity : FlutterActivity() {
             }
             if (isAppPrivate) return canonical
         }
-        if (android.os.Build.VERSION.SDK_INT >= 30 &&
-            !android.os.Environment.isExternalStorageManager()) {
+        if (!hasSharedStorageAccess()) {
             throw SecurityException("Allow Full internal storage access in DocsGrid Settings.")
         }
         val allowed = sharedStorageVolumeRoots().any { root ->

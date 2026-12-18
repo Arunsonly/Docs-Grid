@@ -16,16 +16,16 @@ void main() {
     expect(source,
         contains('selected: {_showStarredRecent ? _starredFilter : _recentFilter}'));
     expect(source,
-        isNot(contains('if (!_showStarredRecent)\n                        SegmentedButton')));
+        isNot(matches(RegExp(r'if\s*\(!_showStarredRecent\)\s*SegmentedButton'))));
   });
 
   test('Starred and Recent keep independent selections', () {
     expect(source, contains("String _starredFilter = 'phone';"));
     expect(source, contains("String _recentFilter = 'grid';"));
-    expect(source, contains('if (_showStarredRecent) {\n'
-        '                            _starredFilter = selection.first;\n'
-        '                          } else {\n'
-        '                            _recentFilter = selection.first;'));
+    // Wrapping the switch for compact layouts changes indentation only.
+    expect(source.replaceAll(RegExp(r'\s+'), ' '), contains(
+        'if (_showStarredRecent) { _starredFilter = selection.first; '
+        '} else { _recentFilter = selection.first; }'));
   });
 
   test('Starred Phone and Grid are filtered to the correct repository results', () {

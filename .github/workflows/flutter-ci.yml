@@ -408,7 +408,9 @@ jobs:
               permissions += f'<uses-permission android:name="android.permission.READ_MEDIA_{media}" tools:node="remove"/>\n    '
           if marker not in s:
               raise SystemExit('Missing Android application manifest marker')
-          s = s.replace(marker, permissions + marker, 1)
+          # Android 7–10 only. Android 11+ keeps its existing all-files settings flow.
+          permissions += '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>\n    '
+          s = s.replace(marker, permissions + marker + ' android:requestLegacyExternalStorage="true"', 1)
           receivers = '''\n    <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"/>\n    <receiver android:enabled="true" android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">\n        <intent-filter>\n            <action android:name="android.intent.action.BOOT_COMPLETED"/>\n            <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>\n            <action android:name="android.intent.action.QUICKBOOT_POWERON"/>\n        </intent-filter>\n    </receiver>\n    '''
           if 'ScheduledNotificationReceiver' not in s:
               s = s.replace('</application>', receivers + '\n</application>', 1)
@@ -586,7 +588,7 @@ jobs:
           set -euo pipefail
           # Stable across retries; increasing for new evaluation runs too.
           # Only development pushes can enter permanent signing.
-          VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))
+          VERSION_CODE=$((11000 + GITHUB_RUN_NUMBER))
           test "$VERSION_CODE" -le 2100000000
           flutter build apk --release --build-number="$VERSION_CODE"
           test -s build/app/outputs/flutter-apk/app-release.apk
@@ -643,7 +645,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/development'
         run: |
           set -euo pipefail
-          VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))
+          VERSION_CODE=$((11000 + GITHUB_RUN_NUMBER))
           flutter build appbundle --release --build-number="$VERSION_CODE"
           BUNDLE=build/app/outputs/bundle/release/app-release.aab
           test -s "$BUNDLE"
@@ -677,7 +679,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [phone, batch, rootmove, grid, duplicates, trash, external]
+        scenario: [phone, batch, rootmove, grid, duplicates, trash, external, storage29]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -687,9 +689,70 @@ jobs:
       - run: |
           python3 -m unittest discover -s scripts -p 'test_android_document_audit.py' -v
           sudo chmod 0666 /dev/kvm
+      - if: matrix.scenario == 'storage29'
+        run: |
+          cat > scripts/check_storage29.py <<'PY'
+          from android_document_audit import (
+              adb, ACTIVITY, PACKAGE, OUT, SRC, C, seed, check_file, require,
+              tab, tap, visible, see, nodes, label, time, json, restart
+          )
+
+          OUT.mkdir(exist_ok=True)
+          require(adb("shell", "getprop", "ro.kernel.qemu") == "1", "Emulator required")
+          require(adb("shell", "getprop", "ro.build.version.sdk") == "29", "Android 10 required")
+          require(PACKAGE not in adb("shell", "pm", "list", "packages"), "Fresh install required")
+          adb("install", "artifacts/release/app-release.apk", timeout=240)
+          adb("shell", "mkdir", "-p", SRC)
+          seed(C, "C")
+          adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+          see("Allow storage access")
+          require(all(C not in label(n) for n in nodes()), "PDF exposed before permission")
+          check_file(SRC + "/" + C, "C")
+          tap(see("Open settings"))
+          deadline = time.monotonic() + 35
+          while not any(n.get("package") == "com.android.settings" for n in nodes()):
+              if time.monotonic() > deadline:
+                  raise RuntimeError("App settings did not open")
+              time.sleep(.4)
+          for mode in ("READ", "WRITE"):
+              adb("shell", "pm", "grant", PACKAGE, "android.permission." + mode + "_EXTERNAL_STORAGE")
+          print([line for line in adb("shell", "dumpsys", "package", PACKAGE).splitlines() if "EXTERNAL_STORAGE" in line])
+          adb("shell", "input", "keyevent", "KEYCODE_BACK")
+          from smoke_android_fresh_grid import recover_launcher
+          previous = []
+          deadline = time.monotonic() + 60
+          while time.monotonic() < deadline:
+              screen = nodes()
+              labels = [label(n) for n in screen if label(n)]
+              if labels != previous:
+                  print(labels[:20], flush=True)
+                  previous = labels
+              if recover_launcher(screen):
+                  continue
+              skip = next((n for n in screen if label(n) == "Skip tour"), None)
+              if skip is not None:
+                  tap(skip)
+                  time.sleep(1)
+                  continue
+              if any(label(n) == "Your library" for n in screen):
+                  break
+              time.sleep(.5)
+          else:
+              raise RuntimeError("Home unavailable after storage grant")
+          tab("Phone")
+          tap(visible("Download"))
+          visible(C)
+          check_file(SRC + "/" + C, "C")
+          restart()
+          tab("Phone")
+          tap(visible("Download"))
+          visible(C)
+          check_file(SRC + "/" + C, "C")
+          (OUT / "report.json").write_text(json.dumps(dict(api=29, prompt=True, visible_after_grant=True, unchanged=True)))
+          PY
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 33
+          api-level: ${{ matrix.scenario == 'storage29' && 29 || 33 }}
           target: google_apis
           arch: x86_64
           profile: pixel_6
@@ -698,7 +761,7 @@ jobs:
           script: |
             adb root
             adb wait-for-device
-            python3 scripts/android_document_audit.py ${{ matrix.scenario }} artifacts/release/app-release.apk
+            ${{ matrix.scenario == 'storage29' && 'python3 scripts/check_storage29.py' || format('python3 scripts/android_document_audit.py {0} artifacts/release/app-release.apk', matrix.scenario) }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -1168,7 +1231,7 @@ jobs:
           echo 'Checking APK package identity'
           "$TOOLS/aapt" dump badging signed/DocsGrid-signed.apk > signed/package-verification.txt
           grep -F "package: name='com.docsgrid.mobile'" signed/package-verification.txt
-          EXPECTED_VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))
+          EXPECTED_VERSION_CODE=$((11000 + GITHUB_RUN_NUMBER))
           grep -F "versionCode='$EXPECTED_VERSION_CODE'" signed/package-verification.txt
           sha256sum signed/DocsGrid-signed.apk > signed/SHA256SUMS
           # AAB uses JAR signing, not apksigner. Strip only the evaluation

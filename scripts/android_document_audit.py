@@ -219,7 +219,15 @@ def scan(path):
 
 def file_hash(path):
     quoted = shlex.quote(path)
-    result = adb("shell", f"if test -e {quoted}; then sha256sum {quoted}; else echo ABSENT; fi")
+    probe = f"if test -e {quoted}; then sha256sum {quoted}; else echo ABSENT; fi"
+    try:
+        result = adb("shell", probe)
+    except RuntimeError as error:
+        # A move can unlink the source between test -e and sha256sum.
+        # Recheck once. Never infer absence from an adb error alone.
+        if f"sha256sum: {path}: No such file or directory" not in str(error):
+            raise
+        result = adb("shell", probe)
     return None if result == "ABSENT" else result.split()[0]
 
 
@@ -324,8 +332,22 @@ def bin_action(name=None, choice="Restore"):
 
 def rename(name, button):
     see("Rename PDF")
-    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
-    adb("shell", "input", "keyevent", *["KEYCODE_DEL"] * len(name[:-4]))
+    # The title can be visible before Android focuses the text editor.
+    def editor():
+        return one([n for n in capture() if n.get("class") == "android.widget.EditText"
+                    and n.get("focused") == "true"], "focused rename field")
+
+    field = wait("focused rename input", editor)
+    require(field.get("text") == name[:-4], "Unexpected original PDF name")
+    for _ in range(3):
+        adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+        adb("shell", "input", "keyevent", *["KEYCODE_DEL"] * len(name[:-4]))
+        field = wait("rename input after clearing", editor)
+        # Some Android versions expose the label as text on an empty field.
+        if field.get("text") in (None, "", "File name"):
+            break
+    else:
+        raise AssertionError("Could not clear original PDF name")
     adb("shell", "input", "text", R[:-4])
     wait("exact rename input", lambda: any(n.get("text") == R[:-4] for n in capture()))
     click(button)

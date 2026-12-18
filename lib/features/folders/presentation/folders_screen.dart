@@ -907,7 +907,7 @@ class _FoldersScreenState extends State<FoldersScreen>
     }
   }
 
-  Future<void> _openFolder(Folder folder) async {
+  Future<void> _openFolder(Folder folder, {List<Folder>? parents}) async {
     setState(() {
       _focusedPdfId = null;
       _focusedPdf = null;
@@ -915,6 +915,11 @@ class _FoldersScreenState extends State<FoldersScreen>
       _selectedFolderIds.clear();
       _isSelectingDocuments = false;
       _selectedDocumentIds.clear();
+      if (parents != null) {
+        _ancestors
+          ..clear()
+          ..addAll(parents);
+      }
       _ancestors.add(folder);
       _currentFolderId = folder.id;
       _currentTitle = folder.name;
@@ -1247,14 +1252,24 @@ class _FoldersScreenState extends State<FoldersScreen>
       _goToRoot();
       return;
     }
-    final selected = folders.where((folder) => folder.id == selectedId).firstOrNull;
+    // A tree jump can skip several levels. Resolve the complete path
+    // from the same snapshot before changing the current folder.
+    final byId = {for (final folder in folders) folder.id: folder};
+    final selected = byId[selectedId];
     if (selected == null) return;
-    final ancestorIndex = _ancestors.indexWhere((folder) => folder.id == selectedId);
-    if (ancestorIndex >= 0) {
-      _goToAncestor(ancestorIndex);
-    } else {
-      await _openFolder(selected);
+    final parents = <Folder>[];
+    final seen = {selected.id};
+    var parentId = selected.parentId;
+    while (parentId != null) {
+      final parent = byId[parentId];
+      if (parent == null || !seen.add(parent.id)) {
+        _message('Folder path unavailable. Refresh and try again.');
+        return;
+      }
+      parents.add(parent);
+      parentId = parent.parentId;
     }
+    await _openFolder(selected, parents: parents.reversed.toList());
   }
 
   Future<void> _createFolder() async {
@@ -1746,7 +1761,12 @@ class _FoldersScreenState extends State<FoldersScreen>
     final selected = all.where((d) => _selectedDocumentIds.contains(d.id))
         .toList();
     if (selected.isEmpty) return;
-    await _documents.moveManyToTrash(selected);
+    try {
+      await _documents.moveManyToTrash(selected);
+    } catch (error) {
+      if (mounted) _message('Could not move to Recycle Bin. $error');
+      return;
+    }
     if (!mounted) return;
     _clearDocumentSelection();
     await _refresh();
@@ -1757,19 +1777,25 @@ class _FoldersScreenState extends State<FoldersScreen>
   ) async {
     final folderId = _currentFolderId;
     final epoch = _folderLoadEpoch;
-    final all = await _allSelectableDocuments(currentlyLoaded);
-    if (!mounted || epoch != _folderLoadEpoch ||
-        folderId != _currentFolderId) {
-      return;
+    try {
+      final all = await _allSelectableDocuments(currentlyLoaded);
+      if (!mounted || epoch != _folderLoadEpoch ||
+          folderId != _currentFolderId) {
+        return;
+      }
+      final selected = all.where(
+        (item) => _selectedDocumentIds.contains(item.id),
+      ).toList(growable: false);
+      if (selected.isEmpty) return;
+      await DocumentToolsService().shareManyStoredPdfs(
+        selected.map((item) => item.storagePath).toList(growable: false),
+        selected.map((item) => '${item.name}.pdf').toList(growable: false),
+      );
+    } catch (error) {
+      if (mounted && epoch == _folderLoadEpoch && folderId == _currentFolderId) {
+        _message('Could not share selected PDFs. Check file access and try again.');
+      }
     }
-    final selected = all.where(
-      (item) => _selectedDocumentIds.contains(item.id),
-    ).toList(growable: false);
-    if (selected.isEmpty) return;
-    await DocumentToolsService().shareManyStoredPdfs(
-      selected.map((item) => item.storagePath).toList(growable: false),
-      selected.map((item) => '${item.name}.pdf').toList(growable: false),
-    );
   }
 
   Future<void> _moveSelected(List<DocumentRecord> currentlyLoaded) async {
@@ -1799,34 +1825,44 @@ class _FoldersScreenState extends State<FoldersScreen>
   }
 
   Future<void> _addReminder(DocumentRecord document) async {
-    final title = TextEditingController(text: 'Reminder - ${document.name}');
-    final note = TextEditingController();
+    var title = 'Reminder - ${document.name}';
+    var note = '';
     var selected = DateTime.now().add(const Duration(days: 1));
+    String? validationError;
     final saved = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(
       builder: (ctx, refresh) => AlertDialog(
         scrollable: true, title: const Text('Add to reminder'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: title, decoration: const InputDecoration(labelText: 'Reminder title')),
-          TextField(controller: note, maxLines: 2, decoration: const InputDecoration(labelText: 'Note (optional)')),
+          TextFormField(initialValue: title, onChanged: (value) => title = value, decoration: const InputDecoration(labelText: 'Reminder title')),
+          TextFormField(initialValue: note, onChanged: (value) => note = value, maxLines: 2, decoration: const InputDecoration(labelText: 'Note (optional)')),
           ListTile(contentPadding: EdgeInsets.zero, title: const Text('Date & time'),
             subtitle: Text('${selected.day.toString().padLeft(2, '0')}/${selected.month.toString().padLeft(2, '0')}/${selected.year} · ${selected.hour.toString().padLeft(2, '0')}:${selected.minute.toString().padLeft(2, '0')}'),
             onTap: () async {
               final date = await showDatePicker(context: ctx, initialDate: selected, firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650)));
               if (date == null || !ctx.mounted) return;
               final time = await showTimePicker(context: ctx, initialTime: TimeOfDay.fromDateTime(selected));
-              if (time != null) refresh(() => selected = DateTime(date.year, date.month, date.day, time.hour, time.minute));
+              if (time != null && ctx.mounted) refresh(() => selected = DateTime(date.year, date.month, date.day, time.hour, time.minute));
             }),
         ]),
         actions: [
+          if (validationError != null)
+            Semantics(liveRegion: true, child: Text(validationError!,
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () { if (title.text.trim().isNotEmpty && selected.isAfter(DateTime.now())) Navigator.pop(ctx, true); }, child: const Text('Save')),
+          FilledButton(onPressed: () {
+              if (title.trim().isEmpty || !selected.isAfter(DateTime.now())) {
+                refresh(() => validationError = title.trim().isEmpty
+                    ? 'Enter a reminder title.' : 'Choose a future date and time.');
+                return;
+              }
+              Navigator.pop(ctx, true);
+            }, child: const Text('Save')),
         ],
       ),
     ));
     await WidgetsBinding.instance.endOfFrame;
-    final reminderTitle = title.text.trim();
-    final reminderNote = note.text.trim();
-    title.dispose(); note.dispose();
+    final reminderTitle = title.trim();
+    final reminderNote = note.trim();
     if (saved != true) return;
     await ReminderRepository().create(title: reminderTitle, note: reminderNote, remindAt: selected, documentId: document.id);
   }
@@ -2318,7 +2354,9 @@ class _FoldersScreenState extends State<FoldersScreen>
                         child: InkWell(
                           borderRadius: BorderRadius.circular(8),
                           onTap: _showFolderTree,
-                          child: Padding(
+                          child: Container(
+                            constraints: const BoxConstraints(minHeight: 48),
+                            alignment: AlignmentDirectional.centerStart,
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             child: Row(children: [
                               Flexible(
@@ -2434,7 +2472,7 @@ class _FoldersScreenState extends State<FoldersScreen>
         ),
         if (_ancestors.isNotEmpty && !keyboardVisible)
           SizedBox(
-            height: 44,
+            height: 48,
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12),

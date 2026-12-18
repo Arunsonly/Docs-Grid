@@ -246,13 +246,17 @@ class ReminderRepository {
       'completed_at': null,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
     }, where: 'id = ?', whereArgs: [id]);
-    if (updated > 0) {
-      await ActivityLog.record(_database, 'reminder_updated',
-          name: cleanTitle, details: {'reminder_id': id, 'remind_at_utc': when});
-    }
+    if (updated == 0) throw StateError('Reminder no longer exists.');
+    await ActivityLog.record(_database, 'reminder_updated',
+        name: cleanTitle, details: {'reminder_id': id, 'remind_at_utc': when});
     _refreshPortableSnapshot();
     try {
       await ReminderNotifications.instance.cancel(id);
+      // Editing a disabled reminder must not turn its alerts back on.
+      final active = await db.query('reminders', columns: ['id'],
+          where: 'id = ? AND enabled = 1 AND status = ? AND remind_at_utc = ?',
+          whereArgs: [id, 'scheduled', when], limit: 1);
+      if (active.isEmpty) return;
       await ReminderNotifications.instance.schedule(
         id: id, title: cleanTitle, body: cleanNote, at: remindAt,
         recurrence: recurrenceRule, documentId: existing.first['document_id'] as String?,
@@ -274,11 +278,10 @@ class ReminderRepository {
       'snoozed_until': when.toUtc().toIso8601String(),
       'updated_at': DateTime.now().toUtc().toIso8601String(),
     }, where: 'id = ?', whereArgs: [reminder.id]);
-    if (updated > 0) {
-      await ActivityLog.record(_database, 'reminder_snoozed',
-          name: reminder.title, details: {'reminder_id': reminder.id,
-            'snoozed_until': when.toUtc().toIso8601String()});
-    }
+    if (updated == 0) return;
+    await ActivityLog.record(_database, 'reminder_snoozed',
+        name: reminder.title, details: {'reminder_id': reminder.id,
+          'snoozed_until': when.toUtc().toIso8601String()});
     _refreshPortableSnapshot();
     try {
       // A one-time reminder must not still alert at its original time.
