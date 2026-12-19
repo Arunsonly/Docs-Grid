@@ -24,11 +24,15 @@ class PhoneIndexCache {
       if (raw == null || roots.isEmpty || access == null) return null;
       final data = jsonDecode(raw);
       if (data is! Map || data['roots'] != roots || data['grid'] != grid ||
-          data['access'] != access || data['complete'] != true) return null;
+          data['access'] != access || data['complete'] != true) {
+        return null;
+      }
       final bytes = data['bytes'];
       final count = data['count'];
       if (bytes is! int || bytes < 0 || count is! int || count < 0 ||
-          (count == 0 && bytes != 0)) return null;
+          (count == 0 && bytes != 0)) {
+        return null;
+      }
       return PhonePdfStorageSummary(
         knownBytes: bytes, pdfCount: count, complete: true,
       );
@@ -67,7 +71,9 @@ class PhoneIndexCache {
     final data = jsonDecode(raw);
     if (data is! Map || data['rootSignature'] != roots ||
         data['gridRootSignature'] != boundary.signature ||
-        data['entries'] is! List) return null;
+        data['entries'] is! List) {
+      return null;
+    }
     return _view((data['entries'] as List).map(
       (row) => Map<String, Object?>.from(row as Map),
     ), boundary);

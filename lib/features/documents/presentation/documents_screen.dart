@@ -1066,11 +1066,13 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     _phoneFullVerifiedAt = null;
     _phoneFullVerifiedVolumes = const {};
     _phoneFullVerifiedBoundary = null;
-    if (mounted) setState(() {
-      _phonePreview = null;
-      _phoneScanLoading = true;
-      _phoneScanCompleted = false;
-    });
+    if (mounted) {
+      setState(() {
+        _phonePreview = null;
+        _phoneScanLoading = true;
+        _phoneScanCompleted = false;
+      });
+    }
     try {
       // Always resolve the currently selected Grid root before exposing cached
       // or freshly indexed Phone files. This does not move or delete PDFs.
