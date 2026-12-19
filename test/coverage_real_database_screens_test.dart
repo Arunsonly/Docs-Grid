@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'package:docs_grid/core/storage/grid_storage_boundary.dart';
+import 'package:docs_grid/features/documents/data/phone_index_cache.dart';
+import 'package:docs_grid/features/documents/data/phone_pdf_storage_summary.dart';
 import 'package:docs_grid/features/documents/presentation/recycle_bin_dialog.dart';
 import 'package:docs_grid/features/documents/presentation/document_expiry_screen.dart';
 import 'package:docs_grid/features/documents/presentation/upcoming_expiry_card.dart';
@@ -36,6 +40,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+
+class _DelayedPhonePermission extends StorageLocationService {
+  _DelayedPhonePermission() : super.forTesting(TargetPlatform.android);
+  final permission = Completer<bool>();
+
+  @override
+  Future<GridStorageBoundary> gridStorageBoundary() async => GridStorageBoundary();
+
+  @override
+  Future<bool> hasAllFilesAccess() => permission.future;
+
+  @override
+  Future<List<Map<String, String>>> accessibleStorageRoots() async => [];
+}
 
 class _AuditOrganizationRepository extends HomeOrganizationRepository {
   bool failGroups = false;
@@ -149,6 +167,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   }
+
+  testWidgets('Home shows 5.25 GB before permission resolves and clears it on denial', (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    await PhoneIndexCache.saveSummary(prefs, 'file:///storage/emulated/0', '', true,
+      const PhonePdfStorageSummary(knownBytes: 5637144576, pdfCount: 40, complete: true));
+    final storage = _DelayedPhonePermission();
+    final lock = AppLockController();
+    await tester.pumpWidget(MaterialApp(home: AppLockGate(
+      controller: lock,
+      child: Scaffold(body: DocumentsScreen(
+        phonePlatformForTesting: TargetPlatform.android,
+        phoneStorageForTesting: storage,
+        phoneChangesForTesting: const Stream<StorageChangeNotice>.empty(),
+      )),
+    )));
+    await tester.pump();
+    expect(find.text('Phone PDFs'), findsOneWidget);
+    expect(find.text('5.25 GB'), findsOneWidget);
+    expect(storage.permission.isCompleted, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('5.25 GB'), findsOneWidget);
+    storage.permission.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.text('5.25 GB'), findsNothing);
+    expect(find.text('Permission needed'), findsOneWidget);
+    expect(prefs.containsKey(PhoneIndexCache.summaryKey), isFalse);
+    await disposeScreen(tester);
+    lock.dispose();
+  });
 
   testWidgets('Activity screen labels real saved actions and clears only history after confirmation', (tester) async {
     await insertPdf('a', 'Policy');

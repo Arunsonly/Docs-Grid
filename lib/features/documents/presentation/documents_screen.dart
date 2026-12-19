@@ -114,7 +114,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   int _starredCount = 0;
   PhonePdfStorageSummary? _phonePdfStorage;
   // A preview cannot authorize browsing, patching or baseline reuse.
-  PhonePdfStorageSummary? _phonePreview;
+  PhoneSummaryPreview? _phonePreview;
+  Future<void>? _previewLoad;
   bool? _phoneHasAllFilesAccess;
   bool? get _summaryAccess => _phoneAndroid ? _phoneHasAllFilesAccess : false;
   static int _phoneWriteRevision = 0;
@@ -172,9 +173,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   String get _phonePdfStorageLabel {
-    final summary = _phonePreview ?? _phonePdfStorage;
+    final summary = _phonePreview?.summary ?? _phonePdfStorage;
     if (summary != null) {
-      return summary.complete ? _size(summary.knownBytes) : 'Partial';
+      if (!summary.complete) return 'Partial';
+      if (summary.knownBytes >= 1073741824) {
+        final gb = (summary.knownBytes / 1073741824).toStringAsFixed(2);
+        return '${gb.endsWith('0') ? gb.substring(0, gb.length - 1) : gb} GB';
+      }
+      return _size(summary.knownBytes);
     }
     if (_phoneScanLoading) return '—';
     if (_phoneAndroid && _phoneHasAllFilesAccess == false) {
@@ -203,6 +209,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     super.initState();
     if (_isStartupHome) {
       StartupTimeline.mark('home_init');
+      _previewLoad = _restorePhonePreview();
       StartupTimeline.setHomeVisible(widget.active);
       HomeSections.enabled.addListener(_homeSectionsChanged);
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -282,6 +289,42 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       if (switchToRecent) _showStarredRecent = false;
     });
     if (loadStarred) unawaited(_loadAllStarred());
+  }
+
+  // Start alongside the existing app-lock preference read, before the
+  // post-frame storage scan. Never consult the PDF list for the first total.
+  Future<void> _restorePhonePreview() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final preview = PhoneIndexCache.readPreview(prefs);
+      if (!mounted || preview == null || _phonePdfStorage != null) return;
+      setState(() => _phonePreview = preview);
+      StartupTimeline.mark('home_phone_summary_preview');
+    } catch (_) {
+      // The live scan still runs when the optional preview is unavailable.
+    }
+  }
+
+  void _discardPhonePreview() {
+    final old = _phonePreview;
+    if (old == null || !mounted) return;
+    setState(() => _phonePreview = null);
+    unawaited(_removeStalePhonePreview(old));
+  }
+
+  Future<void> _removeStalePhonePreview(PhoneSummaryPreview old) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final current = PhoneIndexCache.readSummary(
+        prefs, old.roots, old.grid, old.access,
+      );
+      if (current?.knownBytes == old.summary.knownBytes &&
+          current?.pdfCount == old.summary.pdfCount) {
+        await prefs.remove(PhoneIndexCache.summaryKey);
+      }
+    } catch (_) {
+      // Never block storage checks on preference failures.
+    }
   }
 
   Future<void> _restoreCachedHomeSnapshot() async {
@@ -877,15 +920,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return false;
       final signature = roots.map((root) => root['uri']!).join('|');
-      if (_isStartupHome && _phonePdfStorage == null) {
-        final preview = PhoneIndexCache.readSummary(
-          prefs, signature, boundary.signature, _summaryAccess,
-        );
-        if (preview != null) {
-          setState(() => _phonePreview = preview);
-          StartupTimeline.mark('home_phone_summary_preview');
-        }
-      }
       String? raw = prefs.getString('docsgrid_phone_storage_index_v1');
       if (raw == null) {
         // SharedPreferences is only the fast app-local copy. A portable
@@ -1068,7 +1102,6 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     _phoneFullVerifiedBoundary = null;
     if (mounted) {
       setState(() {
-        _phonePreview = null;
         _phoneScanLoading = true;
         _phoneScanCompleted = false;
       });
@@ -1077,6 +1110,12 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       // Always resolve the currently selected Grid root before exposing cached
       // or freshly indexed Phone files. This does not move or delete PDFs.
       final boundary = await storage.gridStorageBoundary();
+      await _previewLoad;
+      _previewLoad = null;
+      if (!mounted) return;
+      if (_phonePreview != null && _phonePreview!.grid != boundary.signature) {
+        _discardPhonePreview();
+      }
       if (_phoneSummaryBoundary != boundary.signature && mounted) {
         setState(() => _phonePdfStorage = null);
       }
@@ -1086,6 +1125,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         try {
           // The OS permission remains the source of truth for Phone access.
           hasAllFilesAccess = await storage.hasAllFilesAccess();
+          if (_phonePreview != null && _phonePreview!.access != hasAllFilesAccess) {
+            _discardPhonePreview();
+          }
           if (mounted) {
             setState(() {
               if (_phoneHasAllFilesAccess != hasAllFilesAccess) _phonePdfStorage = null;
@@ -1093,12 +1135,14 @@ class _DocumentsScreenState extends State<DocumentsScreen>
             });
           }
         } catch (_) {
+          _discardPhonePreview();
           if (mounted) setState(() { _phoneHasAllFilesAccess = null; _phonePdfStorage = null; });
         }
       }
       if (_phoneAndroid && !hasAllFilesAccess) {
         final granted = await storage.accessibleStorageRoots();
         if (granted.isEmpty) {
+          _discardPhonePreview();
           if (mounted) {
             setState(() {
             _phoneEntries = [];
@@ -1124,6 +1168,7 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
       if (roots.isEmpty) {
+        _discardPhonePreview();
         if (mounted) {
           setState(() {
           _phoneEntries = [];
@@ -1136,7 +1181,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
 
       // The cached tree is rendered immediately. MediaStore then supplies a
       // fast current index for shared volumes, including removable volumes.
-      final sameRoots = roots.map((root) => root['uri']).join('|') ==
+      final rootSignature = roots.map((root) => root['uri']).join('|');
+      if (_phonePreview != null && _phonePreview!.roots != rootSignature) {
+        _discardPhonePreview();
+      }
+      final sameRoots = rootSignature ==
           _phoneLastRoots.map((root) => root['uri']).join('|');
       if (!sameRoots && mounted) setState(() => _phonePdfStorage = null);
       final cacheRestored = sameRoots && _phonePdfStorage != null

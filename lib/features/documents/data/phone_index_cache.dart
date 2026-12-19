@@ -12,6 +12,13 @@ typedef PhoneIndexView = ({
   PhonePdfStorageSummary summary,
 });
 
+typedef PhoneSummaryPreview = ({
+  String roots,
+  String grid,
+  bool access,
+  PhonePdfStorageSummary summary,
+});
+
 /// Display metadata only. A hit must never mark the live index as verified.
 class PhoneIndexCache {
   static const summaryKey = 'docsgrid_phone_pdf_summary_v1';
@@ -19,12 +26,26 @@ class PhoneIndexCache {
   static PhonePdfStorageSummary? readSummary(
     SharedPreferences prefs, String roots, String grid, bool? access,
   ) {
+    final preview = readPreview(prefs);
+    if (preview == null || preview.roots != roots ||
+        preview.grid != grid || preview.access != access) {
+      return null;
+    }
+    return preview.summary;
+  }
+
+  // Only a numeric placeholder for Home. No file paths or permissions
+  // are published to the live index before storage validation.
+  static PhoneSummaryPreview? readPreview(SharedPreferences prefs) {
     try {
       final raw = prefs.getString(summaryKey);
-      if (raw == null || roots.isEmpty || access == null) return null;
+      if (raw == null) return null;
       final data = jsonDecode(raw);
-      if (data is! Map || data['roots'] != roots || data['grid'] != grid ||
-          data['access'] != access || data['complete'] != true) {
+      if (data is! Map || data['complete'] != true) return null;
+      final roots = data['roots'];
+      final grid = data['grid'];
+      final access = data['access'];
+      if (roots is! String || roots.isEmpty || grid is! String || access is! bool) {
         return null;
       }
       final bytes = data['bytes'];
@@ -33,8 +54,11 @@ class PhoneIndexCache {
           (count == 0 && bytes != 0)) {
         return null;
       }
-      return PhonePdfStorageSummary(
-        knownBytes: bytes, pdfCount: count, complete: true,
+      return (
+        roots: roots, grid: grid, access: access,
+        summary: PhonePdfStorageSummary(
+          knownBytes: bytes, pdfCount: count, complete: true,
+        ),
       );
     } catch (_) {
       return null;
