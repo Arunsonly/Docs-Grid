@@ -28,6 +28,7 @@ import '../data/phone_pdf_move_service.dart';
 import '../data/phone_pdf_delta.dart';
 import '../data/phone_whatsapp_pdf_discovery.dart';
 import '../data/phone_pdf_storage_summary.dart';
+import '../data/phone_index_cache.dart';
 import '../data/phone_refresh_queue.dart';
 import '../data/phone_star_repository.dart';
 import '../data/phone_portable_state.dart';
@@ -112,7 +113,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   List<String> _cachedGridRecentNames = const [];
   int _starredCount = 0;
   PhonePdfStorageSummary? _phonePdfStorage;
+  // A preview cannot authorize browsing, patching or baseline reuse.
+  PhonePdfStorageSummary? _phonePreview;
   bool? _phoneHasAllFilesAccess;
+  bool? get _summaryAccess => _phoneAndroid ? _phoneHasAllFilesAccess : false;
+  static int _phoneWriteRevision = 0;
   bool _phoneScanLoading = false;
   bool _phoneScanCompleted = false;
   StreamSubscription<StorageChangeNotice>? _storageChangesSubscription;
@@ -167,15 +172,15 @@ class _DocumentsScreenState extends State<DocumentsScreen>
   }
 
   String get _phonePdfStorageLabel {
-    final summary = _phonePdfStorage;
+    final summary = _phonePreview ?? _phonePdfStorage;
     if (summary != null) {
       return summary.complete ? _size(summary.knownBytes) : 'Partial';
     }
-    if (_phoneScanLoading) return 'Checking…';
+    if (_phoneScanLoading) return '—';
     if (_phoneAndroid && _phoneHasAllFilesAccess == false) {
       return 'Permission needed';
     }
-    return 'Unavailable';
+    return _phoneScanCompleted ? 'Unavailable' : '—';
   }
   final Set<String> _selectedIds = <String>{};
   bool _selectionMode = false;
@@ -210,7 +215,8 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         (widget.phoneChangesForTesting ?? _phoneStorage.storageChanges).listen(
       (notice) => _schedulePhoneStorageRefresh(notice),
       onError: (_) {
-        // Provider change events are best-effort; resume reconciliation remains.
+        // Without reliable hints require a new verified baseline on resume.
+        _phoneFullVerifiedAt = null;
       },
     );
     if (!widget.phoneOnly) {
@@ -609,6 +615,9 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       await _persistPhoneStorageIndexCache(
         _phoneLastRoots, patch.entries,
         mediaStoreVolumes: _phoneLastMediaVolumes,
+        summary: _phonePdfStorage ?? (await PhoneIndexCache.prepare(
+          patch.entries, _gridBoundary,
+        )).summary,
       );
     } catch (_) {
       // Permission change, provider timeout or ambiguous delta: use the
@@ -866,6 +875,17 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       List<Map<String, String>> roots, GridStorageBoundary boundary) async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return false;
+      final signature = roots.map((root) => root['uri']!).join('|');
+      if (_isStartupHome && _phonePdfStorage == null) {
+        final preview = PhoneIndexCache.readSummary(
+          prefs, signature, boundary.signature, _summaryAccess,
+        );
+        if (preview != null) {
+          setState(() => _phonePreview = preview);
+          StartupTimeline.mark('home_phone_summary_preview');
+        }
+      }
       String? raw = prefs.getString('docsgrid_phone_storage_index_v1');
       if (raw == null) {
         // SharedPreferences is only the fast app-local copy. A portable
@@ -886,24 +906,16 @@ class _DocumentsScreenState extends State<DocumentsScreen>
         }
       }
       if (raw == null) return false;
-      final decoded = jsonDecode(raw);
-      final signature = roots.map((root) => root['uri']!).join('|');
-      if (decoded is! Map || decoded['rootSignature'] != signature ||
-          decoded['gridRootSignature'] != boundary.signature ||
-          decoded['entries'] is! List) {
-        return false;
-      }
-      // The cache is scoped to the currently granted roots; make that
-      // signature available to per-folder previews before the live scan ends.
+      final cached = await PhoneIndexCache.decode(raw, signature, boundary);
+      if (cached == null || !mounted) return false;
       _phoneLastRoots = roots;
-      final cached = boundary.filterEntries(
-          (decoded['entries'] as List).whereType<Map>()
-              .map((entry) => Map<String, Object?>.from(entry)));
-      if (!mounted) return false;
       setState(() {
-        _phoneEntries = cached;
+        _phoneEntries = cached.entries;
         _phoneScanCompleted = true;
-        _publishPhonePdfStorage();
+        if (_isStartupHome) {
+          _phonePdfStorage = cached.summary;
+          _phoneSummaryBoundary = boundary.signature;
+        }
       });
       return true;
     } catch (_) {
@@ -915,22 +927,32 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     List<Map<String, String>> roots,
     List<Map<String, Object?>> entries, {
     Map<String, Object?> mediaStoreVolumes = const <String, Object?>{},
+    PhonePdfStorageSummary? summary,
   }) async {
+    final revision = ++_phoneWriteRevision;
+    final grid = _gridBoundary.signature;
+    final access = _summaryAccess;
     try {
+      final signature = roots.map((root) => root['uri']!).join('|');
       final prefs = await SharedPreferences.getInstance();
-      final payload = jsonEncode({
-        'rootSignature': roots.map((root) => root['uri']!).join('|'),
-        'gridRootSignature': _gridBoundary.signature,
-        'mediaStoreVolumes': mediaStoreVolumes,
-        'entries': _gridBoundary.filterEntries(entries),
-        'cachedAtUtc': DateTime.now().toUtc().toIso8601String(),
-      });
+      if (revision != _phoneWriteRevision) return;
+      if (summary != null) {
+        try {
+          await PhoneIndexCache.saveSummary(prefs, signature, grid, access, summary);
+        } catch (_) {
+          // Optional preview failure must not prevent the full cache write.
+        }
+      }
+      final payload = await PhoneIndexCache.encode(
+        entries, signature, grid, mediaStoreVolumes,
+      );
+      if (revision != _phoneWriteRevision) return;
       await prefs.setString('docsgrid_phone_storage_index_v1', payload);
       try {
         final locations = await _phoneStorage
             .portableDataLocationsIfAvailable();
         final folderIndexUri = locations['folderIndexUri'];
-        if (folderIndexUri != null) {
+        if (folderIndexUri != null && revision == _phoneWriteRevision) {
           await _phoneStorage.writeTextFile(
             parentUri: folderIndexUri,
             name: 'phone_storage_index.json',
@@ -1044,7 +1066,11 @@ class _DocumentsScreenState extends State<DocumentsScreen>
     _phoneFullVerifiedAt = null;
     _phoneFullVerifiedVolumes = const {};
     _phoneFullVerifiedBoundary = null;
-    if (mounted) setState(() { _phoneScanLoading = true; _phoneScanCompleted = false; });
+    if (mounted) setState(() {
+      _phonePreview = null;
+      _phoneScanLoading = true;
+      _phoneScanCompleted = false;
+    });
     try {
       // Always resolve the currently selected Grid root before exposing cached
       // or freshly indexed Phone files. This does not move or delete PDFs.
@@ -1295,42 +1321,48 @@ class _DocumentsScreenState extends State<DocumentsScreen>
       try { await _includeRecycledPhoneFolders(entries); } catch (_) {
         // Live Phone browsing must survive optional metadata failures.
       }
-      if (mediaStoreVolumes.isNotEmpty) {
-        await _persistPhoneStorageIndexCache(
-          roots,
-          entries,
-          mediaStoreVolumes: mediaStoreVolumes,
-        );
-      } else {
-        await _persistPhoneStorageIndexCache(roots, entries);
-      }
+      final ready = await PhoneIndexCache.prepare(entries, boundary);
+      if (!mounted) return;
       // A direct row may appear in MediaStore later with a different URI.
       // Reconcile the complete listing instead of risking duplicate aliases.
       _phoneMediaStoreReady = mediaStoreComplete && !hasDirectWhatsAppRows;
       _phoneLastMediaVolumes = mediaStoreVolumes;
       _phoneLastRoots = roots;
-      if (_phoneMediaStoreReady && inaccessibleRoots == 0 &&
+      if (_phoneMediaStoreReady && ready.summary.complete && inaccessibleRoots == 0 &&
           roots.every((root) => (root['uri'] ?? '').startsWith('file://'))) {
         _phoneFullVerifiedAt = DateTime.now();
         _phoneFullVerifiedVolumes = Map<String, Object?>.from(mediaStoreVolumes);
         _phoneFullVerifiedBoundary = boundary.signature;
       }
       setState(() {
-        _phoneEntries=boundary.filterEntries(entries);
+        _phoneEntries = ready.entries;
         _phoneScanCompleted = true;
-        _publishPhonePdfStorage();
+        if (_isStartupHome) {
+          _phonePreview = null;
+          _phonePdfStorage = ready.summary;
+          _phoneSummaryBoundary = boundary.signature;
+          StartupTimeline.mark('home_phone_summary_live');
+        }
       });
-      if (openBrowser && !widget.phoneOnly) {
+      await _persistPhoneStorageIndexCache(
+        roots, ready.entries,
+        mediaStoreVolumes: mediaStoreVolumes,
+        summary: ready.summary,
+      );
+      if (mounted && openBrowser && !widget.phoneOnly) {
         await _showRecursiveStoragePdfs(
             _phoneIOS ? 'Files' : 'Internal Storage',
-            boundary.filterEntries(entries));
+            ready.entries);
       }
       if(inaccessibleRoots>0 && mounted) _message('$inaccessibleRoots granted location(s) could not be read; they were not marked empty.');
     } catch(error) {
       if (mounted) {
         // An index-refresh failure must not erase the last usable listing.
         // Opening a cached PDF still goes through the real storage provider.
-        setState(() => _phoneScanCompleted = _phoneEntries.isNotEmpty);
+        setState(() {
+          _phonePreview = null;
+          _phoneScanCompleted = _phoneEntries.isNotEmpty;
+        });
         _message('Could not refresh Phone Storage. Your last available file list is still shown. Try again.');
       }
     } finally {

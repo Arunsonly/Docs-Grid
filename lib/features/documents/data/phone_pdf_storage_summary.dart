@@ -4,10 +4,12 @@ class PhonePdfStorageSummary {
   const PhonePdfStorageSummary({
     required this.knownBytes,
     required this.complete,
+    this.pdfCount = 0,
   });
 
   final int knownBytes;
   final bool complete;
+  final int pdfCount;
 
   /// O(changed rows) for complete totals; fail safely for unknown sizes.
   PhonePdfStorageSummary applyChanges({
@@ -18,15 +20,17 @@ class PhonePdfStorageSummary {
     final before = PhonePdfStorageSummary.fromEntries(removed);
     final after = PhonePdfStorageSummary.fromEntries(added);
     final bytes = knownBytes - before.knownBytes + after.knownBytes;
-    if (!complete || !before.complete || !after.complete || bytes < 0) {
+    final count = pdfCount - before.pdfCount + after.pdfCount;
+    if (count < 0 || !complete || !before.complete || !after.complete || bytes < 0) {
       return PhonePdfStorageSummary.fromEntries(allEntries);
     }
-    return PhonePdfStorageSummary(knownBytes: bytes, complete: true);
+    return PhonePdfStorageSummary(knownBytes: bytes, pdfCount: count, complete: true);
   }
 
   factory PhonePdfStorageSummary.fromEntries(
       Iterable<Map<String, Object?>> entries) {
     var bytes = 0;
+    var count = 0;
     var complete = true;
     for (final entry in entries) {
       if (entry['isInaccessible'] == true ||
@@ -39,6 +43,7 @@ class PhonePdfStorageSummary {
       if (entry['isDirectory'] == true) continue;
       final name = entry['name'];
       if (name is! String || !name.toLowerCase().endsWith('.pdf')) continue;
+      count++;
       final size = entry['sizeBytes'];
       if (entry['sizeKnown'] == false || size is! num ||
           !size.isFinite || size < 0) {
@@ -47,6 +52,6 @@ class PhonePdfStorageSummary {
       }
       bytes += size.toInt();
     }
-    return PhonePdfStorageSummary(knownBytes: bytes, complete: complete);
+    return PhonePdfStorageSummary(knownBytes: bytes, pdfCount: count, complete: complete);
   }
 }
