@@ -163,7 +163,7 @@ void main() {
     ), isFalse);
   });
 
-  test('resume reuses only an exact recent complete generation baseline', () {
+  test('resume reuses only an exact verified generation baseline regardless of elapsed time', () {
     final now = DateTime.utc(2026, 12, 7, 12);
     Map<String, Object?> state(int generation, {String version = 'v1'}) => {
       'external_primary': {'version': version, 'generation': generation, 'label': 'Internal'}
@@ -179,7 +179,16 @@ void main() {
     expect(reuse({...state(15), 'sd': {}}, now), isFalse);
     expect(reuse(state(15), null), isFalse);
     expect(reuse(state(15), now.add(const Duration(seconds: 1))), isFalse);
-    expect(reuse(state(15), now.subtract(const Duration(minutes: 5))), isFalse);
+    for (final elapsed in [const Duration(minutes: 5), const Duration(hours: 8),
+      const Duration(days: 2)]) {
+      final old = now.subtract(elapsed);
+      expect(reuse(state(15), old), isTrue);
+      expect(reuse(state(16), old), isFalse);
+      expect(reuse(state(15, version: 'legacy'), old), isFalse);
+      expect(reuse({}, old), isFalse);
+    }
+    expect(reuse({'external_primary': {'version': 'v1', 'generation': 15.0,
+      'label': 'Internal'}}, now), isFalse);
   });
 
   test('unknown or legacy events force full reconciliation', () {

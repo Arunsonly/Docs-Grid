@@ -58,7 +58,8 @@ class PhonePdfDelta {
     return true;
   }
 
-  /// Reuse only a recent full baseline with identical volume tokens.
+  /// Reuse a verified full baseline only while all volume tokens match.
+  /// Time alone says nothing about changes. A clock rollback is ambiguous.
   static bool canReuseBaseline({
     required Map<String, Object?> baseline,
     required Map<String, Object?> current,
@@ -66,14 +67,14 @@ class PhonePdfDelta {
     required DateTime now,
   }) {
     if (verifiedAt == null || now.isBefore(verifiedAt) ||
-        now.difference(verifiedAt) >= const Duration(minutes: 5) ||
         baseline.isEmpty || baseline.length != current.length) {
       return false;
     }
     for (final entry in baseline.entries) {
       final old = entry.value;
       final fresh = current[entry.key];
-      if (old is! Map || fresh is! Map ||
+      if (entry.key.isEmpty || old is! Map || fresh is! Map ||
+          fresh['generation'] is! int ||
           old['version'] is! String || (old['version'] as String).isEmpty ||
           old['version'] == 'legacy' || old['version'] != fresh['version'] ||
           old['generation'] is! int || (old['generation'] as int) < 0 ||
