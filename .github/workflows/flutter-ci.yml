@@ -444,6 +444,14 @@ jobs:
     # Avoid macOS ARM nested-HVF restrictions and slow Intel macOS emulation.
     runs-on: ubuntu-24.04
     steps:
+      - name: Reclaim disk space on the hosted emulator runner
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          df -h "$GITHUB_WORKSPACE"
+          # These preinstalled toolchains are unused by this Android job.
+          sudo rm -rf -- /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/lib/codeql
+          df -h "$GITHUB_WORKSPACE"
       - uses: actions/checkout@v4
       - name: Download verified Release APK from this exact run
         uses: actions/download-artifact@v4
