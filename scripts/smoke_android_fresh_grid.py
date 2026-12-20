@@ -10,8 +10,17 @@ import xml.etree.ElementTree as ET
 from benchmark_android_cold_launch import adb, PACKAGE, ACTIVITY
 
 def nodes():
-    adb("shell", "uiautomator", "dump", "/sdcard/docsgrid-smoke.xml", timeout=12)
-    return list(ET.fromstring(adb("shell", "cat", "/sdcard/docsgrid-smoke.xml")).iter("node"))
+    # uiautomator can exit successfully without producing XML during a window
+    # transition. Never treat a previous dialog's bounds as the current UI.
+    path = "/data/local/tmp/docsgrid-smoke.xml"
+    adb("shell", "rm", "-f", path)
+    for _ in range(3):
+        result = adb("shell", "uiautomator", "dump", path, timeout=20)
+        if "dumped to:" in result and "ERROR:" not in result:
+            root = ET.fromstring(adb("shell", "cat", path))
+            return list(root.iter("node"))
+        time.sleep(.25)
+    raise RuntimeError("Could not capture current Android UI: " + result)
 
 def label(node):
     return (node.get("text", "") + " " + node.get("content-desc", "")).strip()
