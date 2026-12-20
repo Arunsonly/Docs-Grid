@@ -21,6 +21,14 @@ jobs:
     name: Android analyze, test and APK
     runs-on: ubuntu-latest
     steps:
+      - name: Reclaim disk space on the hosted Android runner
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          df -h "$GITHUB_WORKSPACE"
+          # These preinstalled toolchains are unused by this Android job.
+          sudo rm -rf -- /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/lib/codeql
+          df -h "$GITHUB_WORKSPACE"
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
@@ -97,11 +105,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}-9.3.1
-          restore-keys: |
-            gradle-${{ runner.os }}-
+          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}-9.3.1-modules-v1
       - name: Use non-conflicting DocsGrid Android package ID
         run: |
           python3 - <<'PY'
@@ -350,6 +356,8 @@ jobs:
         if: ${{ !cancelled() && steps.test_suite.outcome == 'success' && steps.analyzer.outcome == 'success' }}
         timeout-minutes: 15
         run: python3 scripts/quality_mutation.py
+      - name: Report free disk before APK builds
+        run: df -h "$GITHUB_WORKSPACE"
       - name: Build debug APK
         run: |
           for attempt in 1 2 3; do
