@@ -62,6 +62,25 @@ def tap(node):
         raise RuntimeError("Empty UI bounds")
     adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
 
+def launcher_anr(current):
+    return any("pixel launcher isn't responding" in label(n).casefold()
+               for n in current)
+
+
+def recover_launcher(current):
+    # Only recover a specifically identified system launcher ANR.
+    # Never dismiss a DocsGrid crash or ANR.
+    if not launcher_anr(current):
+        return False
+    close = [n for n in current if label(n).strip().casefold() == "close app"
+             and n.get("enabled", "true") == "true"]
+    if len(close) != 1:
+        raise RuntimeError("Pixel Launcher ANR has no unique Close app action")
+    tap(close[0])
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", required=True)
@@ -71,6 +90,9 @@ def main():
         raise RuntimeError("Refusing to run fresh-install smoke on a real device")
     if PACKAGE in adb("shell", "pm", "list", "packages"):
         raise RuntimeError("Fresh-install smoke requires a previously uninstalled app")
+    # Let first-boot system services settle before the fresh install. This is
+    # outside the measured Grid transition and the cold launch benchmark.
+    time.sleep(45)
     adb("install", args.apk, timeout=240)
     adb("shell", "appops", "set", PACKAGE, "MANAGE_EXTERNAL_STORAGE", "allow")
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
@@ -85,9 +107,18 @@ def main():
     try:
         deadline = time.monotonic() + 45
         grid = None
+        launcher_recoveries = 0
         while time.monotonic() < deadline:
             current = nodes()
             report["last_labels"] = [label(n) for n in current if label(n)]
+            if launcher_anr(current):
+                if launcher_recoveries >= 1:
+                    raise RuntimeError("Repeated Pixel Launcher ANR")
+                if recover_launcher(current):
+                    launcher_recoveries += 1
+                    report["launcher_recoveries"] = launcher_recoveries
+                    deadline = time.monotonic() + 45
+                    continue
             fresh = next((n for n in current if label(n) == "Start fresh"), None)
             if fresh is not None:
                 tap(fresh)
