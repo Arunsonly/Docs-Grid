@@ -251,18 +251,17 @@ class DocumentToolsService {
   }
 
   Future<void> shareStoredPdf(String storageUri, String displayName) =>
-      _shareNamedPdfs([storageUri], [displayName], text: displayName);
+      _shareNamedPdfs([storageUri], [displayName]);
 
   /// Shares several stored PDFs in one native share sheet.
   Future<void> shareManyStoredPdfs(
     List<String> storageUris, List<String> displayNames,
-  ) => _shareNamedPdfs(storageUris, displayNames, text: 'DocsGrid documents');
+  ) => _shareNamedPdfs(storageUris, displayNames);
 
   Future<void> _shareNamedPdfs(
     List<String> storageUris,
-    List<String> displayNames, {
-    required String text,
-  }) async {
+    List<String> displayNames,
+  ) async {
     if (storageUris.isEmpty || storageUris.length != displayNames.length) {
       throw ArgumentError('PDF locations and names must be non-empty and have matching lengths.');
     }
@@ -295,8 +294,15 @@ class DocumentToolsService {
       }
       // The physical leaf is the user-facing name, on all platforms.
       // Keep staged copies available for asynchronous receiving applications.
+      const message = '''Shared via DocsGrid
+Your Smart PDF Manager
+
+Organize • View • Share
+
+Download DocsGrid for Android
+https://play.google.com/store/apps/details?id=com.docsgrid.mobile''';
       dispatchStarted = true;
-      await SharePlus.instance.share(ShareParams(files: files, text: text));
+      await SharePlus.instance.share(ShareParams(files: files, text: message));
     } finally {
       if (!dispatchStarted) await staging.discard();
     }

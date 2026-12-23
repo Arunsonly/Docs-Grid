@@ -34,6 +34,13 @@ import LocalAuthentication
         if let controller = window?.rootViewController as? FlutterViewController {
             let aboutChannel = FlutterMethodChannel(name: "docsgrid/about", binaryMessenger: controller.binaryMessenger)
             aboutChannel.setMethodCallHandler { call, result in
+                if call.method == "openPrivacyPolicy" {
+                    guard let address = call.arguments as? String,
+                          address == "https://arunsonly.github.io/Docs-Grid/privacy.html?v=2",
+                          let url = URL(string: address) else { result(false); return }
+                    UIApplication.shared.open(url, options: [:]) { opened in result(opened) }
+                    return
+                }
                 guard call.method == "installedVersion" else { result(FlutterMethodNotImplemented); return }
                 let info = Bundle.main.infoDictionary ?? [:]
                 result(["version": info["CFBundleShortVersionString"] as? String ?? "",

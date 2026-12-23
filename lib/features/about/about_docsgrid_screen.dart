@@ -95,18 +95,46 @@ class _AboutDocsGridScreenState extends State<AboutDocsGridScreen> {
   }
 }
 
-// Offline copy of the published policy (gh-pages, 9 December 2026).
+// Offline copy of the public arunsonly.github.io policy (9 December 2026).
 // Keep this copy synchronized when the public policy changes.
 class _PrivacyPolicyScreen extends StatelessWidget {
   const _PrivacyPolicyScreen();
 
+  static const _url = 'https://arunsonly.github.io/Docs-Grid/privacy.html?v=2';
+
+  Future<void> _openPolicy(BuildContext context) async {
+    const channel = MethodChannel('docsgrid/about');
+    try {
+      if (await channel.invokeMethod<bool>('openPrivacyPolicy', _url) == true) {
+        return;
+      }
+    } on PlatformException {
+      // The offline text and selectable address remain available.
+    } on MissingPluginException {
+      // No browser integration on this platform.
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open a browser. Copy the link or read the policy below.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Privacy Policy')),
-    body: ListView(padding: const EdgeInsets.all(20), children: const [
-      SelectableText(_privacyPolicy),
-      SizedBox(height: 16),
-      SelectableText('https://arunsonly.github.io/Docs-Grid/privacy.html'),
+    body: ListView(padding: const EdgeInsets.all(20), children: [
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: () => _openPolicy(context),
+          icon: const Icon(Icons.open_in_new),
+          label: const Text('Open policy in browser'),
+        ),
+      ),
+      const SelectableText(_url),
+      const SizedBox(height: 16),
+      const SelectableText(_privacyPolicy),
     ]),
   );
 }

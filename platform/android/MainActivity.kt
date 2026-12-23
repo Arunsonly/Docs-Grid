@@ -399,7 +399,21 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "docsgrid/about")
             .setMethodCallHandler { call, result ->
-                if (call.method != "installedVersion") {
+                if (call.method == "openPrivacyPolicy") {
+                    val url = call.arguments as? String
+                    if (url != "https://arunsonly.github.io/Docs-Grid/privacy.html?v=2") {
+                        result.success(false)
+                    } else {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            result.success(true)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            result.success(false)
+                        } catch (_: SecurityException) {
+                            result.success(false)
+                        }
+                    }
+                } else if (call.method != "installedVersion") {
                     result.notImplemented()
                 } else {
                     try {
