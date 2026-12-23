@@ -5,19 +5,14 @@ concurrency:
   cancel-in-progress: true
 
 on:
-  push:
-    branches: [development, main, feature/complete-ten-features, fix/crop-ocr-performance, feature/docsgrid-document-engine-upgrade, feature/docsgrid-completion-pr19, fix/grid-ui-selection-search-import]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
-  schedule:
-    - cron: '30 2 * * 0'
 
 permissions:
   contents: read
 
 jobs:
   android:
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     name: Android analyze, test and APK
     runs-on: ubuntu-latest
     steps:
@@ -281,7 +276,7 @@ jobs:
           name: docsgrid-osv-dependency-scan
           path: quality-reports/osv.json
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
       - name: Check regression inventory and quality tooling
         run: |
           python3 -m unittest discover -s scripts -p 'test_quality_coverage.py' -v
@@ -333,7 +328,7 @@ jobs:
           name: docsgrid-coverage-${{ runner.os }}
           path: coverage/lcov.info
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       - name: End-to-end integration workflow tests
         if: ${{ !cancelled() && steps.packages.outcome == 'success' && (runner.os != 'Linux' || steps.sqlite.outcome == 'success') }}
         run: |
@@ -376,7 +371,7 @@ jobs:
           name: docsgrid-android-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       # Same Flutter source, same generated AndroidManifest, same launcher
       # icon and applicationId as the debug build above. Flutter's generated
       # Android scaffolding uses the debug keystore for internal release
@@ -427,7 +422,7 @@ jobs:
           name: docsgrid-android-release-evaluation-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       - name: Upload detailed quality evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -435,9 +430,10 @@ jobs:
           name: docsgrid-quality-evidence-Linux
           path: quality-reports/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
 
   android_release_startup:
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     name: Release APK process-cold launch benchmark (Android emulator)
     needs: android
     # GitHub-hosted Linux x86_64 runners expose KVM for accelerated Android tests.
@@ -508,9 +504,10 @@ jobs:
           name: docsgrid-android-cold-launch-baseline
           path: startup-results/*.json
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
 
   ios:
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     name: iOS analyze, test and unsigned build
     runs-on: macos-latest
     steps:
@@ -620,7 +617,7 @@ jobs:
           name: docsgrid-coverage-${{ runner.os }}
           path: coverage/lcov.info
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       - name: End-to-end integration workflow tests
         if: ${{ !cancelled() && steps.packages.outcome == 'success' && (runner.os != 'Linux' || steps.sqlite.outcome == 'success') }}
         run: |
@@ -648,12 +645,12 @@ jobs:
           name: docsgrid-quality-evidence-macOS
           path: quality-reports/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
 
   quality_gate:
     name: DocsGrid Quality Gate
     needs: [android, ios, android_release_startup]
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -721,12 +718,12 @@ jobs:
           name: docsgrid-complete-quality-report
           path: quality-report/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   permanent_android_signing:
     name: Permanent Android release signing
     needs: [quality_gate]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/development'
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' && github.ref == 'refs/heads/development' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -785,3 +782,4 @@ jobs:
           name: docsgrid-permanent-signed-apk
           path: signed/
           if-no-files-found: error
+          retention-days: 1
