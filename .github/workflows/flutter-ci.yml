@@ -5,19 +5,14 @@ concurrency:
   cancel-in-progress: true
 
 on:
-  push:
-    branches: [development, main, feature/complete-ten-features, fix/crop-ocr-performance, feature/docsgrid-document-engine-upgrade, feature/docsgrid-completion-pr19, fix/grid-ui-selection-search-import, feature/document-management-major, quality/complete-gate-preparation, quality/unified-ci-20261211]
-  pull_request:
-    branches: [main, development]
   workflow_dispatch:
-  schedule:
-    - cron: '30 2 * * 0'
 
 permissions:
   contents: read
 
 jobs:
   analyzer:
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -34,6 +29,7 @@ jobs:
       - name: Require zero analyzer findings
         run: flutter analyze --fatal-infos
   closeout:
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     needs: analyzer
     name: Individual closeout tests - shard ${{ matrix.shard }}
     runs-on: ubuntu-latest
@@ -148,7 +144,9 @@ jobs:
           name: closeout-shard-${{ matrix.shard }}
           path: closeout-logs/
           if-no-files-found: warn
+          retention-days: 1
   android:
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     needs: [closeout]
     name: Android analyze, test and APK
     runs-on: ubuntu-latest
@@ -479,7 +477,7 @@ jobs:
           overwrite: true
           path: quality-reports/osv.json
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
       - name: Check regression inventory and quality tooling
         run: |
           python3 -m unittest discover -s scripts -p 'test_quality_*.py' -v
@@ -532,7 +530,7 @@ jobs:
           overwrite: true
           path: coverage/lcov.info
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       - name: End-to-end integration workflow tests
         if: ${{ !cancelled() && steps.packages.outcome == 'success' && (runner.os != 'Linux' || steps.sqlite.outcome == 'success') }}
         run: |
@@ -578,7 +576,7 @@ jobs:
           overwrite: true
           path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       # Same Flutter source, same generated AndroidManifest, same launcher
       # icon and applicationId as the debug build above. Flutter's generated
       # Android scaffolding uses the debug keystore for internal release
@@ -640,9 +638,9 @@ jobs:
           overwrite: true
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       - name: Build same-revision Android App Bundle
-        if: github.event_name == 'push' && github.ref == 'refs/heads/development'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/development'
         run: |
           set -euo pipefail
           VERSION_CODE=$((11000 + GITHUB_RUN_NUMBER))
@@ -654,13 +652,13 @@ jobs:
           cp "$BUNDLE" bundle-input/app-release.aab
           (cd bundle-input && sha256sum app-release.aab > SHA256SUMS)
       - name: Upload same-revision App Bundle signing input
-        if: github.event_name == 'push' && github.ref == 'refs/heads/development'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/development'
         uses: actions/upload-artifact@v4
         with:
           name: docsgrid-android-bundle-evaluation
           path: bundle-input/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       - name: Upload detailed quality evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -669,9 +667,10 @@ jobs:
           overwrite: true
           path: quality-reports/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
 
   android_document_audit:
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     name: Android document audit (${{ matrix.scenario }})
     needs: android
     runs-on: ubuntu-24.04
@@ -768,9 +767,10 @@ jobs:
           name: android-document-audit-${{ matrix.scenario }}
           path: document-audit/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   android_release_startup:
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     name: Release APK process-cold launch benchmark (Android emulator)
     needs: android
     # GitHub-hosted Linux x86_64 runners expose KVM for accelerated Android tests.
@@ -839,9 +839,10 @@ jobs:
           overwrite: true
           path: startup-results/*.json
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
 
   android_upgrade:
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     name: Android in-place upgrade and data retention
     needs: android
     runs-on: ubuntu-24.04
@@ -899,9 +900,10 @@ jobs:
           overwrite: true
           path: upgrade-results/*.json
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
 
   ios:
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     needs: [closeout]
     name: iOS analyze, test and unsigned build
     runs-on: macos-latest
@@ -1015,7 +1017,7 @@ jobs:
           overwrite: true
           path: coverage/lcov.info
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       - name: End-to-end integration workflow tests
         if: ${{ !cancelled() && steps.packages.outcome == 'success' && (runner.os != 'Linux' || steps.sqlite.outcome == 'success') }}
         run: |
@@ -1050,14 +1052,14 @@ jobs:
           overwrite: true
           path: quality-reports/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
 
   quality_gate:
     name: DocsGrid Quality Gate
     outputs:
       candidate_sha256: ${{ steps.candidate_identity.outputs.sha256 }}
     needs: [analyzer, closeout, android, ios, android_release_startup, android_upgrade, android_document_audit]
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1160,12 +1162,12 @@ jobs:
           overwrite: true
           path: quality-report/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   permanent_android_signing:
     name: Permanent Android release signing
     needs: [quality_gate]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/development'
+    if: ${{ github.event_name == 'workflow_dispatch' && toJSON(github.event.repository.private) == 'false' && github.ref == 'refs/heads/development' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1300,9 +1302,11 @@ jobs:
           name: docsgrid-permanent-signed-apk
           path: signed/
           if-no-files-found: error
+          retention-days: 1
 
       - uses: actions/upload-artifact@v4
         with:
           name: docsgrid-permanent-signed-aab
           path: signed-bundle/
           if-no-files-found: error
+          retention-days: 1
