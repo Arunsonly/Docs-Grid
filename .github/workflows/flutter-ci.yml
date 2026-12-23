@@ -782,4 +782,4 @@ jobs:
           name: docsgrid-permanent-signed-apk
           path: signed/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 90
