@@ -5,13 +5,7 @@ concurrency:
   cancel-in-progress: true
 
 on:
-  push:
-    branches: [development, main, feature/complete-ten-features, fix/crop-ocr-performance, feature/docsgrid-document-engine-upgrade, feature/docsgrid-completion-pr19, fix/grid-ui-selection-search-import]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
-  schedule:
-    - cron: '30 2 * * 0'
 
 permissions:
   contents: read
