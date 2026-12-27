@@ -5,6 +5,10 @@ concurrency:
   cancel-in-progress: true
 
 on:
+  # GitHub requires a push or PR check for protected merges. Only this
+  # temporary validation branch can trigger one, never main or development.
+  push:
+    branches: ['ci/main-manual-triggers-only']
   workflow_dispatch:
 
 permissions:
