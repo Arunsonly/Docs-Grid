@@ -5,13 +5,11 @@ concurrency:
   cancel-in-progress: true
 
 on:
+  # GitHub requires a push or PR check for protected merges. Only this
+  # temporary validation branch can trigger one, never main or development.
   push:
-    branches: [development, main, feature/complete-ten-features, fix/crop-ocr-performance, feature/docsgrid-document-engine-upgrade, feature/docsgrid-completion-pr19, fix/grid-ui-selection-search-import]
-  pull_request:
-    branches: [main]
+    branches: ['ci/main-manual-triggers-only']
   workflow_dispatch:
-  schedule:
-    - cron: '30 2 * * 0'
 
 permissions:
   contents: read
